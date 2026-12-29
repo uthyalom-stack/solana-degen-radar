@@ -1,4 +1,4 @@
-import type { Env, Pair } from "../types";
+import type { Env, Pair } from "../types.ts";
 import type { LaunchpadType, ProviderHealth } from "@radar/shared";
 
 export class PumpFunDiscovery {

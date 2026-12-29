@@ -1,33 +1,63 @@
-import type { Env } from "./types";
+import type { Env } from "./types.ts";
 import type { PaperPortfolio, PaperPosition, PaperTrade } from "@radar/shared";
+import { normalizeSessionId } from "./lib/session.ts";
 
 const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 
 export class PaperTradingEngine {
-  static async getPortfolio(db: D1Database, env: Env, sessionId = "default"): Promise<PaperPortfolio> {
-    const portfolioId = sessionId === "default" ? "paper-default" : `paper-${sessionId}`;
-    let row = await db.prepare("SELECT * FROM paper_portfolios WHERE id = ?").bind(portfolioId).first<any>();
+  static normalizeSessionId(raw: unknown): string {
+    const normalized = normalizeSessionId(raw);
+    if (!normalized) throw new Error("Invalid session identifier. Use 8-64 letters, digits, hyphens or underscores.");
+    return normalized;
+  }
 
+  static maxPriceAgeMinutes(env: Env): number {
+    const configured = Number(env.PAPER_MAX_PRICE_AGE_MINUTES);
+    return Number.isFinite(configured) && configured > 0 ? Math.min(1440, configured) : 30;
+  }
+
+  static feeRate(env: Env): number {
+    const bps = Number(env.PAPER_FEE_BPS);
+    return Math.max(0, Math.min(500, Number.isFinite(bps) ? bps : 10)) / 10_000;
+  }
+
+  private static async ensureSession(db: D1Database, env: Env, sessionId: string) {
+    const normalized = this.normalizeSessionId(sessionId);
+    const portfolioId = normalized === "default" ? "paper-default" : `paper-${normalized}`;
+    const existing = await db.prepare("SELECT * FROM paper_sessions WHERE id=?").bind(normalized).first<any>();
+    const starting = Math.max(1, Number(env.PAPER_STARTING_BALANCE) || 100);
+    if (!existing) {
+      await db.prepare(
+        `INSERT OR IGNORE INTO paper_sessions (id,name,starting_balance,cash_balance,status,created_at,updated_at)
+         VALUES (?,?,?,?, 'active', ?, ?)`,
+      ).bind(normalized, normalized === "default" ? "Simulation Session" : `Session ${normalized.slice(0, 12)}`, starting, starting, now(), now()).run();
+    }
+    let row = await db.prepare("SELECT * FROM paper_portfolios WHERE id = ?").bind(portfolioId).first<any>();
     if (!row) {
-      const starting = Math.max(1, Number(env.PAPER_STARTING_BALANCE) || 100);
       await db
         .prepare(
           "INSERT OR IGNORE INTO paper_portfolios (id,name,quote_currency,starting_balance,cash_balance,created_at,config_json) VALUES (?,?,?,?,?,?,?)"
         )
         .bind(
           portfolioId,
-          sessionId === "default" ? "Simulation Portfolio" : `Session ${sessionId.toUpperCase()}`,
+          normalized === "default" ? "Simulation Portfolio" : `Session ${normalized.slice(0, 12).toUpperCase()}`,
           "USD",
           starting,
           starting,
           now(),
-          JSON.stringify({ defaultBankroll: starting, sessionId, slippageBps: 50, feeBps: 10 })
+          JSON.stringify({ defaultBankroll: starting, sessionId: normalized, slippageBps: 50, feeBps: 10 })
         )
         .run();
-
       row = await db.prepare("SELECT * FROM paper_portfolios WHERE id = ?").bind(portfolioId).first<any>();
     }
+    const session = await db.prepare("SELECT * FROM paper_sessions WHERE id=?").bind(normalized).first<any>();
+    return { normalized, portfolioId, row, session };
+  }
+
+  static async getPortfolio(db: D1Database, env: Env, sessionId = "default"): Promise<PaperPortfolio> {
+    const { normalized, portfolioId, row, session } = await this.ensureSession(db, env, sessionId);
+    if (!row) throw new Error("Paper session could not be created");
 
     const [positionsResult, tradesResult] = await Promise.all([
       db
@@ -60,16 +90,26 @@ export class PaperTradingEngine {
     let openPositionsValue = 0;
     const nowMs = Date.now();
 
+    let stalePricePositions = 0;
+    let unknownPricePositions = 0;
+    const maxAgeMs = this.maxPriceAgeMinutes(env) * 60 * 1000;
+
     for (const p of positionsResult.results || []) {
-      const currentPrice = Number(p.price_usd) || p.entry_price_usd;
-      const isPriceStale = Boolean(p.price_observed_at && (nowMs - Date.parse(p.price_observed_at) > 30 * 60 * 1000));
+      const hasObservedPrice = p.price_usd != null && Number(p.price_usd) > 0;
+      const priceAgeMs = p.price_observed_at ? nowMs - Date.parse(p.price_observed_at) : Number.POSITIVE_INFINITY;
+      const priceStatus: "fresh" | "stale" | "unknown" = !hasObservedPrice
+        ? "unknown"
+        : priceAgeMs > maxAgeMs ? "stale" : "fresh";
+      const currentPrice = hasObservedPrice ? Number(p.price_usd) : p.entry_price_usd;
       const currentValue = p.status === "open" ? p.quantity * currentPrice : 0;
-      const unrealizedPnl = p.status === "open" ? currentValue - p.entry_value_usd : 0;
-      const unrealizedPnlPct = p.status === "open" && p.entry_value_usd > 0
+      const unrealizedPnl = p.status === "open" && hasObservedPrice ? currentValue - p.entry_value_usd : 0;
+      const unrealizedPnlPct = p.status === "open" && hasObservedPrice && p.entry_value_usd > 0
         ? (unrealizedPnl / p.entry_value_usd) * 100
         : 0;
 
       if (p.status === "open") {
+        if (priceStatus === "stale") stalePricePositions++;
+        if (priceStatus === "unknown") unknownPricePositions++;
         openPositionsValue += currentValue;
         unrealizedPnlUsd += unrealizedPnl;
       }
@@ -77,7 +117,7 @@ export class PaperTradingEngine {
       positions.push({
         id: p.id,
         portfolio_id: p.portfolio_id,
-        session_id: p.session_id || sessionId,
+        session_id: p.session_id || normalized,
         mint: p.mint,
         symbol: p.symbol || "UNKNOWN",
         name: p.name || "Unknown Token",
@@ -94,7 +134,8 @@ export class PaperTradingEngine {
         unrealized_pnl_usd: unrealizedPnl,
         unrealized_pnl_pct: Number(unrealizedPnlPct.toFixed(2)),
         price_updated_at: p.price_observed_at || p.opened_at,
-        is_stale_price: isPriceStale,
+        price_status: priceStatus,
+        is_stale_price: priceStatus !== "fresh",
       });
     }
 
@@ -141,22 +182,112 @@ export class PaperTradingEngine {
       created_at: row.created_at,
       positions,
       trades,
+      session: session
+        ? { id: normalized, name: session.name, status: session.status, startingBalance: Number(session.starting_balance) }
+        : { id: normalized, name: normalized, status: "active", startingBalance: Number(row.starting_balance) },
+      data_quality: {
+        stalePricePositions,
+        unknownPricePositions,
+        maxPriceAgeMinutes: this.maxPriceAgeMinutes(env),
+      },
     };
   }
 
   static async resetPortfolio(db: D1Database, env: Env, bankroll?: number, sessionId = "default"): Promise<PaperPortfolio> {
     const start = Math.max(1, Math.min(100000, Number(bankroll) || Number(env.PAPER_STARTING_BALANCE) || 100));
-    const portfolio = await this.getPortfolio(db, env, sessionId);
+    const normalized = this.normalizeSessionId(sessionId);
+    const portfolio = await this.getPortfolio(db, env, normalized);
 
     await db.batch([
       db.prepare("DELETE FROM paper_trades WHERE portfolio_id = ?").bind(portfolio.id),
       db.prepare("DELETE FROM paper_positions WHERE portfolio_id = ?").bind(portfolio.id),
       db.prepare(
         "UPDATE paper_portfolios SET starting_balance = ?, cash_balance = ?, last_operation_id = ?, config_json = ? WHERE id = ?"
-      ).bind(start, start, id(), JSON.stringify({ defaultBankroll: start, sessionId, resetAt: now() }), portfolio.id),
+      ).bind(start, start, id(), JSON.stringify({ defaultBankroll: start, sessionId: normalized, resetAt: now() }), portfolio.id),
+      db.prepare(
+        "UPDATE paper_sessions SET starting_balance=?, cash_balance=?, status='active', updated_at=? WHERE id=?",
+      ).bind(start, start, now(), normalized),
     ]);
 
-    return await this.getPortfolio(db, env, sessionId);
+    return await this.getPortfolio(db, env, normalized);
+  }
+
+  static async createSession(
+    db: D1Database,
+    env: Env,
+    sessionId: string,
+    startingBalance?: number,
+    name?: string,
+  ): Promise<PaperPortfolio> {
+    const normalized = this.normalizeSessionId(sessionId);
+    const start = Math.max(1, Math.min(100000, Number(startingBalance) || Number(env.PAPER_STARTING_BALANCE) || 100));
+    await db.prepare(
+      `INSERT INTO paper_sessions (id,name,starting_balance,cash_balance,status,created_at,updated_at)
+       VALUES (?,?,?,?, 'active', ?, ?)
+       ON CONFLICT(id) DO NOTHING`,
+    ).bind(normalized, String(name || (normalized === "default" ? "Simulation Session" : `Session ${normalized.slice(0, 12)}`)).slice(0, 80), start, start, now(), now()).run();
+    await db.prepare(
+      `INSERT INTO paper_portfolios (id,name,quote_currency,starting_balance,cash_balance,created_at,config_json)
+       VALUES (?,?,?,?,?,?,?)
+       ON CONFLICT(id) DO NOTHING`,
+    ).bind(
+      normalized === "default" ? "paper-default" : `paper-${normalized}`,
+      String(name || `Session ${normalized.slice(0, 12)}`).slice(0, 80),
+      "USD", start, start, now(),
+      JSON.stringify({ defaultBankroll: start, sessionId: normalized, slippageBps: 50, feeBps: 10 }),
+    ).run();
+    return await this.getPortfolio(db, env, normalized);
+  }
+
+  static async listSessions(db: D1Database): Promise<any[]> {
+    const rows = await db.prepare(
+      `SELECT s.id,s.name,s.starting_balance,s.cash_balance,s.status,s.created_at,s.updated_at,
+        (SELECT COUNT(*) FROM paper_positions p WHERE p.session_id=s.id AND p.status='open') AS open_positions,
+        (SELECT COUNT(*) FROM paper_positions p WHERE p.session_id=s.id) AS total_positions
+       FROM paper_sessions s ORDER BY s.updated_at DESC LIMIT 50`,
+    ).all<any>();
+    return (rows.results || []).map(row => ({
+      id: row.id,
+      name: row.name,
+      startingBalance: row.starting_balance,
+      cashBalance: row.cash_balance,
+      status: row.status,
+      openPositions: row.open_positions,
+      totalPositions: row.total_positions,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  static async archiveSession(db: D1Database, sessionId: string): Promise<{ archived: boolean; sessionId: string }> {
+    const normalized = this.normalizeSessionId(sessionId);
+    if (normalized === "default") throw new Error("The default session cannot be archived");
+    const result = await db.prepare(
+      "UPDATE paper_sessions SET status='archived', updated_at=? WHERE id=?",
+    ).bind(now(), normalized).run();
+    if (!result.meta.changes) throw new Error("Session not found");
+    return { archived: true, sessionId: normalized };
+  }
+
+  private static async latestPrice(db: D1Database, mint: string): Promise<{ price: number | null; observedAt: string | null }> {
+    const snap = await db.prepare(
+      "SELECT price_usd, observed_at FROM token_snapshots WHERE mint=? ORDER BY observed_at DESC LIMIT 1",
+    ).bind(mint).first<any>();
+    const price = Number(snap?.price_usd);
+    return {
+      price: Number.isFinite(price) && price > 0 ? price : null,
+      observedAt: snap?.observed_at || null,
+    };
+  }
+
+  private static assertFreshPrice(env: Env, observedAt: string | null, action: string): void {
+    if (!observedAt) throw new Error(`No market observation is available to simulate ${action}`);
+    const ageMinutes = (Date.now() - Date.parse(observedAt)) / 60_000;
+    const maxAge = this.maxPriceAgeMinutes(env);
+    if (!Number.isFinite(ageMinutes)) throw new Error(`Market observation timestamp is invalid; ${action} blocked`);
+    if (ageMinutes > maxAge) {
+      throw new Error(`Latest market observation is ${ageMinutes.toFixed(0)} minutes old (maximum ${maxAge}); ${action} blocked until a fresh scan is available`);
+    }
   }
 
   static async buy(
@@ -184,7 +315,11 @@ export class PaperTradingEngine {
       throw new Error("USD amount must be at least $0.01");
     }
 
-    const portfolio = await this.getPortfolio(db, env, sessionId);
+    const normalizedSession = this.normalizeSessionId(sessionId);
+    const portfolio = await this.getPortfolio(db, env, normalizedSession);
+    if (portfolio.session?.status === "archived") {
+      throw new Error("This paper session is archived; create or activate another session first");
+    }
     if (portfolio.cash_balance < usdAmount) {
       throw new Error(`Insufficient virtual cash: available $${portfolio.cash_balance.toFixed(2)}, required $${usdAmount.toFixed(2)}`);
     }
@@ -194,17 +329,14 @@ export class PaperTradingEngine {
       throw new Error("Token not tracked in Radar yet; discover it first");
     }
 
-    const snap = await db
-      .prepare("SELECT price_usd FROM token_snapshots WHERE mint = ? ORDER BY observed_at DESC LIMIT 1")
-      .bind(mint)
-      .first<any>();
-
-    const price = Number(snap?.price_usd);
-    if (!price || price <= 0) {
+    const latest = await this.latestPrice(db, mint);
+    this.assertFreshPrice(env, latest.observedAt, "paper buy");
+    if (!latest.price) {
       throw new Error("No recent market price available for simulation");
     }
+    const price = latest.price;
 
-    const feeRate = 0.001; // 0.1% fee
+    const feeRate = this.feeRate(env);
     const feeUsd = usdAmount * feeRate;
     const effectiveSlippage = Math.max(10, Math.min(500, slippageBps));
     const simulatedFill = price * (1 + effectiveSlippage / 10000);
@@ -222,12 +354,15 @@ export class PaperTradingEngine {
         `INSERT INTO paper_positions (id, portfolio_id, session_id, mint, status, quantity, entry_price_usd, entry_value_usd, fees_usd, opened_at)
          SELECT ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?
          WHERE EXISTS (SELECT 1 FROM paper_portfolios WHERE id = ? AND last_operation_id = ?)`
-      ).bind(positionId, portfolio.id, sessionId, mint, quantity, simulatedFill, usdAmount, feeUsd, tradeTime, portfolio.id, operationId),
+      ).bind(positionId, portfolio.id, normalizedSession, mint, quantity, simulatedFill, usdAmount, feeUsd, tradeTime, portfolio.id, operationId),
       db.prepare(
-        `INSERT INTO paper_trades (id, portfolio_id, session_id, position_id, trigger_signal, mint, side, executed_at, reference_price_usd, simulated_price_usd, quantity, notional_usd, fees_usd, slippage_bps)
-         SELECT ?, ?, ?, ?, ?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?
+        `INSERT INTO paper_trades (id, portfolio_id, session_id, position_id, trigger_signal, operation_id, mint, side, executed_at, reference_price_usd, simulated_price_usd, quantity, notional_usd, fees_usd, slippage_bps)
+         SELECT ?, ?, ?, ?, ?, ?, ?, 'buy', ?, ?, ?, ?, ?, ?, ?
          WHERE EXISTS (SELECT 1 FROM paper_portfolios WHERE id = ? AND last_operation_id = ?)`
-      ).bind(id(), portfolio.id, sessionId, positionId, triggerSignal || null, mint, tradeTime, price, simulatedFill, quantity, usdAmount, feeUsd, effectiveSlippage, portfolio.id, operationId),
+      ).bind(id(), portfolio.id, normalizedSession, positionId, triggerSignal || null, operationId, mint, tradeTime, price, simulatedFill, quantity, usdAmount, feeUsd, effectiveSlippage, portfolio.id, operationId),
+      db.prepare(
+        "UPDATE paper_sessions SET cash_balance=cash_balance-?, updated_at=? WHERE id=? AND cash_balance>=?",
+      ).bind(usdAmount, tradeTime, normalizedSession, usdAmount),
     ]);
 
     if (!results[0]?.meta.changes) {
@@ -261,7 +396,11 @@ export class PaperTradingEngine {
     simulatedFill: number;
     remainingQuantity: number;
   }> {
-    const portfolio = await this.getPortfolio(db, env, sessionId);
+    const normalizedSession = this.normalizeSessionId(sessionId);
+    const portfolio = await this.getPortfolio(db, env, normalizedSession);
+    if (portfolio.session?.status === "archived") {
+      throw new Error("This paper session is archived; create or activate another session first");
+    }
     const position = await db
       .prepare("SELECT * FROM paper_positions WHERE id = ? AND portfolio_id = ? AND status = 'open'")
       .bind(positionId, portfolio.id)
@@ -271,15 +410,12 @@ export class PaperTradingEngine {
       throw new Error("Open paper position not found or already closed");
     }
 
-    const snap = await db
-      .prepare("SELECT price_usd FROM token_snapshots WHERE mint = ? ORDER BY observed_at DESC LIMIT 1")
-      .bind(position.mint)
-      .first<any>();
-
-    const price = Number(snap?.price_usd);
-    if (!price || price <= 0) {
+    const latest = await this.latestPrice(db, position.mint);
+    this.assertFreshPrice(env, latest.observedAt, "paper sell");
+    if (!latest.price) {
       throw new Error("No recent market price available to simulate sell fill");
     }
+    const price = latest.price;
 
     const effectiveSlippage = Math.max(10, Math.min(500, slippageBps));
     const simulatedFill = price * (1 - effectiveSlippage / 10000);
@@ -291,7 +427,7 @@ export class PaperTradingEngine {
     const proportionalEntryValue = position.entry_value_usd * sellPortion;
 
     const grossProceeds = sellQuantity * simulatedFill;
-    const feeUsd = grossProceeds * 0.001;
+    const feeUsd = grossProceeds * this.feeRate(env);
     const netProceeds = grossProceeds - feeUsd;
     const realizedPnl = netProceeds - proportionalEntryValue;
 
@@ -306,8 +442,8 @@ export class PaperTradingEngine {
       ).bind(tradeTime, simulatedFill, realizedPnl, operationId, positionId, portfolio.id);
     } else {
       positionUpdateQuery = db.prepare(
-        "UPDATE paper_positions SET quantity = ?, entry_value_usd = entry_value_usd - ?, realized_pnl_usd = COALESCE(realized_pnl_usd, 0) + ?, close_operation_id = ? WHERE id = ? AND portfolio_id = ? AND status = 'open'"
-      ).bind(remainingQuantity, proportionalEntryValue, realizedPnl, operationId, positionId, portfolio.id);
+        "UPDATE paper_positions SET quantity = ?, entry_value_usd = entry_value_usd - ?, fees_usd = MAX(0, fees_usd * ?), realized_pnl_usd = COALESCE(realized_pnl_usd, 0) + ?, close_operation_id = ? WHERE id = ? AND portfolio_id = ? AND status = 'open'"
+      ).bind(remainingQuantity, proportionalEntryValue, 1 - sellPortion, realizedPnl, operationId, positionId, portfolio.id);
     }
 
     const results = await db.batch([
@@ -317,10 +453,13 @@ export class PaperTradingEngine {
          WHERE id = ? AND EXISTS (SELECT 1 FROM paper_positions WHERE id = ? AND close_operation_id = ?)`
       ).bind(netProceeds, operationId, portfolio.id, positionId, operationId),
       db.prepare(
-        `INSERT INTO paper_trades (id, portfolio_id, session_id, position_id, mint, side, executed_at, reference_price_usd, simulated_price_usd, quantity, notional_usd, fees_usd, slippage_bps)
-         SELECT ?, ?, ?, ?, ?, 'sell', ?, ?, ?, ?, ?, ?, ?
+        `INSERT INTO paper_trades (id, portfolio_id, session_id, position_id, operation_id, mint, side, executed_at, reference_price_usd, simulated_price_usd, quantity, notional_usd, fees_usd, slippage_bps)
+         SELECT ?, ?, ?, ?, ?, ?, 'sell', ?, ?, ?, ?, ?, ?, ?
          WHERE EXISTS (SELECT 1 FROM paper_positions WHERE id = ? AND close_operation_id = ?)`
-      ).bind(id(), portfolio.id, sessionId, positionId, position.mint, tradeTime, price, simulatedFill, sellQuantity, grossProceeds, feeUsd, effectiveSlippage, positionId, operationId),
+      ).bind(id(), portfolio.id, normalizedSession, positionId, operationId, position.mint, tradeTime, price, simulatedFill, sellQuantity, grossProceeds, feeUsd, effectiveSlippage, positionId, operationId),
+      db.prepare(
+        "UPDATE paper_sessions SET cash_balance=cash_balance+?, updated_at=? WHERE id=?",
+      ).bind(netProceeds, tradeTime, normalizedSession),
     ]);
 
     if (!results[0]?.meta.changes) {

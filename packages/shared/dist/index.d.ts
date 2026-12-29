@@ -1,3 +1,5 @@
+export * from "./foundation.js";
+export * from "./opportunity.js";
 export type DataStatus = "available" | "unknown" | "unavailable" | "disabled" | "partial";
 export type LaunchpadType = "pumpfun" | "raydium" | "meteora" | "orca" | "moonshot" | "unknown";
 export type TradingMode = "simulation" | "live";
@@ -47,6 +49,7 @@ export interface TokenCandidate {
     top10HolderPercent?: number;
     observedAt: string;
 }
+export type EvidenceConfidence = "confirmed" | "strong" | "weak" | "unknown";
 export interface SecurityEvidence {
     liquidityUsd?: number | null;
     fdvUsd?: number | null;
@@ -54,23 +57,39 @@ export interface SecurityEvidence {
     volume1hUsd?: number | null;
     buys1h?: number | null;
     sells1h?: number | null;
+    uniqueTraders1h?: number | null;
     mintAuthority?: boolean | null;
     freezeAuthority?: boolean | null;
     initialized?: boolean | null;
     tokenProgram?: string | null;
     transferFeePercent?: number | null;
     hasTransferHook?: boolean | null;
+    hasPermanentDelegate?: boolean | null;
+    hasNonTransferable?: boolean | null;
     lpBurnedPercent?: number | null;
+    lpLockedPercent?: number | null;
     top10HolderPercent?: number | null;
+    creatorHolderPercent?: number | null;
     isSellable?: boolean | null;
-    sellabilityStatus?: "verified_sellable" | "confirmed_honeypot" | "honeypot" | "no_route" | "insufficient_liquidity" | "unverified";
+    sellabilityStatus?: "verified_sellable" | "route_available" | "confirmed_honeypot" | "honeypot" | "no_route" | "insufficient_liquidity" | "unverified";
     creatorAddress?: string | null;
+    creatorConfidence?: EvidenceConfidence | null;
     creatorTokensLaunched?: number | null;
     creatorRugRatePct?: number | null;
+    liquidityChangePct?: number | null;
+    priceAgeMinutes?: number | null;
     washTradingEvidence?: {
         isWashTradingSuspected: boolean;
         reason?: string;
     } | null;
+}
+export interface RiskFactor {
+    id: string;
+    label: string;
+    impact: number;
+    category: "security" | "market" | "concentration" | "creator" | "behaviour" | "coverage";
+    direction: "increases_risk" | "reduces_risk" | "unknown";
+    evidence?: string;
 }
 export interface RiskAssessment {
     mint: string;
@@ -80,8 +99,16 @@ export interface RiskAssessment {
     flags: string[];
     passes: string[];
     unknowns: string[];
+    factors: RiskFactor[];
+    coverage: {
+        knownChecks: number;
+        totalChecks: number;
+        pct: number;
+        confidence: EvidenceConfidence;
+    };
     evidence: SecurityEvidence;
     assessedAt: string;
+    heuristicNotice: string;
 }
 export interface AlertItem {
     id: string;
@@ -109,10 +136,11 @@ export interface PaperPosition {
     closed_at?: string | null;
     exit_price_usd?: number | null;
     realized_pnl_usd?: number | null;
-    current_price_usd?: number;
+    current_price_usd?: number | null;
     unrealized_pnl_usd?: number;
     unrealized_pnl_pct?: number;
     price_updated_at?: string;
+    price_status?: "fresh" | "stale" | "unknown";
     is_stale_price?: boolean;
 }
 export interface PaperTrade {
@@ -146,12 +174,23 @@ export interface PaperPortfolio {
     created_at: string;
     positions?: PaperPosition[];
     trades?: PaperTrade[];
+    session?: {
+        id: string;
+        name: string;
+        status: "active" | "archived";
+        startingBalance: number;
+    };
+    data_quality?: {
+        stalePricePositions: number;
+        unknownPricePositions: number;
+        maxPriceAgeMinutes: number;
+    };
 }
 export interface ProviderHealth {
     providerId: string;
     name: string;
-    category: "market" | "social" | "rpc" | "trade";
-    status: "healthy" | "degraded" | "unavailable" | "disabled" | "configured";
+    category: "market" | "social" | "rpc" | "trade" | "security";
+    status: "healthy" | "degraded" | "rate_limited" | "unavailable" | "disabled" | "configured";
     latencyMs?: number;
     lastCheckedAt: string;
     details?: Record<string, unknown>;
@@ -169,7 +208,10 @@ export interface CreatorProfile {
         historyNotes?: string[];
         previousMints?: string[];
         avgLifetimeHours?: number;
+        launchOutcomes?: import("./foundation.js").CreatorLaunchOutcome[];
+        [key: string]: unknown;
     };
+    resolution?: import("./foundation.js").CreatorResolution | null;
 }
 export interface WalletHolderRecord {
     address: string;
@@ -348,7 +390,10 @@ export declare function scoreMomentum(input: {
     buys1h?: number | null;
     sells1h?: number | null;
 }): number;
-/** Evidence-based risk assessment (0–100, where higher indicates higher risk) */
+/**
+ * Explainable heuristic risk assessment. `factors` retains every contributing
+ * finding so a score never hides the checks behind it.
+ */
 export declare function assessTokenRisk(mint: string, evidence: SecurityEvidence, assessedAt?: string): RiskAssessment;
 /** Check if mention velocity or volume spike warrants an alert */
 export declare function detectAttentionSpike(currentMentions: number, previousAverage: number, thresholdMultiplier?: number): boolean;
@@ -381,6 +426,8 @@ export interface SurvivalPrediction {
         "24h": number;
     };
     primaryFactors: string[];
+    calibrationStatus: "uncalibrated_heuristic";
+    probabilityValid: false;
     limitationsNotice: string;
 }
 export declare function estimateTokenSurvival(mint: string, evidence: SecurityEvidence, momentumScore: number, riskScore: number): SurvivalPrediction;

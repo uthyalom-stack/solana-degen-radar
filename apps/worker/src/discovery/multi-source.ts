@@ -1,5 +1,5 @@
-import type { Env } from "../types";
-import { SolanaRpcClient } from "./solana-rpc";
+import type { Env } from "../types.ts";
+import { SolanaRpcClient } from "./solana-rpc.ts";
 
 const isoNow = () => new Date().toISOString();
 const makeId = () => crypto.randomUUID();
@@ -200,15 +200,28 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
     {programsConfigured:monitoredPrograms.length});
   let jitoIndicators = 0;
   let bridgeIndicators = 0;
-  const activityRows = await db.prepare(
-    "SELECT wallet_address,mint,tx_signature,observed_at FROM wallet_activities WHERE tx_signature IS NOT NULL ORDER BY observed_at DESC LIMIT 100"
-  ).all<any>();
+  const bridgePrograms = (env.BRIDGE_PROGRAM_IDS || "").split(",").map(x => x.trim()).filter(Boolean);
   const seenSignatures = new Set<string>();
-  for (const activity of activityRows.results || []) {
+  const activityRows = tipAccounts.length || bridgePrograms.length
+    ? await db.prepare(
+      "SELECT wallet_address,mint,tx_signature,observed_at FROM wallet_activities WHERE tx_signature IS NOT NULL ORDER BY observed_at DESC LIMIT 25"
+    ).all<any>()
+    : { results: [] as any[] };
+  const activities = (activityRows.results || []).filter((activity: any) => {
     const signature = String(activity.tx_signature || "");
-    if (!signature || seenSignatures.has(signature)) continue;
+    if (!signature || seenSignatures.has(signature)) return false;
     seenSignatures.add(signature);
-    const transaction = await rpc.getParsedTransaction(signature);
+    return true;
+  });
+  const transactions = new Map<string, Awaited<ReturnType<typeof rpc.getParsedTransaction>>>();
+  for (let i = 0; i < activities.length; i += 5) {
+    const batch = activities.slice(i, i + 5);
+    const parsed = await Promise.all(batch.map((activity: any) => rpc.getParsedTransaction(String(activity.tx_signature))));
+    batch.forEach((activity: any, index: number) => transactions.set(String(activity.tx_signature), parsed[index]));
+  }
+  for (const activity of activities) {
+    const signature = String(activity.tx_signature || "");
+    const transaction = transactions.get(signature);
     if (!transaction) continue;
 
     if (tipAccounts.length) {
@@ -227,7 +240,6 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
       }
     }
 
-    const bridgePrograms = (env.BRIDGE_PROGRAM_IDS || "").split(",").map(x => x.trim()).filter(Boolean);
     const matchedBridgeProgram = transaction.programIds.find(programId => bridgePrograms.includes(programId));
     if (matchedBridgeProgram) {
       await db.prepare(
@@ -259,8 +271,12 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
       }
       if (decimals < 0 || decimals > 18) continue;
       const rawAmount = String(Math.max(1, Math.floor(10 ** Math.min(decimals, 9))));
-      const quoteUrl = `https://quote-api.jup.ag/v6/quote?inputMint=${encodeURIComponent(token.mint)}&outputMint=So11111111111111111111111111111111111111112&amount=${rawAmount}&slippageBps=300`;
-      const response = await fetch(quoteUrl, { headers: { Accept: "application/json" } });
+      const quoteBase = (env.JUPITER_QUOTE_URL || "https://api.jup.ag/swap/v1").replace(/\/$/, "");
+      const quoteUrl = `${quoteBase}/quote?inputMint=${encodeURIComponent(token.mint)}&outputMint=So11111111111111111111111111111111111111112&amount=${rawAmount}&slippageBps=300`;
+      const response = await fetch(quoteUrl, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      });
       const body = await response.text();
       let parsed: any = null;
       try { parsed = body ? JSON.parse(body) : null; } catch { parsed = null; }

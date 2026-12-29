@@ -1,5 +1,5 @@
-import type { Env } from "../types";
-import type { CreatorProfile, WalletHolderRecord, WalletRelationship, WalletReputationCategory } from "@radar/shared";
+import type { Env } from "../types.ts";
+import type { CreatorLaunchOutcome, CreatorProfile, CreatorResolution, WalletHolderRecord, WalletRelationship, WalletReputationCategory } from "@radar/shared";
 
 const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
@@ -19,26 +19,60 @@ export class WalletIntelligenceEngine {
       .prepare("SELECT * FROM creators WHERE address = ?")
       .bind(creatorAddress)
       .first<any>();
+    if (!existing) {
+      await db.prepare(
+        `INSERT OR IGNORE INTO creators
+          (address, first_seen_at, total_tokens_created, rug_count, successful_tokens, reputation_status, reputation_score, evidence_json, updated_at)
+         VALUES (?, ?, 0, 0, 0, 'unknown', 50, '{}', ?)`,
+      ).bind(creatorAddress, now(), now()).run();
+    }
+    const association = await db
+      .prepare("SELECT launch_liquidity_usd, peak_market_cap_usd FROM creator_tokens WHERE creator_address=? AND mint=?")
+      .bind(creatorAddress, mint)
+      .first<any>();
+
+    const observedCountRow = await db
+      .prepare("SELECT COUNT(*) AS n FROM creator_tokens WHERE creator_address=?")
+      .bind(creatorAddress)
+      .first<any>();
+    const observedBefore = Number(observedCountRow?.n || 0);
+
+    if (association) {
+      await db
+        .prepare(
+          `UPDATE creator_tokens
+           SET launch_liquidity_usd=COALESCE(?,launch_liquidity_usd),
+               peak_market_cap_usd=MAX(COALESCE(peak_market_cap_usd,0), COALESCE(?,0)),
+               is_active=1
+           WHERE creator_address=? AND mint=?`,
+        )
+        .bind(launchLiquidityUsd || null, peakMarketCapUsd || null, creatorAddress, mint)
+        .run();
+    } else {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO creator_tokens (creator_address, mint, created_at, launch_liquidity_usd, peak_market_cap_usd, is_active)
+           VALUES (?, ?, ?, ?, ?, 1)`,
+        )
+        .bind(creatorAddress, mint, now(), launchLiquidityUsd, peakMarketCapUsd)
+        .run();
+    }
 
     const firstSeen = existing?.first_seen_at || now();
-    const totalCreated = (existing?.total_tokens_created || 0) + (existing ? 0 : 1);
+    const totalCreated = observedBefore + (association ? 0 : 1);
     const rugCount = existing?.rug_count || 0;
     const successful = existing?.successful_tokens || 0;
-
-    // Reputation heuristic:
-    // 100 base, -25 per rug, +10 per successful token
-    let repScore = 50;
-    let repStatus: WalletReputationCategory = "unknown";
-
-    if (totalCreated >= 2) {
-      repScore = Math.max(0, Math.min(100, 50 - rugCount * 30 + successful * 15));
-      repStatus = rugCount > 0 ? "suspicious" : successful >= 2 ? "established" : "insufficient";
-    }
+    const repStatus: WalletReputationCategory = totalCreated >= 2
+      ? (rugCount > 0 ? "suspicious" : successful >= 2 ? "established" : "insufficient")
+      : "unknown";
+    const repScore = totalCreated >= 2
+      ? Math.max(0, Math.min(100, 50 - rugCount * 30 + successful * 15))
+      : 50;
 
     const evidence = {
       historyNotes: [
-        `Launched mint ${mint.slice(0, 8)}... at ${now()}`,
-        ...(existing ? [`Total historical tokens created: ${totalCreated}`] : []),
+        `Observed mint ${mint.slice(0, 8)}... at ${now()}`,
+        `Observed launches attributed to this address: ${totalCreated}`,
       ],
       previousMints: [mint],
     };
@@ -48,31 +82,12 @@ export class WalletIntelligenceEngine {
         `INSERT INTO creators (address, first_seen_at, total_tokens_created, rug_count, successful_tokens, reputation_status, reputation_score, evidence_json, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(address) DO UPDATE SET
-           total_tokens_created = creators.total_tokens_created + 1,
+           total_tokens_created = excluded.total_tokens_created,
            reputation_status = excluded.reputation_status,
            reputation_score = excluded.reputation_score,
-           evidence_json = excluded.evidence_json,
-           updated_at = excluded.updated_at`
+           updated_at = excluded.updated_at`,
       )
-      .bind(
-        creatorAddress,
-        firstSeen,
-        totalCreated,
-        rugCount,
-        successful,
-        repStatus,
-        repScore,
-        JSON.stringify(evidence),
-        now()
-      )
-      .run();
-
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO creator_tokens (creator_address, mint, created_at, launch_liquidity_usd, peak_market_cap_usd, is_active)
-         VALUES (?, ?, ?, ?, ?, 1)`
-      )
-      .bind(creatorAddress, mint, now(), launchLiquidityUsd, peakMarketCapUsd)
+      .bind(creatorAddress, firstSeen, totalCreated, rugCount, successful, repStatus, repScore, JSON.stringify(evidence), now())
       .run();
 
     return {
@@ -88,7 +103,9 @@ export class WalletIntelligenceEngine {
   }
 
   /**
-   * Retrieve full Creator Profile including historical launches & track record
+   * Retrieve full Creator Profile including observed launches, outcomes and the
+   * on-chain creator-resolution evidence. Outcome labels remain unknown when
+   * the radar has not observed the token after launch.
    */
   static async getCreatorProfile(db: D1Database, creatorAddress: string): Promise<CreatorProfile | null> {
     const creator = await db
@@ -100,12 +117,16 @@ export class WalletIntelligenceEngine {
 
     const tokens = await db
       .prepare(
-        `SELECT ct.*, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score
+        `SELECT ct.*, t.symbol, t.name, t.first_seen_at, t.creator_resolution_json,
+           s.price_usd, s.liquidity_usd, s.market_cap_usd, s.observed_at,
+           (SELECT MAX(x.liquidity_usd) FROM token_snapshots x WHERE x.mint = ct.mint) AS peak_liquidity_usd,
+           (SELECT MAX(x.market_cap_usd) FROM token_snapshots x WHERE x.mint = ct.mint) AS peak_market_cap_usd_live,
+           r.risk_score, r.flags_json
          FROM creator_tokens ct
          JOIN tokens t ON t.mint = ct.mint
          LEFT JOIN token_snapshots s ON s.id = (SELECT id FROM token_snapshots x WHERE x.mint = ct.mint ORDER BY observed_at DESC LIMIT 1)
          LEFT JOIN risk_assessments r ON r.id = (SELECT id FROM risk_assessments y WHERE y.mint = ct.mint ORDER BY assessed_at DESC LIMIT 1)
-         WHERE ct.creator_address = ?`
+         WHERE ct.creator_address = ?`,
       )
       .bind(creatorAddress)
       .all<any>();
@@ -116,19 +137,133 @@ export class WalletIntelligenceEngine {
     } catch {
       evidence = {};
     }
+    if (!Array.isArray(evidence.historyNotes)) evidence.historyNotes = [];
+    if (!Array.isArray(evidence.previousMints)) evidence.previousMints = [];
+
+    const launchOutcomes: CreatorLaunchOutcome[] = [];
+    let resolution: CreatorResolution | null = null;
+
+    for (const row of tokens.results || []) {
+      if (!resolution && row.creator_resolution_json) {
+        try { resolution = JSON.parse(row.creator_resolution_json) as CreatorResolution; } catch { resolution = null; }
+      }
+      let flags: string[] = [];
+      try { flags = JSON.parse(row.flags_json || "[]"); } catch { flags = []; }
+      const currentLiquidity = row.liquidity_usd == null ? null : Number(row.liquidity_usd);
+      const peakLiquidity = row.peak_liquidity_usd == null ? null : Number(row.peak_liquidity_usd);
+      const currentMarketCap = row.market_cap_usd == null ? null : Number(row.market_cap_usd);
+      const peakMarketCap = row.peak_market_cap_usd_live == null ? null : Number(row.peak_market_cap_usd_live);
+      const ageHours = row.first_seen_at ? Math.max(0, (Date.now() - Date.parse(row.first_seen_at)) / 3_600_000) : null;
+      const observationAgeHours = row.observed_at ? (Date.now() - Date.parse(row.observed_at)) / 3_600_000 : null;
+
+      let status: CreatorLaunchOutcome["status"] = "unknown";
+      let statusBasis = "No post-launch market observation is recorded; outcome remains unknown.";
+      const suspiciousFlag = flags.find(flag => /honeypot|transfer hook|non-transferable|permanent delegate|liquidity removed/i.test(flag));
+      if (suspiciousFlag) {
+        status = "suspicious";
+        statusBasis = `Observed risk evidence: ${suspiciousFlag}`;
+      } else if (currentLiquidity != null) {
+        if (currentLiquidity < 2_000 && (peakLiquidity ?? 0) >= 5_000) {
+          status = "collapsed";
+          statusBasis = `Current liquidity $${currentLiquidity.toFixed(0)} is below $2,000 after a peak of $${(peakLiquidity ?? 0).toFixed(0)}.`;
+        } else if (observationAgeHours != null && observationAgeHours > 24 && currentLiquidity < 2_000) {
+          status = "abandoned";
+          statusBasis = `No observation for ${observationAgeHours.toFixed(1)}h and liquidity below $2,000.`;
+        } else if (peakLiquidity != null && peakLiquidity >= 50_000 && currentLiquidity >= peakLiquidity * 0.5 && (peakMarketCap ?? 0) >= 1_000_000) {
+          status = "exceptional";
+          statusBasis = `Peak liquidity $${peakLiquidity.toFixed(0)} and peak market cap $${(peakMarketCap ?? 0).toFixed(0)}; current liquidity retains at least half of peak.`;
+        } else if (currentLiquidity >= 5_000) {
+          status = "active";
+          statusBasis = `Current liquidity $${currentLiquidity.toFixed(0)} is above $5,000.`;
+        }
+      }
+      launchOutcomes.push({
+        mint: row.mint,
+        symbol: row.symbol || null,
+        name: row.name || null,
+        firstSeenAt: row.first_seen_at,
+        observedAt: row.observed_at || null,
+        currentLiquidityUsd: currentLiquidity,
+        peakLiquidityUsd: peakLiquidity,
+        currentMarketCapUsd: currentMarketCap,
+        peakMarketCapUsd: peakMarketCap,
+        ageHours: ageHours == null ? null : Number(ageHours.toFixed(2)),
+        status,
+        statusBasis,
+        evidence: { riskScore: row.risk_score, flags },
+      });
+
+      await db
+        .prepare(
+          `INSERT INTO creator_launch_outcomes
+            (id, creator_address, mint, status, status_basis, current_liquidity_usd, peak_liquidity_usd,
+             current_market_cap_usd, peak_market_cap_usd, age_hours, evidence_json, computed_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(creator_address, mint) DO UPDATE SET
+             status=excluded.status, status_basis=excluded.status_basis,
+             current_liquidity_usd=excluded.current_liquidity_usd,
+             peak_liquidity_usd=excluded.peak_liquidity_usd,
+             current_market_cap_usd=excluded.current_market_cap_usd,
+             peak_market_cap_usd=excluded.peak_market_cap_usd,
+             age_hours=excluded.age_hours, evidence_json=excluded.evidence_json,
+             computed_at=excluded.computed_at`,
+        )
+        .bind(
+          id(), creatorAddress, row.mint, status, statusBasis, currentLiquidity, peakLiquidity,
+          currentMarketCap, peakMarketCap, ageHours, JSON.stringify({ riskScore: row.risk_score, flags }), now(),
+        )
+        .run();
+    }
+
+    const observed = launchOutcomes.filter(item => item.status !== "unknown");
+    const exceptional = observed.filter(item => item.status === "exceptional").length;
+    const active = observed.filter(item => item.status === "active").length;
+    const collapsed = observed.filter(item => item.status === "collapsed" || item.status === "abandoned").length;
+    const suspicious = observed.filter(item => item.status === "suspicious").length;
+
+    let reputationScore = 50;
+    let reputationStatus: WalletReputationCategory = "insufficient";
+    if (!observed.length) {
+      reputationStatus = "unknown";
+    } else {
+      reputationScore = Math.max(0, Math.min(100, 50 + exceptional * 12 + active * 4 - collapsed * 8 - suspicious * 25));
+      reputationStatus = suspicious > 0 ? "suspicious" : (exceptional + active >= 2 && collapsed === 0) ? "established" : "insufficient";
+    }
+
+    const totalObserved = launchOutcomes.length;
+    await db.prepare(
+      `UPDATE creators SET total_tokens_created=?, rug_count=?, successful_tokens=?,
+         reputation_status=?, reputation_score=?, evidence_json=?, updated_at=? WHERE address=?`,
+    ).bind(
+      totalObserved,
+      suspicious,
+      exceptional + active,
+      reputationStatus,
+      reputationScore,
+      JSON.stringify({
+        ...evidence,
+        launchOutcomes,
+        outcomeBasis: "Status uses observed snapshots only; an unobserved token is never labelled a rug.",
+        collapsed,
+        suspicious,
+      }),
+      now(),
+      creatorAddress,
+    ).run();
 
     return {
       address: creator.address,
       firstSeenAt: creator.first_seen_at,
-      totalTokensCreated: creator.total_tokens_created,
-      rugCount: creator.rug_count,
-      successfulTokens: creator.successful_tokens,
-      reputationStatus: creator.reputation_status,
-      reputationScore: creator.reputation_score,
+      totalTokensCreated: totalObserved,
+      rugCount: suspicious,
+      successfulTokens: exceptional + active,
+      reputationStatus,
+      reputationScore,
       evidence: {
         ...evidence,
-        tokens: tokens.results || [],
+        launchOutcomes,
       },
+      resolution,
     };
   }
 
@@ -233,6 +368,8 @@ export class WalletIntelligenceEngine {
       liquidityUsd?: number;
       riskScore?: number;
       isRuggedOrCollapsed: boolean;
+      launchOutcome?: string;
+      outcomeBasis?: string;
     }>;
     relationships: WalletRelationship[];
   }> {
@@ -266,6 +403,21 @@ export class WalletIntelligenceEngine {
       .bind(walletAddress)
       .all<any>();
 
+    const creatorRows = await db
+      .prepare(
+        `SELECT ct.mint, ct.created_at AS observed_at, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score,
+           o.status AS launch_outcome, o.status_basis
+         FROM creator_tokens ct
+         JOIN tokens t ON t.mint = ct.mint
+         LEFT JOIN token_snapshots s ON s.id = (SELECT id FROM token_snapshots x WHERE x.mint = ct.mint ORDER BY observed_at DESC LIMIT 1)
+         LEFT JOIN risk_assessments r ON r.id = (SELECT id FROM risk_assessments y WHERE y.mint = ct.mint ORDER BY assessed_at DESC LIMIT 1)
+         LEFT JOIN creator_launch_outcomes o ON o.mint = ct.mint AND o.creator_address = ct.creator_address
+         WHERE ct.creator_address = ?
+         ORDER BY ct.created_at DESC LIMIT 50`
+      )
+      .bind(walletAddress)
+      .all<any>();
+
     const tokensInvolved = [
       ...(activities.results || []).map(a => ({
         mint: a.mint,
@@ -288,6 +440,21 @@ export class WalletIntelligenceEngine {
         liquidityUsd: s.liquidity_usd,
         riskScore: s.risk_score,
         isRuggedOrCollapsed: Boolean(s.liquidity_usd != null && s.liquidity_usd < 2000),
+      })),
+      ...(creatorRows.results || []).map(c => ({
+        mint: c.mint,
+        symbol: c.symbol || "UNKNOWN",
+        name: c.name || "Unknown",
+        activityType: "creator_launch",
+        observedAt: c.observed_at,
+        currentPriceUsd: c.price_usd,
+        liquidityUsd: c.liquidity_usd,
+        riskScore: c.risk_score,
+        isRuggedOrCollapsed:
+          ["suspicious", "collapsed", "abandoned"].includes(String(c.launch_outcome || "")) ||
+          Boolean(c.liquidity_usd != null && c.liquidity_usd < 2000),
+        launchOutcome: c.launch_outcome || "unknown",
+        outcomeBasis: c.status_basis || undefined,
       })),
     ];
 

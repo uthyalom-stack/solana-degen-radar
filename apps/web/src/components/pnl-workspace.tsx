@@ -21,10 +21,13 @@ type GeneratedCard = {
 
 const API = process.env.NEXT_PUBLIC_RADAR_API_URL?.replace(/\/$/, "") || "";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
-const money = (value?: number) => Number.isFinite(Number(value)) ? `$${Number(value).toFixed(2)}` : "—";
+const money = (value?: number) => {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "—";
+  return `${num < 0 ? "-" : ""}$${Math.abs(num).toFixed(2)}`;
+};
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  if (!API) throw new Error("Radar API is not configured.");
   const secret = typeof window !== "undefined" ? localStorage.getItem("radar_auth_secret") || "" : "";
   const response = await fetch(`${API}${path}`, {
     ...init, credentials: "include", cache: "no-store",

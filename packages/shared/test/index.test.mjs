@@ -38,6 +38,33 @@ test("scoreMomentum calculates responsive momentum based on price and turnover",
   assert.ok(m2 < 35, `Expected low momentum, got ${m2}`);
 });
 
+test("LP lock and creator holdings produce explainable risk factors", () => {
+  const result = assessTokenRisk("So11111111111111111111111111111111111111112", {
+    liquidityUsd: 50_000,
+    fdvUsd: 100_000,
+    pairAgeHours: 48,
+    volume1hUsd: 1_000,
+    buys1h: 10,
+    sells1h: 5,
+    mintAuthority: false,
+    freezeAuthority: false,
+    initialized: true,
+    tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    transferFeePercent: 0,
+    hasTransferHook: false,
+    top10HolderPercent: 20,
+    creatorHolderPercent: 40,
+    lpLockedPercent: 99,
+    creatorAddress: "creator-wallet",
+    creatorConfidence: "strong",
+    sellabilityStatus: "route_available",
+    priceAgeMinutes: 1,
+  });
+  assert.ok(result.passes.some(pass => pass.includes("LP tokens reported locked")));
+  assert.ok(result.flags.some(flag => flag.includes("Creator holds")));
+  assert.ok(result.factors.some(factor => factor.label.includes("LP tokens reported locked")));
+});
+
 test("assessTokenRisk flags honeypot indicators, creator history, and wash trading", () => {
   const risky = assessTokenRisk("DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", {
     liquidityUsd: 2000,

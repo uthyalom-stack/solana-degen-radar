@@ -1,3 +1,5 @@
+export * from "./foundation.js";
+export * from "./opportunity.js";
 export function calculateTradePnlMetrics(params) {
     const fees = params.feesUsd ?? 0;
     const grossValue = params.quantity * params.sellOrCurrentPrice;
@@ -78,7 +80,7 @@ export function scoreMomentum(input) {
     return Math.round(clamp(35 + clamp(change, -50, 100) * 0.35 + turnover * 0.25 + (buyRatio - 50) * 0.20));
 }
 /** Evidence-based risk assessment (0–100, where higher indicates higher risk) */
-export function assessTokenRisk(mint, evidence, assessedAt = new Date().toISOString()) {
+function assessTokenRiskBase(mint, evidence, assessedAt = new Date().toISOString()) {
     const flags = [];
     const passes = [];
     const unknowns = [];
@@ -200,25 +202,37 @@ export function assessTokenRisk(mint, evidence, assessedAt = new Date().toISOStr
         score += 25;
         flags.push("Token-2022 transfer hook extension detected (can restrict transfers or freeze tokens)");
     }
-    // Honeypot & Sellability Nuanced Verification
-    if (evidence.sellabilityStatus === "confirmed_honeypot" || evidence.sellabilityStatus === "honeypot") {
-        score = 99; // Honeypot override
-        flags.push("CRITICAL HONEYPOT: Swap simulation confirms token transfer restriction or sell block");
+    if (evidence.hasPermanentDelegate) {
+        score += 15;
+        flags.push("Token-2022 permanent delegate extension detected");
     }
-    else if (evidence.sellabilityStatus === "verified_sellable" || evidence.isSellable === true) {
-        score -= 10;
-        passes.push("Verified sellable via Jupiter quote/swap simulation");
+    if (evidence.hasNonTransferable) {
+        score += 30;
+        flags.push("Token-2022 non-transferable extension detected");
+    }
+    // Honeypot & sell-route evidence. A quote route is availability, not execution proof.
+    if (evidence.sellabilityStatus === "confirmed_honeypot" || evidence.sellabilityStatus === "honeypot") {
+        score = 99; // Only set when a restriction was positively observed.
+        flags.push("CRITICAL HONEYPOT: a sell restriction was positively observed");
+    }
+    else if (evidence.sellabilityStatus === "verified_sellable") {
+        score -= 5;
+        passes.push("Sell route available in an execution check (not a guarantee of future fills)");
+    }
+    else if (evidence.sellabilityStatus === "route_available" || evidence.isSellable === true) {
+        score -= 3;
+        passes.push("Sell route quote available (not execution proof)");
     }
     else if (evidence.sellabilityStatus === "insufficient_liquidity") {
         score += 15;
-        flags.push("Sell test warning: Insufficient market liquidity for sell route");
+        flags.push("Sell test warning: insufficient market liquidity for a sell route");
     }
     else if (evidence.sellabilityStatus === "no_route") {
-        score += 15;
-        flags.push("Sell test warning: No available DEX route to SOL");
+        score += 12;
+        flags.push("Sell test warning: no available DEX route to SOL");
     }
     else {
-        unknowns.push("Sellability unverified via swap simulation");
+        unknowns.push("Sellability not tested; quote route is not execution proof");
     }
     // 7. Top 10 Holder Concentration (excluding known pools/burns)
     const top10 = evidence.top10HolderPercent;
@@ -235,8 +249,23 @@ export function assessTokenRisk(mint, evidence, assessedAt = new Date().toISOStr
             passes.push(`Well-distributed: top 10 hold only ${top10.toFixed(1)}%`);
         }
     }
+    else {
+        unknowns.push("Holder concentration unavailable");
+    }
+    if (evidence.creatorHolderPercent != null) {
+        const creatorPct = evidence.creatorHolderPercent;
+        if (creatorPct >= 20) {
+            score += 22;
+            flags.push(`Creator holds ${creatorPct.toFixed(1)}% of supply`);
+        }
+        else if (creatorPct >= 10) {
+            score += 12;
+            flags.push(`Creator holds ${creatorPct.toFixed(1)}% of supply`);
+        }
+    }
     // 8. LP Burn / Lock
     const lpBurn = evidence.lpBurnedPercent;
+    const lpLock = evidence.lpLockedPercent;
     if (lpBurn != null) {
         if (lpBurn >= 99) {
             score -= 10;
@@ -244,10 +273,34 @@ export function assessTokenRisk(mint, evidence, assessedAt = new Date().toISOStr
         }
         else if (lpBurn < 50) {
             score += 12;
-            flags.push(`Low LP burn: only ${lpBurn.toFixed(1)}% verified burned/locked`);
+            flags.push(`Low LP burn: only ${lpBurn.toFixed(1)}% verified burned`);
         }
     }
-    // 9. Creator history & past rug rate
+    else if (lpLock != null) {
+        if (lpLock >= 95) {
+            score -= 8;
+            passes.push("LP tokens reported locked (>=95%)");
+        }
+        else if (lpLock < 50) {
+            score += 12;
+            flags.push(`Low LP lock: only ${lpLock.toFixed(1)}% reported locked`);
+        }
+    }
+    else {
+        unknowns.push("LP burn/lock not verified");
+    }
+    // 9. Liquidity deterioration
+    if (evidence.liquidityChangePct != null) {
+        if (evidence.liquidityChangePct <= -50) {
+            score += 20;
+            flags.push(`Liquidity removed: ${evidence.liquidityChangePct.toFixed(1)}% over the observation window`);
+        }
+        else if (evidence.liquidityChangePct <= -20) {
+            score += 10;
+            flags.push(`Liquidity declining: ${evidence.liquidityChangePct.toFixed(1)}% over the observation window`);
+        }
+    }
+    // 10. Creator history & past rug rate
     if (evidence.creatorRugRatePct != null && evidence.creatorRugRatePct > 50) {
         score += 25;
         flags.push(`Creator history warning: ${evidence.creatorRugRatePct}% of past tokens collapsed`);
@@ -275,6 +328,107 @@ export function assessTokenRisk(mint, evidence, assessedAt = new Date().toISOStr
         assessedAt,
     };
 }
+const RISK_FACTOR_RULES = [
+    { pattern: /Very low liquidity/i, impact: 26, category: "market", direction: "increases_risk" },
+    { pattern: /Low liquidity/i, impact: 14, category: "market", direction: "increases_risk" },
+    { pattern: /Deep liquidity/i, impact: -12, category: "market", direction: "reduces_risk" },
+    { pattern: /Extreme FDV-to-liquidity/i, impact: 18, category: "market", direction: "increases_risk" },
+    { pattern: /High FDV-to-liquidity/i, impact: 10, category: "market", direction: "increases_risk" },
+    { pattern: /Healthy FDV\/Liq/i, impact: 0, category: "market", direction: "reduces_risk" },
+    { pattern: /younger than 1 hour/i, impact: 14, category: "market", direction: "increases_risk" },
+    { pattern: /younger than 24 hours/i, impact: 6, category: "market", direction: "increases_risk" },
+    { pattern: /Established pair/i, impact: 0, category: "market", direction: "reduces_risk" },
+    { pattern: /high volume turnover/i, impact: 8, category: "behaviour", direction: "increases_risk" },
+    { pattern: /Wash trading suspected/i, impact: 15, category: "behaviour", direction: "increases_risk" },
+    { pattern: /Heavy sell-side pressure/i, impact: 12, category: "behaviour", direction: "increases_risk" },
+    { pattern: /Strong buy demand/i, impact: 0, category: "behaviour", direction: "reduces_risk" },
+    { pattern: /Mint authority enabled/i, impact: 18, category: "security", direction: "increases_risk" },
+    { pattern: /Mint authority renounced/i, impact: -8, category: "security", direction: "reduces_risk" },
+    { pattern: /Freeze authority enabled/i, impact: 18, category: "security", direction: "increases_risk" },
+    { pattern: /Freeze authority renounced/i, impact: -8, category: "security", direction: "reduces_risk" },
+    { pattern: /not initialized/i, impact: 30, category: "security", direction: "increases_risk" },
+    { pattern: /Transfer fee detected/i, impact: 9, category: "security", direction: "increases_risk" },
+    { pattern: /transfer hook/i, impact: 25, category: "security", direction: "increases_risk" },
+    { pattern: /permanent delegate/i, impact: 15, category: "security", direction: "increases_risk" },
+    { pattern: /non-transferable/i, impact: 30, category: "security", direction: "increases_risk" },
+    { pattern: /CRITICAL HONEYPOT/i, impact: 49, category: "security", direction: "increases_risk" },
+    { pattern: /Sell route available in an execution check/i, impact: -5, category: "security", direction: "reduces_risk" },
+    { pattern: /Sell route quote available/i, impact: -3, category: "security", direction: "reduces_risk" },
+    { pattern: /insufficient market liquidity/i, impact: 15, category: "security", direction: "increases_risk" },
+    { pattern: /no available DEX route/i, impact: 12, category: "security", direction: "increases_risk" },
+    { pattern: /High whale concentration/i, impact: 20, category: "concentration", direction: "increases_risk" },
+    { pattern: /Moderate concentration/i, impact: 10, category: "concentration", direction: "increases_risk" },
+    { pattern: /Well-distributed/i, impact: 0, category: "concentration", direction: "reduces_risk" },
+    { pattern: /Creator holds/i, impact: 12, category: "concentration", direction: "increases_risk" },
+    { pattern: /LP tokens verified burned/i, impact: -10, category: "market", direction: "reduces_risk" },
+    { pattern: /Low LP burn/i, impact: 12, category: "market", direction: "increases_risk" },
+    { pattern: /Liquidity removed/i, impact: 20, category: "market", direction: "increases_risk" },
+    { pattern: /Liquidity declining/i, impact: 10, category: "market", direction: "increases_risk" },
+    { pattern: /Creator history warning/i, impact: 25, category: "creator", direction: "increases_risk" },
+    { pattern: /Serial deployer/i, impact: 10, category: "creator", direction: "increases_risk" },
+    { pattern: /stale/i, impact: 10, category: "coverage", direction: "increases_risk" },
+];
+function factorFromText(text, kind) {
+    const rule = RISK_FACTOR_RULES.find(item => item.pattern.test(text));
+    if (rule) {
+        return {
+            id: text.slice(0, 48).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""),
+            label: text,
+            impact: rule.impact,
+            category: rule.category,
+            direction: rule.direction,
+        };
+    }
+    return {
+        id: text.slice(0, 48).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""),
+        label: text,
+        impact: 0,
+        category: kind === "unknown" ? "coverage" : "behaviour",
+        direction: kind === "unknown" ? "unknown" : kind === "pass" ? "reduces_risk" : "increases_risk",
+    };
+}
+/**
+ * Explainable heuristic risk assessment. `factors` retains every contributing
+ * finding so a score never hides the checks behind it.
+ */
+export function assessTokenRisk(mint, evidence, assessedAt = new Date().toISOString()) {
+    const base = assessTokenRiskBase(mint, evidence, assessedAt);
+    const factors = [
+        ...base.flags.map(text => factorFromText(text, "flag")),
+        ...base.passes.map(text => factorFromText(text, "pass")),
+        ...base.unknowns.map(text => factorFromText(text, "unknown")),
+    ];
+    const checks = [
+        evidence.liquidityUsd != null,
+        evidence.fdvUsd != null,
+        evidence.pairAgeHours != null,
+        evidence.volume1hUsd != null,
+        evidence.buys1h != null && evidence.sells1h != null,
+        evidence.mintAuthority != null,
+        evidence.freezeAuthority != null,
+        evidence.top10HolderPercent != null,
+        evidence.lpBurnedPercent != null || evidence.lpLockedPercent != null,
+        evidence.creatorAddress != null,
+        evidence.sellabilityStatus != null && evidence.sellabilityStatus !== "unverified",
+        evidence.priceAgeMinutes != null,
+    ];
+    const knownChecks = checks.filter(Boolean).length;
+    const totalChecks = checks.length;
+    const pct = Math.round((knownChecks / totalChecks) * 100);
+    const confidence = pct >= 80 && base.unknowns.length === 0
+        ? "confirmed"
+        : pct >= 60
+            ? "strong"
+            : pct >= 30
+                ? "weak"
+                : "unknown";
+    return {
+        ...base,
+        factors,
+        coverage: { knownChecks, totalChecks, pct, confidence },
+        heuristicNotice: "Risk score is a deterministic heuristic, not a calibrated probability or a safety guarantee. Missing checks remain unknown.",
+    };
+}
 /** Check if mention velocity or volume spike warrants an alert */
 export function detectAttentionSpike(currentMentions, previousAverage, thresholdMultiplier = 3.0) {
     if (currentMentions < 5)
@@ -290,10 +444,12 @@ export function detectBreakoutSignals(input) {
     const momentum = input.momentumScore;
     const pChange = input.priceChange1h ?? 0;
     const vol = input.volume1h ?? 0;
-    const prevVol = input.previousVolume1h ?? (vol > 0 ? vol * 0.5 : 0);
-    const volAcc = prevVol > 0 ? ((vol - prevVol) / prevVol) * 100 : 0;
-    // 1. Confirmed Breakout: Momentum >= 75, price +25%+, volume expansion
-    if (momentum >= 75 && pChange >= 25 && volAcc >= 50 && (input.liquidityUsd ?? 0) >= 15000) {
+    const prevVol = input.previousVolume1h ?? null;
+    // Without a real prior observation there is no acceleration baseline. Never
+    // manufacture one from current volume.
+    const volAcc = prevVol != null && prevVol > 0 ? ((vol - prevVol) / prevVol) * 100 : null;
+    // 1. Confirmed Breakout: Momentum >= 75, price +25%+, measured volume expansion
+    if (momentum >= 75 && pChange >= 25 && volAcc != null && volAcc >= 50 && (input.liquidityUsd ?? 0) >= 15000) {
         signals.push({
             id: `breakout-${input.mint}-${Date.now()}`,
             mint: input.mint,
@@ -329,8 +485,8 @@ export function detectBreakoutSignals(input) {
             detectedAt: nowStr,
         });
     }
-    // 4. Momentum Surge: volume acceleration > 100%
-    if (volAcc > 100 && vol > 20000 && momentum >= 60) {
+    // 4. Momentum Surge: volume acceleration > 100% against a real baseline
+    if (volAcc != null && volAcc > 100 && vol > 20000 && momentum >= 60) {
         signals.push({
             id: `surge-${input.mint}-${Date.now()}`,
             mint: input.mint,
@@ -454,14 +610,16 @@ export function estimateTokenSurvival(mint, evidence, momentumScore, riskScore) 
         mint,
         estimatedAt: new Date().toISOString(),
         horizonProbabilities: {
-            "5m": Math.round(clamp(p5m, 1, 99)),
-            "15m": Math.round(clamp(p15m, 1, 98)),
-            "1h": Math.round(clamp(p1h, 1, 95)),
-            "6h": Math.round(clamp(p6h, 1, 90)),
-            "24h": Math.round(clamp(p24h, 1, 85)),
+            "5m": Math.round(clamp(p5m, 0, 99)),
+            "15m": Math.round(clamp(p15m, 0, 98)),
+            "1h": Math.round(clamp(p1h, 0, 95)),
+            "6h": Math.round(clamp(p6h, 0, 90)),
+            "24h": Math.round(clamp(p24h, 0, 85)),
         },
         primaryFactors: factors,
-        limitationsNotice: "Survival model estimates are statistical approximations based on historical Solana meme coin lifecycle observations. They do not constitute financial guarantees.",
+        calibrationStatus: "uncalibrated_heuristic",
+        probabilityValid: false,
+        limitationsNotice: "These are hand-authored heuristic scores, not calibrated probabilities. Do not present them as survival probabilities without an out-of-sample calibration report.",
     };
 }
 /** Execute a deterministic historical backtest simulation */

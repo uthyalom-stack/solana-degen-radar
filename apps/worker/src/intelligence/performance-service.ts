@@ -132,7 +132,7 @@ export class PerformanceService {
   static async getWalletLeaderboard(db:D1Database, limit=50) {
     // Observed activity leaderboard only. This is not a profitability or "smart money" ranking.
     const rows=await db.prepare(`SELECT wallet_address,COUNT(DISTINCT mint) AS tokens_observed,
-      COUNT(DISTINCT signature) AS observed_transactions,MAX(observed_at) AS last_seen_at
+      COUNT(DISTINCT tx_signature) AS observed_transactions,MAX(observed_at) AS last_seen_at
       FROM wallet_activities WHERE wallet_address IS NOT NULL
       GROUP BY wallet_address ORDER BY tokens_observed DESC,observed_transactions DESC LIMIT ?`).bind(limit).all<any>();
     return (rows.results||[]).map((r:any,i:number)=>({...r,rank:i+1,rankingBasis:"observed wallet activity",profitabilityVerified:false}));

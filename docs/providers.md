@@ -4,7 +4,9 @@ Provider-specific ingestion is implemented in the Worker. Keep each source expli
 
 | Provider | Initial role | Access caveat |
 |---|---|---|
-| DEX Screener | Latest Solana token profiles, latest/top boosts, and pair snapshots | Implemented in the Worker; respect rate limits and API changes |
+| DEX Screener | Latest Solana token profiles, latest/top boosts, and pair snapshots | Implemented with timeout/retry; respect rate limits and API changes |
+| GeckoTerminal | New and trending Solana pools, liquidity, volume and price | Implemented with timeout/retry; public API rate limits apply |
+| Jupiter Quote API | Sell-route and sellability checks for risk evidence | Implemented as a quote probe; it does not prove a live exit will succeed at size |
 | Pump.fun Developer API | Approved, read-only social data such as public profiles, posts, and feeds | Requires organisation approval and a server-only bearer key; it is not a market/price feed. Its terms impose strict caching and data-use limits, so no adapter is enabled until retention/compliance is designed |
 | PumpPortal WebSocket | New Pump.fun token and migration events | Optional Durable Object adapter implemented; requires a provider API key and long-lived outbound WebSocket. Only free creation/migration subscriptions are enabled; metered token/account trade streams are not subscribed |
 | Solana RPC / Helius | Mint initialization, mint authority, and freeze authority checks | Implemented for the ten highest-liquidity candidates per scan; public RPC is rate-limited, Helius is optional |
@@ -25,8 +27,13 @@ Unavailable providers must report `disabled` or `unavailable`; the system must n
 - RSS/Atom: implemented when `SOCIAL_RSS_FEEDS` is configured.
 - Social webhook: implemented at `/api/social/ingest`; set `SOCIAL_INGEST_SECRET` before exposing it.
 - Telegram: outgoing alerts and test-message delivery are implemented when bot credentials are configured; channel-post ingestion is implemented when a bot webhook secret is configured.
-- Solana RPC: mint initialization and authority checks are implemented for a limited top-liquidity sample. Helius enhanced holder/transaction enrichment is not connected.
-- Pump.fun official Developer API, X API, Reddit API, and TikTok API: not connected. Reddit RSS feeds are supported through the generic RSS adapter.
+- Solana RPC: mint initialization, authority checks, holder concentration, LP burn evidence, recent signatures and parsed transfer history are implemented for a bounded top-liquidity sample. Helius enhanced APIs are not required.
+- GeckoTerminal: implemented for new/trending Solana pools; pools are merged with DEX Screener and synthesized when DEX Screener has no pair yet.
+- Jupiter Quote API: implemented for bounded sell-route checks; no swap is submitted by the probe.
+- Creator funding traces: implemented with configurable depth, wallet, transaction and page caps. Truncated history is reported as incomplete.
+- Pump.fun official Developer API, X API, Reddit API, and TikTok API: not connected. X search works only with `X_BEARER_TOKEN`; Reddit RSS feeds are supported through the generic RSS adapter.
+- Telegram channel ingestion requires a bot webhook secret and permitted channels; Telegram alerts require bot token and chat ID.
+- Provider health history is recorded in `provider_health_history` when `/api/providers` is called. A provider that is not configured must not be treated as healthy.
 
 PumpPortal real-time feed documentation: https://pumpportal.fun/data-api/real-time/. Official Pump.fun developer docs: https://docs.pump.fun/ and API terms: https://docs.pump.fun/terms/. The API is approved-organisation-only and read-only; it does not provide token market/price data. Review current terms before enabling any integration.
 

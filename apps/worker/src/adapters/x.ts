@@ -1,4 +1,4 @@
-import type { Env, SocialAdapter } from "../types";
+import type { Env, SocialAdapter } from "../types.ts";
 import type { ProviderHealth } from "@radar/shared";
 
 type XUser = {

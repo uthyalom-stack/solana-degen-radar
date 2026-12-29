@@ -9,28 +9,38 @@ import {
   type AlertSeverity,
   type ProviderHealth,
 } from "@radar/shared";
-import { RedditAdapter } from "./adapters/reddit";
-import { RssNewsAdapter } from "./adapters/rss";
-import { TelegramAdapter } from "./adapters/telegram";
-import { TikTokAdapter } from "./adapters/tiktok";
-import { XAdapter } from "./adapters/x";
-import { DexScreenerClient } from "./discovery/dexscreener";
-import { PumpFunDiscovery } from "./discovery/pumpfun";
-import { SolanaRpcClient } from "./discovery/solana-rpc";
-import { recordDiscoveryEvidence, runMultiSourceDiscovery } from "./discovery/multi-source";
-import { PaperTradingEngine } from "./paper-trading";
-import { WalletIntelligenceEngine } from "./intelligence/wallet-intel";
-import { BreakoutEngine } from "./intelligence/breakout";
-import { BacktestService } from "./intelligence/backtest-service";
-import { PerformanceService } from "./intelligence/performance-service";
-import { LiveSwapService } from "./trading/live-swap-service";
-import type { Env, Pair, SocialAdapter } from "./types";
+import { RedditAdapter } from "./adapters/reddit.ts";
+import { RssNewsAdapter } from "./adapters/rss.ts";
+import { TelegramAdapter } from "./adapters/telegram.ts";
+import { TikTokAdapter } from "./adapters/tiktok.ts";
+import { XAdapter } from "./adapters/x.ts";
+import { DexScreenerClient } from "./discovery/dexscreener.ts";
+import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
+import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
+import { RugCheckClient } from "./discovery/rugcheck.ts";
+import type { RugCheckReport } from "./discovery/rugcheck.ts";
+import { SolanaRpcClient } from "./discovery/solana-rpc.ts";
+import { recordDiscoveryEvidence, runMultiSourceDiscovery } from "./discovery/multi-source.ts";
+import { PaperTradingEngine } from "./paper-trading.ts";
+import { WalletIntelligenceEngine } from "./intelligence/wallet-intel.ts";
+import { buildCreatorDossier, getFundingEdgesForWallet, recordCreatorAttribution, resolveAndRecordCreator, traceWalletFunding } from "./intelligence/creator-resolver.ts";
+import type { CreatorResolution } from "@radar/shared";
+import { OpportunityService } from "./intelligence/opportunity-service.ts";
+import { OutcomeService } from "./intelligence/outcome-service.ts";
+import { BreakoutEngine } from "./intelligence/breakout.ts";
+import { BacktestService } from "./intelligence/backtest-service.ts";
+import { PerformanceService } from "./intelligence/performance-service.ts";
+import { LiveSwapService } from "./trading/live-swap-service.ts";
+import type { Env, Pair, SocialAdapter } from "./types.ts";
+import { normalizeSessionId } from "./lib/session.ts";
 
-export { PumpPortalStream } from "./pumpportal";
+export { PumpPortalStream } from "./pumpportal.ts";
 
 class ApiError extends Error {
-  constructor(message: string, readonly status = 400) {
+  readonly status: number;
+  constructor(message: string, status = 400) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -50,7 +60,6 @@ const json = (data: unknown, status = 200) =>
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
-      "access-control-allow-origin": "*",
     },
   });
 
@@ -160,7 +169,8 @@ async function runMarketScan(env: Env) {
       },observedAt);
     }
 
-    const [profileMints, boostMints, launchMints, xSocialMints] = await Promise.all([
+    const geckoClient = new GeckoTerminalClient(env);
+    const [profileMints, boostMints, launchMints, xSocialMints, geckoNew, geckoTrending] = await Promise.all([
       dexClient.getLatestProfiles().catch(e => {
         errors.push(`Profiles error: ${e}`);
         return [];
@@ -172,15 +182,30 @@ async function runMarketScan(env: Env) {
       PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 20).catch(() => []),
       env.DB.prepare("SELECT mint FROM tokens WHERE source='x_social' ORDER BY first_seen_at DESC LIMIT 20")
         .all<{ mint: string }>().then(result => (result.results || []).map(row => row.mint)).catch(() => []),
+      geckoClient.getNewPools(1).catch(e => {
+        errors.push(`GeckoTerminal new pools error: ${e}`);
+        return [] as GeckoPoolCandidate[];
+      }),
+      geckoClient.getTrendingPools("1h", 1).catch(e => {
+        errors.push(`GeckoTerminal trending pools error: ${e}`);
+        return [] as GeckoPoolCandidate[];
+      }),
     ]);
+
+    const geckoByMint = new Map<string, GeckoPoolCandidate>();
+    for (const pool of [...geckoNew, ...geckoTrending]) {
+      if (!geckoByMint.has(pool.mint)) geckoByMint.set(pool.mint, pool);
+    }
 
     const candidates = Array.from(new Set([
       ...rawRpcMints.map(item => item.mint),
+      ...geckoNew.slice(0, 20).map(pool => pool.mint),
+      ...geckoTrending.slice(0, 10).map(pool => pool.mint),
       ...profileMints.slice(0, 15),
       ...boostMints.slice(0, 15),
       ...launchMints.slice(0, 10),
       ...xSocialMints,
-    ])).slice(0, 40);
+    ])).slice(0, 60);
 
     if (candidates.length > 0) {
       const pairs = await dexClient.getPairsForMints(candidates);
@@ -195,10 +220,44 @@ async function runMarketScan(env: Env) {
         }
       }
 
+      // GeckoTerminal supplies new/trending pools that DEX Screener may not return yet.
+      for (const [mint, pool] of geckoByMint) {
+        if (bestPairs.has(mint)) continue;
+        bestPairs.set(mint, {
+          chainId: "solana",
+          dexId: pool.dexId,
+          url: pool.pairAddress ? `https://www.geckoterminal.com/solana/pools/${pool.pairAddress}` : undefined,
+          pairAddress: pool.pairAddress,
+          baseToken: { address: mint, name: pool.name || pool.symbol || "Unknown", symbol: pool.symbol || "UNKNOWN" },
+          quoteToken: { address: "So11111111111111111111111111111111111111112", name: "Solana", symbol: "SOL" },
+          priceUsd: pool.priceUsd != null ? String(pool.priceUsd) : undefined,
+          priceChange: { m5: pool.priceChange5m ?? undefined, h1: pool.priceChange1h ?? undefined, h24: pool.priceChange24h ?? undefined },
+          liquidity: { usd: pool.liquidityUsd ?? undefined },
+          volume: { m5: pool.volume5mUsd ?? undefined, h1: pool.volume1hUsd ?? undefined, h24: pool.volume24hUsd ?? undefined },
+          fdv: pool.fdvUsd ?? undefined,
+          marketCap: pool.marketCapUsd ?? undefined,
+          pairCreatedAt: pool.pairCreatedAt ? Date.parse(pool.pairCreatedAt) : undefined,
+          txns: {
+            m5: { buys: pool.buys5m ?? undefined, sells: pool.sells5m ?? undefined },
+            h1: { buys: pool.buys1h ?? undefined, sells: pool.sells1h ?? undefined },
+          },
+          info: { openGraph: undefined },
+        });
+      }
+
       const sortedPairs = Array.from(bestPairs.values()).sort(
         (a, b) => (num(b.liquidity?.usd) ?? 0) - (num(a.liquidity?.usd) ?? 0)
       );
+      const dexObservedMints = new Set(sortedPairs.map(pair => pair.baseToken?.address).filter(Boolean));
 
+      const rugClient = new RugCheckClient(env);
+      const rugReports = new Map<string, RugCheckReport>();
+      await Promise.all(sortedPairs.slice(0, 10).map(async pair => {
+        const mint = pair.baseToken?.address;
+        if (!mint) return;
+        const report = await rugClient.getReport(mint).catch(() => null);
+        if (report) rugReports.set(mint, report);
+      }));
       for (const [idx, pair] of sortedPairs.entries()) {
         const mint = pair.baseToken?.address;
         if (!mint) continue;
@@ -211,97 +270,191 @@ async function runMarketScan(env: Env) {
         let mintSecurity: { mintAuthority: boolean | null; freezeAuthority: boolean | null; initialized: boolean | null; tokenProgram?: string; transferFeePercent?: number | null; hasTransferHook?: boolean } | null = null;
         let holderInfo: { top10HolderPercent: number | null; holderCount: number | null; accounts?: Array<{ address: string; amount: string; uiAmount: number }>; totalSupply?: number } = { top10HolderPercent: null, holderCount: null };
         let lpBurnedPercent: number | null = null;
-        let sellability: { isSellable: boolean; status: "verified_sellable" | "honeypot" | "unverified" } = { isSellable: false, status: "unverified" };
+        let sellability: { isSellable: boolean; status: "route_available" | "no_route" | "insufficient_liquidity" | "unverified"; detail?: string } = { isSellable: false, status: "unverified" };
 
         // Creator and holder intelligence recording
         let creatorAddress: string | undefined = undefined;
         let creatorProfile: any = null;
+        let creatorHolderPercent: number | null = null;
+        let creatorConfidence: CreatorResolution["confidence"] | null = null;
+        let lpLockedPercent: number | null = null;
 
         if (idx < 10) {
           try {
-            const [sec, holders, sellCheck] = await Promise.all([
-              rpcClient.getMintSecurity(mint),
-              rpcClient.getHolderConcentration(mint),
-              rpcClient.testSellability(mint),
-            ]);
-            mintSecurity = sec;
-            holderInfo = holders;
-            sellability = sellCheck;
-
-            if (pair.pairAddress) {
-              lpBurnedPercent = await rpcClient.verifyLpBurn(pair.pairAddress);
+            const rug = rugReports.get(mint);
+            if (rug) {
+              const supply = Number(rug.token?.supply) || 0;
+              const decimals = Number(rug.token?.decimals) || 0;
+              const divisor = 10 ** Math.min(18, Math.max(0, decimals));
+              const topHolders = rug.topHolders || [];
+              const accounts = topHolders.map(h => ({
+                address: h.owner || h.address,
+                amount: String(h.amount || "0"),
+                uiAmount: Number(h.amount || 0) / divisor,
+              }));
+              const top10Raw = topHolders.slice(0, 10).reduce((sum, h) => sum + (Number(h.amount) || 0), 0);
+              mintSecurity = {
+                mintAuthority: rug.token?.mintAuthority ? true : rug.token?.mintAuthority === null ? false : null,
+                freezeAuthority: rug.token?.freezeAuthority ? true : rug.token?.freezeAuthority === null ? false : null,
+                initialized: rug.token?.isInitialized ?? null,
+                tokenProgram: rug.tokenProgram,
+                transferFeePercent: rug.token_extensions?.transferFeeConfig?.transferFeeBasisPoints != null
+                  ? rug.token_extensions.transferFeeConfig.transferFeeBasisPoints / 100
+                  : null,
+                hasTransferHook: Boolean(rug.token_extensions?.transferHook),
+              };
+              holderInfo = {
+                top10HolderPercent: supply > 0 ? Number(((top10Raw / supply) * 100).toFixed(2)) : null,
+                holderCount: rug.totalHolders ?? null,
+                accounts,
+                totalSupply: supply,
+              };
+              lpLockedPercent = rug.markets?.find(market => market.lp)?.lp?.lpLockedPct ?? null;
+            } else {
+              const [sec, holders] = await Promise.all([
+                rpcClient.getMintSecurity(mint),
+                rpcClient.getHolderConcentration(mint),
+              ]);
+              mintSecurity = sec;
+              holderInfo = holders;
             }
 
-            // Resolve actual wallet owners for token accounts
-            if (holders.accounts && holders.accounts.length > 0 && holders.totalSupply) {
-              const accountAddrs = holders.accounts.map(a => a.address);
+            sellability = await rpcClient.testSellability(mint);
+
+            if (!rug && holderInfo.accounts?.length && holderInfo.totalSupply) {
+              const accountAddrs = holderInfo.accounts.map(a => a.address);
               const ownerMap = await rpcClient.resolveTokenAccountOwners(accountAddrs);
+              holderInfo = {
+                ...holderInfo,
+                accounts: holderInfo.accounts.map(a => ({
+                  address: ownerMap.get(a.address) || a.address,
+                  amount: a.amount,
+                  uiAmount: a.uiAmount,
+                })),
+              };
+            }
 
-              const resolvedHolders = holders.accounts.map(a => ({
-                address: ownerMap.get(a.address) || a.address,
-                amount: a.amount,
-                uiAmount: a.uiAmount,
-              }));
-
-              // Evidence-based creator attribution: Inspect pair metadata, deployer info, or creation history.
-              // Never treat the first resolved holder as the creator. If creator cannot be proven, mark as unknown (undefined).
-              const pairAny = pair as any;
-              const provableCreator =
-                pairAny.creatorAddress ||
-                pairAny.deployer ||
-                pairAny.baseToken?.creator;
-
-              if (provableCreator && typeof provableCreator === "string" && provableCreator.length >= 32) {
-                creatorAddress = provableCreator;
-                creatorProfile = await WalletIntelligenceEngine.recordCreatorLaunch(
-                  env.DB,
-                  creatorAddress,
-                  mint,
-                  num(pair.liquidity?.usd) || 0,
-                  num(pair.marketCap) || 0
-                );
-              } else {
-                creatorAddress = undefined;
+            const creatorLimit = Math.max(1, Math.min(10, Number(env.CREATOR_RESOLUTION_LIMIT) || 10));
+            if (idx < creatorLimit) {
+              try {
+                let resolution: CreatorResolution;
+                if (rug?.creator) {
+                  resolution = {
+                    mint,
+                    creatorAddress: rug.creator,
+                    method: "rugcheck_creator_field",
+                    confidence: "strong",
+                    evidence: {
+                      source: "rugcheck",
+                      creatorBalanceRaw: rug.creatorBalance ?? null,
+                      detectedAt: rug.detectedAt ?? null,
+                    },
+                    resolvedAt: observed,
+                    limitations: [
+                      "RugCheck creator attribution is an indexed third-party observation, not a signed transaction proof.",
+                      "Creator attribution does not prove beneficial ownership of the wallet.",
+                    ],
+                  };
+                  await recordCreatorAttribution(env.DB, mint, resolution);
+                } else {
+                  resolution = await resolveAndRecordCreator(env, mint);
+                }
+                const resolvedCreator = resolution.creatorAddress;
+                if (resolvedCreator) {
+                  creatorAddress = resolvedCreator;
+                  creatorConfidence = resolution.confidence;
+                  creatorProfile = await WalletIntelligenceEngine.recordCreatorLaunch(
+                    env.DB,
+                    resolvedCreator,
+                    mint,
+                    num(pair.liquidity?.usd) || 0,
+                    num(pair.marketCap) || 0,
+                  );
+                  for (const previous of (rug?.creatorTokens || []).slice(0, 20)) {
+                    if (!previous.mint || previous.mint === mint) continue;
+                    await env.DB.prepare(
+                      `INSERT OR IGNORE INTO tokens (mint,name,symbol,first_seen_at,source,metadata_json)
+                       VALUES (?,NULL,NULL,?,?,?)`,
+                    ).bind(
+                      previous.mint,
+                      previous.createdAt || observed,
+                      "rugcheck_creator_history",
+                      JSON.stringify({ creatorHistorySource: "rugcheck", creator: resolvedCreator, marketCapUsd: previous.marketCap ?? null }),
+                    ).run();
+                    await WalletIntelligenceEngine.recordCreatorLaunch(
+                      env.DB,
+                      resolvedCreator,
+                      previous.mint,
+                      0,
+                      Number(previous.marketCap) || 0,
+                    );
+                  }
+                  creatorProfile = await WalletIntelligenceEngine.getCreatorProfile(env.DB, resolvedCreator) ?? creatorProfile;
+                  const totalSupply = holderInfo.totalSupply ?? 0;
+                  if (rug?.creatorBalance != null && totalSupply > 0) {
+                    creatorHolderPercent = Number(((Number(rug.creatorBalance) / totalSupply) * 100).toFixed(2));
+                  } else if (!rug && totalSupply > 0) {
+                    const balance = await rpcClient.getOwnerTokenBalance(resolvedCreator, mint).catch(() => null);
+                    if (balance) {
+                      creatorHolderPercent = Number(((balance.rawAmount / totalSupply) * 100).toFixed(2));
+                    }
+                  }
+                  if (idx < 1 && env.TRACE_CREATOR_FUNDING !== "false") {
+                    await traceWalletFunding(env, resolvedCreator, {
+                      maxDepth: 1,
+                      maxWallets: 6,
+                      maxTransactionsPerWallet: 8,
+                      maxPagesPerWallet: 1,
+                    }).catch(error => {
+                      errors.push(`Funding trace ${resolvedCreator.slice(0, 8)}: ${String(error)}`);
+                    });
+                  }
+                }
+              } catch (error) {
+                errors.push(`Creator resolution ${mint.slice(0, 8)}: ${String(error)}`);
               }
+            }
 
+            if (holderInfo.accounts?.length && holderInfo.totalSupply) {
               await WalletIntelligenceEngine.recordHolderSnapshot(
                 env.DB,
                 mint,
-                resolvedHolders,
-                holders.totalSupply,
-                creatorAddress
+                holderInfo.accounts,
+                holderInfo.totalSupply,
+                creatorAddress,
               );
 
-              // Compare this mint's largest holders with prior token holder snapshots.
-              // Co-holding remains an inference; the engine retains the supporting evidence.
               await WalletIntelligenceEngine.detectWalletClusters(env.DB, mint);
 
-              // Ingest parsed on-chain transfer history for top holders to populate wallet_activities
-              for (const holder of resolvedHolders.slice(0, 3)) {
-                try {
-                  const sigs = await rpcClient.getRecentSignaturesForAddress(holder.address, 2);
-                  for (const s of sigs) {
-                    const parsedTx = await rpcClient.getParsedTransaction(s.signature);
-                    const fundingTransfer = parsedTx?.transfers.find(t => t.to === holder.address);
-                    await env.DB.prepare(
-                      `INSERT OR IGNORE INTO wallet_activities (id, wallet_address, mint, activity_type, signature, observed_at)
-                       VALUES (?, ?, ?, ?, ?, ?)`
-                    ).bind(
-                      id(),
-                      holder.address,
-                      mint,
-                      fundingTransfer ? `funded_by:${fundingTransfer.from}` : 'transfer',
-                      s.signature,
-                      s.blockTime ? new Date(s.blockTime * 1000).toISOString() : observed
-                    ).run();
+              // Transfer history is supplemental; skip it when the indexed
+              // RugCheck report already supplied holder ownership.
+              if (!rug) {
+                for (const holder of holderInfo.accounts.slice(0, 2)) {
+                  try {
+                    const sigs = await rpcClient.getRecentSignaturesForAddress(holder.address, 2);
+                    for (const sig of sigs) {
+                      const parsedTx = await rpcClient.getParsedTransaction(sig.signature);
+                      const fundingTransfer = parsedTx?.transfers.find(t => t.to === holder.address);
+                      await env.DB.prepare(
+                        `INSERT OR IGNORE INTO wallet_activities (id, wallet_address, mint, activity_type, signature, observed_at)
+                         VALUES (?, ?, ?, ?, ?, ?)`,
+                      ).bind(
+                        id(),
+                        holder.address,
+                        mint,
+                        fundingTransfer ? `funded_by:${fundingTransfer.from}` : "transfer",
+                        sig.signature,
+                        sig.blockTime ? new Date(sig.blockTime * 1000).toISOString() : observed,
+                      ).run();
+                    }
+                  } catch {
+                    // Supplemental history is allowed to remain unknown.
                   }
-                } catch {
-                  // RPC error handling
                 }
               }
             }
           } catch {
-            // gracefully fallback
+            // A failed enrichment leaves security fields unknown rather than passing.
           }
         }
 
@@ -323,9 +476,13 @@ async function runMarketScan(env: Env) {
             hasTransferHook: mintSecurity?.hasTransferHook,
             lpBurnedPercent,
             top10HolderPercent: holderInfo.top10HolderPercent,
+            creatorHolderPercent,
+            lpLockedPercent,
             isSellable: sellability.isSellable,
             sellabilityStatus: sellability.status,
             creatorAddress,
+            creatorConfidence,
+            creatorTokensLaunched: creatorProfile?.totalTokensCreated ?? null,
             creatorRugRatePct: creatorProfile ? (creatorProfile.rugCount / Math.max(1, creatorProfile.totalTokensCreated)) * 100 : null,
           },
           observed
@@ -341,26 +498,31 @@ async function runMarketScan(env: Env) {
 
         // Insert or update token record
         await env.DB.prepare(
-          `INSERT INTO tokens (mint, name, symbol, first_seen_at, source, launchpad, holder_count, top10_holder_percent, metadata_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO tokens (mint, name, symbol, first_seen_at, source, launchpad, holder_count, top10_holder_percent, creator_holder_percent, lp_locked_percent, metadata_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(mint) DO UPDATE SET
              name = COALESCE(excluded.name, tokens.name),
              symbol = COALESCE(excluded.symbol, tokens.symbol),
              launchpad = COALESCE(excluded.launchpad, tokens.launchpad),
+             source = CASE WHEN tokens.source='onchain_creator' THEN excluded.source ELSE tokens.source END,
              holder_count = COALESCE(excluded.holder_count, tokens.holder_count),
              top10_holder_percent = COALESCE(excluded.top10_holder_percent, tokens.top10_holder_percent),
-             metadata_json = excluded.metadata_json`
+             creator_holder_percent = COALESCE(excluded.creator_holder_percent, tokens.creator_holder_percent),
+             lp_locked_percent = COALESCE(excluded.lp_locked_percent, tokens.lp_locked_percent),
+             metadata_json = json_patch(COALESCE(tokens.metadata_json,'{}'), excluded.metadata_json)`
         )
           .bind(
             mint,
             token.name || null,
             token.symbol || null,
             observed,
-            "dexscreener",
+            geckoByMint.has(mint) && !dexObservedMints.has(mint) ? "geckoterminal" : "dexscreener",
             launchpad,
             holderInfo.holderCount,
             holderInfo.top10HolderPercent,
-            JSON.stringify({ dexId: pair.dexId, url: pair.url, pairAddress: pair.pairAddress, info: pair.info || null, baseToken: token, quoteToken: pair.quoteToken || null })
+            creatorHolderPercent,
+            lpLockedPercent,
+            JSON.stringify({ dexId: pair.dexId, url: pair.url, pairAddress: pair.pairAddress, info: pair.info || null, baseToken: token, quoteToken: pair.quoteToken || null, riskSources: rugReports.has(mint) ? ["rugcheck"] : [] })
           )
           .run();
 
@@ -393,6 +555,32 @@ async function runMarketScan(env: Env) {
         }
         await recordDiscoveryEvidence(env.DB,mint,"liquidity_pool",pair.pairAddress || pair.dexId || "unknown-pool",
           "pool_market_pair","strong",{dexId:pair.dexId,pairAddress:pair.pairAddress,liquidityUsd:num(pair.liquidity?.usd),volume5mUsd:num(pair.volume?.m5),volume1hUsd:num(pair.volume?.h1),buys5m:num(pair.txns?.m5?.buys),sells5m:num(pair.txns?.m5?.sells)},observed);
+        if (geckoByMint.has(mint)) {
+          await recordDiscoveryEvidence(env.DB,mint,"geckoterminal",pair.pairAddress || "unknown-pool","new_or_trending_pool","strong",{
+            dexId:pair.dexId,pairAddress:pair.pairAddress,liquidityUsd:num(pair.liquidity?.usd),volume1hUsd:num(pair.volume?.h1),
+          },observed);
+        }
+
+        const geckoPool = geckoByMint.get(mint);
+        const uniqueTraders1h = geckoPool?.uniqueTraders1h ?? null;
+        await env.DB.prepare(
+          `INSERT OR REPLACE INTO liquidity_observations
+             (id,mint,pair_address,dex_id,observed_at,liquidity_usd,volume_5m_usd,volume_1h_usd,buys_5m,sells_5m,unique_buyer_count,raw_json)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ).bind(
+          `liq:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
+          mint,
+          pair.pairAddress || null,
+          pair.dexId || null,
+          observed,
+          num(pair.liquidity?.usd),
+          num(pair.volume?.m5),
+          num(pair.volume?.h1),
+          num(pair.txns?.m5?.buys),
+          num(pair.txns?.m5?.sells),
+          uniqueTraders1h,
+          JSON.stringify({ source: geckoPool ? "geckoterminal" : "dexscreener", txns: pair.txns || null, priceChange: pair.priceChange || null }),
+        ).run();
 
         // Save token price snapshot
         await env.DB.prepare(
@@ -401,7 +589,7 @@ async function runMarketScan(env: Env) {
            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
-            id(),
+            `snap:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
             mint,
             pair.pairAddress || "unknown",
             observed,
@@ -417,20 +605,29 @@ async function runMarketScan(env: Env) {
           )
           .run();
 
+        if (lpBurnedPercent != null || holderInfo.top10HolderPercent != null) {
+          await env.DB.prepare(
+            "UPDATE tokens SET lp_burned_percent=COALESCE(?,lp_burned_percent), top10_holder_percent=COALESCE(?,top10_holder_percent) WHERE mint=?",
+          ).bind(lpBurnedPercent, holderInfo.top10HolderPercent, mint).run();
+        }
+
         // Save risk assessment
         await env.DB.prepare(
-          `INSERT INTO risk_assessments (id, mint, assessed_at, risk_score, status, flags_json, unknowns_json, evidence_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT OR REPLACE INTO risk_assessments
+             (id, mint, assessed_at, risk_score, status, flags_json, unknowns_json, evidence_json, factors_json, coverage_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
-            id(),
+            `risk:${mint}:${observed}`,
             mint,
             observed,
             risk.score,
             risk.status,
             JSON.stringify(risk.flags),
             JSON.stringify(risk.unknowns),
-            JSON.stringify(risk.evidence)
+            JSON.stringify(risk.evidence),
+            JSON.stringify(risk.factors),
+            JSON.stringify(risk.coverage)
           )
           .run();
 
@@ -451,6 +648,25 @@ async function runMarketScan(env: Env) {
       }
     }
 
+    let outcomeSummary: unknown = null;
+    let opportunitySummary: unknown = null;
+    try {
+      outcomeSummary = await OutcomeService.computeOutcomeLabels(env.DB, {
+        limitTokens: Math.max(1, Math.min(50, Number(env.OUTCOME_LABEL_LIMIT) || 15)),
+      });
+    } catch (error) {
+      errors.push(`Outcome labels: ${String(error)}`);
+    }
+    try {
+      opportunitySummary = await OpportunityService.runOpportunityScan(
+        env.DB,
+        env,
+        Math.max(1, Math.min(20, Number(env.OPPORTUNITY_SCAN_LIMIT) || 5)),
+      );
+    } catch (error) {
+      errors.push(`Opportunity scan: ${String(error)}`);
+    }
+
     const status = errors.length ? (saved > 0 ? "partial" : "error") : "success";
     await env.DB.prepare(
       "INSERT INTO scanner_runs (job_name, status, started_at, finished_at, details_json) VALUES (?, ?, ?, ?, ?)"
@@ -460,11 +676,11 @@ async function runMarketScan(env: Env) {
         status,
         started,
         now(),
-        JSON.stringify({ candidateCount: candidates.length, saved, errors })
+        JSON.stringify({ candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary })
       )
       .run();
 
-    return { status, candidateCount: candidates.length, saved, errors };
+    return { status, candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary };
   } catch (err) {
     errors.push(String(err));
     await env.DB.prepare(
@@ -748,12 +964,32 @@ async function runSocialScan(env: Env) {
 }
 
 // System overview / Status endpoint
+async function recordProviderHealth(db: D1Database, providers: ProviderHealth[]): Promise<void> {
+  for (const provider of providers) {
+    await db.prepare(
+      "INSERT INTO provider_health_history (id,provider_id,status,latency_ms,checked_at,details_json) VALUES (?,?,?,?,?,?)",
+    ).bind(
+      id(), provider.providerId, provider.status, provider.latencyMs ?? null,
+      provider.lastCheckedAt || now(), JSON.stringify(provider.details || {}),
+    ).run().catch(() => undefined);
+  }
+}
+
 async function getSystemOverview(db: D1Database, env: Env) {
-  const [tokensCount, narrativesCount, alertsCount, portfolio, latestTokens, recentRuns, pumpPortal] =
+  const [tokensCount, narrativesCount, alertsCount, creatorsCount, opportunityCount, outcomeCount, freshData, portfolio, latestTokens, recentRuns, pumpPortal] =
     await Promise.all([
       db.prepare("SELECT COUNT(*) count FROM tokens").first<any>(),
       db.prepare("SELECT COUNT(*) count FROM narratives").first<any>(),
       db.prepare("SELECT COUNT(*) count FROM alerts WHERE created_at >= date('now')").first<any>(),
+      db.prepare("SELECT COUNT(*) count FROM creators").first<any>(),
+      db.prepare("SELECT COUNT(*) count FROM opportunity_assessments").first<any>(),
+      db.prepare("SELECT COUNT(*) count FROM outcome_labels").first<any>(),
+      db.prepare(
+        `SELECT MAX(observed_at) AS latest,
+           SUM(CASE WHEN julianday('now') - julianday(observed_at) > (30.0/1440.0) THEN 1 ELSE 0 END) AS stale_tokens,
+           COUNT(DISTINCT mint) AS observed_tokens
+         FROM token_snapshots`,
+      ).first<any>(),
       PaperTradingEngine.getPortfolio(db, env),
       db
         .prepare(
@@ -780,18 +1016,33 @@ async function getSystemOverview(db: D1Database, env: Env) {
       narratives: narrativesCount?.count ?? 0,
       alertsToday: alertsCount?.count ?? 0,
       openPositions: portfolio.positions?.filter(p => p.status === "open").length ?? 0,
+      creators: creatorsCount?.count ?? 0,
+      opportunityAssessments: opportunityCount?.count ?? 0,
+      outcomeLabels: outcomeCount?.count ?? 0,
     },
     portfolio,
     tokens: latestTokens.results || [],
     recentRuns: recentRuns.results || [],
     providers: {
-      dexscreener: "healthy",
+      dexscreener: "checked-via-/api/providers",
+      geckoterminal: "new-and-trending-pools",
       solanaRpc: env.HELIUS_API_KEY ? "helius" : "public-rpc",
       pumpPortal: pumpPortal.status,
-      reddit: "public-json-active",
-      rss: "feeds-configured",
+      reddit: "checked-via-/api/providers",
+      rss: "checked-via-/api/providers",
       telegramAlerts: env.TELEGRAM_BOT_TOKEN ? "configured" : "disabled",
-      jupiterSwapApi: "available",
+      jupiterSwapApi: "quote-route-check-only",
+    },
+    dataQuality: {
+      lastMarketObservationAt: freshData?.latest ?? null,
+      staleTokens: Number(freshData?.stale_tokens || 0),
+      observedTokens: Number(freshData?.observed_tokens || 0),
+      paperPriceMaxAgeMinutes: PaperTradingEngine.maxPriceAgeMinutes(env),
+      staleOrUnknownPaperPrices: portfolio.data_quality
+        ? portfolio.data_quality.stalePricePositions + portfolio.data_quality.unknownPricePositions
+        : null,
+      liveTradingAuthorized: env.LIVE_TRADING_ENABLED === "true",
+      simulationOnly: env.LIVE_TRADING_ENABLED !== "true",
     },
   };
 }
@@ -961,6 +1212,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
               ...risk,
               flags: JSON.parse(risk.flags_json || "[]"),
               unknowns: JSON.parse(risk.unknowns_json || "[]"),
+              factors: JSON.parse(risk.factors_json || "[]"),
+              coverage: JSON.parse(risk.coverage_json || "null"),
               evidence: JSON.parse(risk.evidence_json || "{}"),
             }
           : null,
@@ -1060,22 +1313,41 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     }
 
     // 7. Portfolio management (Paper-trading with multi-session support)
-    if (path === "/api/portfolio" && method === "GET") {
-      const sessionId = url.searchParams.get("sessionId") || "default";
+    if ((path === "/api/portfolio" || path === "/api/paper/portfolio") && method === "GET") {
+      const sessionId = normalizeSessionId(url.searchParams.get("sessionId"));
+      if (!sessionId) throw new ApiError("Invalid session identifier. Use 8-64 letters, digits, hyphens or underscores.", 400);
       return json(await PaperTradingEngine.getPortfolio(env.DB, env, sessionId));
+    }
+
+    if (path === "/api/paper/sessions" && method === "GET") {
+      return json(await PaperTradingEngine.listSessions(env.DB));
+    }
+
+    if (path === "/api/paper/sessions" && method === "POST") {
+      const body: any = await parseJson(request);
+      const sessionId = normalizeSessionId(body.sessionId, { allowDefault: false });
+      if (!sessionId) throw new ApiError("A valid sessionId (8-64 letters, digits, hyphens or underscores) is required", 400);
+      return json(await PaperTradingEngine.createSession(env.DB, env, sessionId, num(body.startingBalance) ?? undefined, body.name), 201);
+    }
+
+    if (path.startsWith("/api/paper/sessions/") && path.endsWith("/archive") && method === "POST") {
+      const sessionId = path.split("/")[4];
+      return json(await PaperTradingEngine.archiveSession(env.DB, sessionId));
     }
 
     if (path === "/api/portfolio/reset" && method === "POST") {
       const body: any = await parseJson(request).catch(() => ({}));
-      const sessionId = body.sessionId || "default";
+      const sessionId = normalizeSessionId(body.sessionId);
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
       return json(await PaperTradingEngine.resetPortfolio(env.DB, env, num(body.startingBalance) ?? undefined, sessionId));
     }
 
     if (path === "/api/paper/buy" && method === "POST") {
       const body: any = await parseJson(request);
-      const sessionId = body.sessionId || "default";
+      const sessionId = normalizeSessionId(body.sessionId);
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
       try {
-        const riskCheck = await PerformanceService.checkPaperBuyRisk(env.DB, String(sessionId), Number(body.usd));
+        const riskCheck = await PerformanceService.checkPaperBuyRisk(env.DB, sessionId, Number(body.usd));
         if (!riskCheck.allowed) throw new ApiError((riskCheck.violations || []).join("; "), 429);
         const buyResult = await PaperTradingEngine.buy(
           env.DB,
@@ -1101,7 +1373,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     if (path === "/api/paper/sell" && method === "POST") {
       const body: any = await parseJson(request);
-      const sessionId = body.sessionId || "default";
+      const sessionId = normalizeSessionId(body.sessionId);
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
       try {
         const sellResult = await PaperTradingEngine.sell(
           env.DB,
@@ -1146,27 +1419,61 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     // 10. Provider health matrix
     if (path === "/api/providers" && method === "GET") {
       const dexClient = new DexScreenerClient(env);
+      const geckoClient = new GeckoTerminalClient(env);
       const rpcClient = new SolanaRpcClient(env);
+      const rugClient = new RugCheckClient(env);
       const adapters = getSocialAdapters();
 
-      const [dexHealth, rpcHealth, pumpHealth, ...socialHealth] = await Promise.all([
+      const [dexHealth, geckoHealth, rpcHealth, rugHealth, pumpHealth, ...socialHealth] = await Promise.all([
         dexClient.checkHealth(),
+        geckoClient.checkHealth(),
         rpcClient.checkHealth(),
+        rugClient.checkHealth(),
         PumpFunDiscovery.checkPumpPortalHealth(env),
         ...adapters.map(a => a.checkHealth(env)),
       ]);
 
-      const providers: ProviderHealth[] = [dexHealth, rpcHealth, pumpHealth, ...socialHealth];
+      const providers: ProviderHealth[] = [dexHealth, geckoHealth, rpcHealth, rugHealth, pumpHealth, ...socialHealth];
+      await recordProviderHealth(env.DB, providers);
       return json(providers);
     }
 
     // 11. Wallet & Creator Intelligence
-    if (path.startsWith("/api/creators/") && method === "GET") {
+    if (path === "/api/creators" && method === "GET") {
+      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 25));
+      const rows = await env.DB.prepare(
+        `SELECT c.address, c.first_seen_at, c.total_tokens_created, c.rug_count,
+                c.successful_tokens, c.reputation_status, c.reputation_score, c.updated_at,
+                (SELECT COUNT(*) FROM creator_tokens ct WHERE ct.creator_address = c.address) AS observed_tokens
+         FROM creators c
+         ORDER BY c.updated_at DESC
+         LIMIT ?`,
+      ).bind(limit).all<any>();
+      return json(rows.results || []);
+    }
+
+    if (path.startsWith("/api/creators/") && path.split("/").length === 4 && method === "GET") {
       const address = path.split("/")[3]?.trim();
       if (!address) throw new ApiError("Creator address required");
       const profile = await WalletIntelligenceEngine.getCreatorProfile(env.DB, address);
       if (!profile) throw new ApiError("Creator not found in radar records", 404);
-      return json(profile);
+      const dossier = await buildCreatorDossier(env.DB, address);
+      const fundingEdges = await getFundingEdgesForWallet(env.DB, address, 50);
+      return json({ ...profile, dossier, fundingEdges });
+    }
+
+    if (path.startsWith("/api/creators/") && path.endsWith("/trace") && method === "POST") {
+      const address = path.split("/")[3]?.trim();
+      if (!address || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) {
+        throw new ApiError("Valid Solana wallet address required", 400);
+      }
+      const body: any = await parseJson(request).catch(() => ({}));
+      const funding = await traceWalletFunding(env, address, {
+        maxDepth: num(body.maxDepth) ?? undefined,
+        maxWallets: num(body.maxWallets) ?? undefined,
+      });
+      const dossier = await buildCreatorDossier(env.DB, address, { funding });
+      return json({ address, funding, dossier });
     }
 
     if (path.startsWith("/api/wallets/") && method === "GET") {
@@ -1185,11 +1492,103 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return json(row ? { ...row, topHolders: JSON.parse(row.top_holders_json || "[]") } : { top10_percent: 0, topHolders: [] });
     }
 
+    if (path.startsWith("/api/tokens/") && path.endsWith("/narratives") && method === "GET") {
+      const mint = path.split("/")[3]?.trim();
+      if (!mint) throw new ApiError("Mint address required");
+      const rows = await env.DB.prepare(
+        "SELECT n.id,n.title,n.normalized_key,n.narrative_score,n.status,n.first_seen_at,n.last_seen_at,tn.match_score,tn.evidence_json FROM token_narratives tn JOIN narratives n ON n.id=tn.narrative_id WHERE tn.mint=? ORDER BY n.narrative_score DESC"
+      ).bind(mint).all<any>();
+      return json(rows.results || []);
+    }
+
+    if (path.startsWith("/api/tokens/") && path.endsWith("/outcomes") && method === "GET") {
+      const mint = path.split("/")[3]?.trim();
+      if (!mint) throw new ApiError("Mint address required");
+      const rows = await env.DB.prepare(
+        "SELECT * FROM outcome_labels WHERE mint=? ORDER BY entry_observed_at DESC LIMIT 100"
+      ).bind(mint).all<any>();
+      return json(rows.results || []);
+    }
+
     if (path.startsWith("/api/tokens/") && path.endsWith("/clusters") && method === "GET") {
       const parts = path.split("/");
       const mint = parts[3]?.trim();
       if (!mint) throw new ApiError("Mint address required");
       return json(await WalletIntelligenceEngine.detectWalletClusters(env.DB, mint));
+    }
+
+    if (path.startsWith("/api/tokens/") && path.endsWith("/creator") && method === "GET") {
+      const mint = path.split("/")[3]?.trim();
+      if (!mint) throw new ApiError("Mint address required");
+      const token = await env.DB.prepare("SELECT mint,creator_address,creator_confidence,creator_resolution_json,creator_resolved_at FROM tokens WHERE mint=?").bind(mint).first<any>();
+      if (!token) throw new ApiError("Token not found", 404);
+      const dossier = token.creator_address ? await buildCreatorDossier(env.DB, token.creator_address) : null;
+      const fundingEdges = token.creator_address ? await getFundingEdgesForWallet(env.DB, token.creator_address, 50) : [];
+      return json({
+        mint,
+        creatorAddress: token.creator_address,
+        confidence: token.creator_confidence || "unknown",
+        resolvedAt: token.creator_resolved_at,
+        resolution: (() => { try { return JSON.parse(token.creator_resolution_json || "null"); } catch { return null; } })(),
+        dossier,
+        fundingEdges,
+      });
+    }
+
+    if (path.startsWith("/api/tokens/") && path.endsWith("/resolve-creator") && method === "POST") {
+      const mint = path.split("/")[3]?.trim();
+      if (!mint) throw new ApiError("Mint address required");
+      return json(await resolveAndRecordCreator(env, mint));
+    }
+
+    if (path.startsWith("/api/tokens/") && path.endsWith("/opportunity") && method === "GET") {
+      const mint = path.split("/")[3]?.trim();
+      if (!mint) throw new ApiError("Mint address required");
+      const latest = await OpportunityService.getLatest(env.DB, mint);
+      if (!latest) throw new ApiError("No opportunity assessment stored for this token yet", 404);
+      return json(latest);
+    }
+
+    if (path.startsWith("/api/tokens/") && path.endsWith("/opportunity") && method === "POST") {
+      const mint = path.split("/")[3]?.trim();
+      if (!mint) throw new ApiError("Mint address required");
+      const body: any = await parseJson(request).catch(() => ({}));
+      const assessment = await OpportunityService.buildAssessment(env.DB, env, mint, {
+        bankrollUsd: num(body.bankrollUsd),
+      });
+      if (!assessment) throw new ApiError("Token not found", 404);
+      return json(assessment, 201);
+    }
+
+    if (path === "/api/opportunities" && method === "GET") {
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
+      const rows = await env.DB.prepare(
+        `SELECT oa.* FROM opportunity_assessments oa
+         JOIN (SELECT mint, MAX(generated_at) AS latest FROM opportunity_assessments GROUP BY mint) x
+           ON x.mint=oa.mint AND x.latest=oa.generated_at
+         ORDER BY oa.generated_at DESC LIMIT ?`,
+      ).bind(limit).all<any>();
+      return json((rows.results || []).map(row => ({
+        id: row.id,
+        mint: row.mint,
+        generatedAt: row.generated_at,
+        verdict: row.verdict,
+        noTrade: Boolean(row.no_trade),
+        riskScore: row.risk_score,
+        momentumScore: row.momentum_score,
+        calibrationStatus: row.calibration_status,
+        assessment: (() => { try { return JSON.parse(row.assessment_json); } catch { return null; } })(),
+      })));
+    }
+
+    if (path === "/api/outcomes/summary" && method === "GET") {
+      return json(await OutcomeService.getSummary(env.DB));
+    }
+
+    if (path === "/api/outcomes" && method === "GET") {
+      const mint = String(url.searchParams.get("mint") || "").trim();
+      if (!mint) throw new ApiError("mint query parameter is required", 400);
+      return json(await OutcomeService.getLabels(env.DB, mint));
     }
 
     // 12. Breakout Signals
@@ -1225,28 +1624,37 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     // 13A. Performance, journaling, streaks, replay, strategy library and risk controls.
     if (path === "/api/performance" && method === "GET") {
-      const sessionId = url.searchParams.get("sessionId") || "default";
+      const sessionId = normalizeSessionId(url.searchParams.get("sessionId"));
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
       return json(await PerformanceService.getPerformance(env.DB, sessionId));
     }
     if (path === "/api/activity/record" && method === "POST") {
       const body:any = await parseJson(request);
-      return json(await PerformanceService.recordActivity(env.DB, String(body.sessionId || "default"), String(body.activityType || "review"), body.referenceId));
+      const sessionId = normalizeSessionId(body.sessionId);
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
+      return json(await PerformanceService.recordActivity(env.DB, sessionId, String(body.activityType || "review"), body.referenceId));
     }
     if (path === "/api/journal" && method === "GET") {
-      const sessionId = url.searchParams.get("sessionId") || "default";
+      const sessionId = normalizeSessionId(url.searchParams.get("sessionId"));
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
       return json(await PerformanceService.listJournal(env.DB, sessionId));
     }
     if (path === "/api/journal" && method === "POST") {
       const body:any = await parseJson(request);
-      return json(await PerformanceService.saveJournal(env.DB, String(body.sessionId || "default"), body), 201);
+      const sessionId = normalizeSessionId(body.sessionId);
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
+      return json(await PerformanceService.saveJournal(env.DB, sessionId, body), 201);
     }
     if (path === "/api/risk-controls" && method === "GET") {
-      const sessionId = url.searchParams.get("sessionId") || "default";
+      const sessionId = normalizeSessionId(url.searchParams.get("sessionId"));
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
       return json(await PerformanceService.getRiskSettings(env.DB, sessionId));
     }
     if (path === "/api/risk-controls" && method === "POST") {
       const body:any = await parseJson(request);
-      return json(await PerformanceService.saveRiskSettings(env.DB, String(body.sessionId || "default"), body));
+      const sessionId = normalizeSessionId(body.sessionId);
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
+      return json(await PerformanceService.saveRiskSettings(env.DB, sessionId, body));
     }
     if (path === "/api/wallet-leaderboard" && method === "GET") {
       return json(await PerformanceService.getWalletLeaderboard(env.DB, Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50))));
@@ -1267,11 +1675,15 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       }));
     }
     if (path === "/api/strategies" && method === "GET") {
-      return json(await PerformanceService.listStrategies(env.DB, url.searchParams.get("sessionId") || "default"));
+      const sessionId = normalizeSessionId(url.searchParams.get("sessionId"));
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
+      return json(await PerformanceService.listStrategies(env.DB, sessionId));
     }
     if (path === "/api/strategies" && method === "POST") {
       const body:any = await parseJson(request);
-      return json(await PerformanceService.saveStrategy(env.DB, String(body.sessionId || "default"), body), 201);
+      const sessionId = normalizeSessionId(body.sessionId);
+      if (!sessionId) throw new ApiError("Invalid session identifier", 400);
+      return json(await PerformanceService.saveStrategy(env.DB, sessionId, body), 201);
     }
 
     // 14. Direct Jupiter Swap Lifecycle (Phantom Live Trading)
@@ -1279,10 +1691,16 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const inputMint = url.searchParams.get("inputMint") || "So11111111111111111111111111111111111111112"; // SOL
       const outputMint = url.searchParams.get("outputMint");
       const amount = url.searchParams.get("amount"); // in lamports
-      const slippageBps = Number(url.searchParams.get("slippageBps")) || 50;
+      const slippageBps = Math.min(Number(url.searchParams.get("slippageBps")) || 50, 100);
 
       if (!outputMint || !amount) {
         throw new ApiError("outputMint and amount parameters are required");
+      }
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(inputMint) || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(outputMint)) {
+        throw new ApiError("Valid Solana mint addresses are required", 400);
+      }
+      if (!/^\d{1,20}$/.test(amount)) {
+        throw new ApiError("amount must be an integer string in base units", 400);
       }
 
       return json(await LiveSwapService.getQuote(inputMint, outputMint, amount, slippageBps));
@@ -1302,16 +1720,44 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     }
 
     if (path === "/api/swap/transaction" && method === "POST") {
+      if (env.LIVE_TRADING_ENABLED !== "true") {
+        throw new ApiError("Live trading is disabled. Set LIVE_TRADING_ENABLED=true only after explicit owner approval.", 403);
+      }
       const body: any = await parseJson(request);
       const { quoteResponse, userPublicKey, prioritizationFeeLamports } = body;
       if (!quoteResponse || !userPublicKey) {
         throw new ApiError("quoteResponse and userPublicKey are required");
       }
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(userPublicKey))) {
+        throw new ApiError("Valid userPublicKey is required", 400);
+      }
+      const maxSol = Math.max(0.001, Math.min(10, Number(env.MAX_LIVE_SWAP_SOL) || 0.1));
+      const maxImpact = Math.max(0.1, Math.min(50, Number(env.MAX_PRICE_IMPACT_PCT) || 5));
+      const inAmount = Number(quoteResponse.inAmount);
+      const priceImpact = Math.abs(Number(quoteResponse.priceImpactPct));
+      const slippage = Number(quoteResponse.slippageBps);
+      if (quoteResponse.inputMint === "So11111111111111111111111111111111111111112" && Number.isFinite(inAmount)) {
+        if (inAmount / 1_000_000_000 > maxSol) {
+          throw new ApiError(`Live swap exceeds MAX_LIVE_SWAP_SOL (${maxSol} SOL)`, 400);
+        }
+      }
+      if (Number.isFinite(priceImpact) && priceImpact > maxImpact) {
+        throw new ApiError(`Quote price impact ${priceImpact}% exceeds MAX_PRICE_IMPACT_PCT (${maxImpact}%)`, 400);
+      }
+      if (Number.isFinite(slippage) && slippage > 100) {
+        throw new ApiError("Quote slippage exceeds the 100 bps live-trading limit", 400);
+      }
       return json(await LiveSwapService.buildSwapTransaction(quoteResponse, userPublicKey, prioritizationFeeLamports));
     }
 
     if (path === "/api/swap/track" && method === "POST") {
+      if (env.LIVE_TRADING_ENABLED !== "true") {
+        throw new ApiError("Live trading is disabled; transactions cannot be recorded as live", 403);
+      }
       const body: any = await parseJson(request);
+      if (!body.signature || !/^[1-9A-HJ-NP-Za-km-z]{64,100}$/.test(String(body.signature))) {
+        throw new ApiError("Valid transaction signature is required", 400);
+      }
       await LiveSwapService.recordSubmittedTransaction(env.DB, body);
       return json({ ok: true, signature: body.signature });
     }
@@ -1574,6 +2020,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     // 16. Secure Environment & Integration Status Diagnostic Endpoint
     if (path === "/api/admin/env-status" && method === "GET") {
+      if (!authenticateAdminRequest(request, env)) {
+        return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      }
       const isConfigured = (v?: string) => Boolean(v && v.trim().length > 0);
 
       const statusMatrix = {
@@ -1637,8 +2086,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
 // Concurrency-Safe D1-backed Rate Limiter
 const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 60 seconds
-const RATE_LIMIT_MAX_REQUESTS = 60;
-const RATE_LIMIT_MUTATION_MAX = 20;
+// A dashboard load fans out to ~15 reads and several workspaces poll in parallel.
+// Keep a generous read ceiling while mutations stay tightly bounded.
+const RATE_LIMIT_MAX_REQUESTS = 240;
+const RATE_LIMIT_MUTATION_MAX = 40;
 
 async function checkD1RateLimit(
   db: D1Database,

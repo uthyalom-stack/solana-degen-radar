@@ -1,10 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 const API = process.env.NEXT_PUBLIC_RADAR_API_URL?.replace(/\/$/, "") || "";
 async function request<T=any>(path:string, init?:RequestInit):Promise<T> {
-  if (!API) throw new Error("Radar API is not configured");
   const secret = typeof window !== "undefined" ? window.localStorage.getItem("radar_auth_secret") || "" : "";
   const response=await fetch(API+path,{...init,headers:{"content-type":"application/json",...(secret?{"x-radar-secret":secret}:{}),...(init?.headers||{})},credentials:"include",cache:"no-store"});
   const raw=await response.text();
@@ -13,7 +12,7 @@ async function request<T=any>(path:string, init?:RequestInit):Promise<T> {
   if(!response.ok) throw new Error(data?.error||"Request failed");
   return data as T;
 }
-const money=(v:any)=>Number.isFinite(Number(v))?new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",maximumFractionDigits:4}).format(Number(v)):"—";
+const money=(v:any)=>Number.isFinite(Number(v))?new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:2}).format(Number(v)):"—";
 
 export default function PerformanceWorkspace() {
   const [performance,setPerformance]=useState<any>(null);
@@ -31,6 +30,8 @@ export default function PerformanceWorkspace() {
   const [status,setStatus]=useState("");
   const [error,setError]=useState("");
   const [loading,setLoading]=useState(false);
+
+  useEffect(() => { void load(); }, []);
 
   async function load() {
     setLoading(true);setError("");
@@ -76,10 +77,10 @@ export default function PerformanceWorkspace() {
       </div>
       {error&&<p className="risk high" role="alert">{error}</p>}{status&&<p className="muted small" role="status">{status}</p>}
       <div className="grid overview-metrics" style={{marginTop:16}}>
-        <div className="metric-card"><span>Showing-up streak</span><strong>{performance?.activityStreak?.current??"—"} days</strong><small>Longest: {performance?.activityStreak?.longest??"—"} days</small></div>
-        <div className="metric-card"><span>Trade streak</span><strong>{performance?.tradeStreak?.current??"—"} {performance?.tradeStreak?.currentType==="win"?"wins":performance?.tradeStreak?.currentType==="loss"?"losses":""}</strong><small>Best win: {performance?.tradeStreak?.longestWinning??"—"} · Best loss: {performance?.tradeStreak?.longestLosing??"—"}</small></div>
-        <div className="metric-card"><span>Closed paper trades</span><strong>{performance?.tradeStats?.total??"—"}</strong><small>{performance?.tradeStats?.wins??0} wins · {performance?.tradeStats?.losses??0} losses</small></div>
-        <div className="metric-card"><span>Realised paper PnL</span><strong>{performance?money(performance.tradeStats.realizedPnlUsd):"—"}</strong><small>Net closed-position results</small></div>
+        <div className="workspace-metric-card"><span>Showing-up streak</span><strong>{performance?.activityStreak?.current??"—"} days</strong><small>Longest: {performance?.activityStreak?.longest??"—"} days</small></div>
+        <div className="workspace-metric-card"><span>Trade streak</span><strong>{performance?.tradeStreak?.current??"—"} {performance?.tradeStreak?.currentType==="win"?"wins":performance?.tradeStreak?.currentType==="loss"?"losses":""}</strong><small>Best win: {performance?.tradeStreak?.longestWinning??"—"} · Best loss: {performance?.tradeStreak?.longestLosing??"—"}</small></div>
+        <div className="workspace-metric-card"><span>Closed paper trades</span><strong>{performance?.tradeStats?.total??"—"}</strong><small>{performance?.tradeStats?.wins??0} wins · {performance?.tradeStats?.losses??0} losses</small></div>
+        <div className="workspace-metric-card"><span>Realised paper PnL</span><strong>{performance?money(performance.tradeStats.realizedPnlUsd):"—"}</strong><small>Net closed-position results</small></div>
       </div>
       <button className="button outline" style={{marginTop:12}} onClick={recordActivity}>Record today's research session</button>
     </section>
@@ -119,7 +120,7 @@ export default function PerformanceWorkspace() {
         <label>Side<select value={execution.side} onChange={e=>setExecution({...execution,side:e.target.value})}><option value="buy">Buy</option><option value="sell">Sell</option></select></label>
       </div>
       <button className="button primary" style={{marginTop:10}} onClick={simulate}>Estimate impact</button>
-      {estimate&&<div className="metric-card" style={{marginTop:12}}><strong>Estimated fill {money(estimate.estimatedFillPriceUsd)}</strong><small>Fee {money(estimate.estimatedFeeUsd)} · impact {money(estimate.estimatedImpactUsd)} · slippage {estimate.estimatedSlippageBps} bps</small><p className="muted small">{estimate.warning}</p></div>}
+      {estimate&&<div className="workspace-metric-card" style={{marginTop:12}}><strong>Estimated fill {money(estimate.estimatedFillPriceUsd)}</strong><small>Fee {money(estimate.estimatedFeeUsd)} · impact {money(estimate.estimatedImpactUsd)} · slippage {estimate.estimatedSlippageBps} bps</small><p className="muted small">{estimate.warning}</p></div>}
     </section>
 
     <section className="panel" style={{padding:20,marginBottom:16}}>
@@ -128,7 +129,7 @@ export default function PerformanceWorkspace() {
         {(["minMomentum","maxRiskScore","takeProfitPct","stopLossPct","maxHoldingHours","tradeSizeUsd","initialCapitalUsd","slippageBps","feeBps"] as const).map(k=><label key={k}>{k}<input type="number" value={strategyConfig[k]} onChange={e=>setStrategyConfig({...strategyConfig,[k]:Number(e.target.value)})}/></label>)}
       </div>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:10}}><button className="button outline" onClick={saveStrategy}>Save configuration</button><button className="button primary" onClick={runStrategy}>Run historical backtest</button></div>
-      {backtestResult&&<div className="metric-card" style={{marginTop:12}}><strong>{backtestResult.name}: {backtestResult.totalReturnPct}% return</strong><small>{backtestResult.totalTrades} trades · {backtestResult.winRatePct}% win rate · {backtestResult.maxDrawdownPct}% max drawdown · {backtestResult.profitFactor} profit factor</small></div>}
+      {backtestResult&&<div className="workspace-metric-card" style={{marginTop:12}}><strong>{backtestResult.name}: {backtestResult.totalReturnPct}% return</strong><small>{backtestResult.totalTrades} trades · {backtestResult.winRatePct}% win rate · {backtestResult.maxDrawdownPct}% max drawdown · {backtestResult.profitFactor} profit factor</small></div>}
       <div className="table-wrap" style={{marginTop:12}}><table><thead><tr><th>Strategy</th><th>Description</th><th>Updated</th><th>Load</th></tr></thead><tbody>{strategies.map(x=><tr key={x.id}><td>{x.name}</td><td>{x.description}</td><td>{x.updated_at?new Date(x.updated_at).toLocaleString():"—"}</td><td><button className="button outline" onClick={()=>{try{setStrategyConfig({...strategyConfig,...JSON.parse(x.config_json||"{}")});}catch{setError("Saved strategy configuration could not be read");}}}>Load</button></td></tr>)}</tbody></table></div>
     </section>
 

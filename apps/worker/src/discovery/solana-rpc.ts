@@ -1,34 +1,56 @@
-import type { Env } from "../types";
-import type { SecurityEvidence, ProviderHealth } from "@radar/shared";
+import type { Env } from "../types.ts";
+import type { ProviderHealth } from "@radar/shared";
+import { fetchJson } from "../lib/http.ts";
 
 export class SolanaRpcClient {
   private endpoint: string;
+  private quoteBase: string;
 
   constructor(env: Env) {
     this.endpoint = env.HELIUS_API_KEY
       ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
-      : (env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com");
+      : (env.SOLANA_RPC_URL || "https://solana-rpc.publicnode.com");
+    this.quoteBase = (env.JUPITER_QUOTE_URL || "https://api.jup.ag/swap/v1").replace(/\/$/, "");
+  }
+
+  private rateLimitedUntil = 0;
+
+  async rpcCallRaw<T>(method: string, params: unknown[]): Promise<{ result: T | null; error: unknown; status: number }> {
+    if (Date.now() < this.rateLimitedUntil) {
+      return { result: null, error: { message: "rpc_rate_limit_circuit_open" }, status: 429 };
+    }
+    try {
+      const { data, response, errorText } = await fetchJson<{ result?: T; error?: unknown }>(
+        this.endpoint,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: Math.floor(Math.random() * 100000),
+            method,
+            params,
+          }),
+        },
+        { provider: "solana-rpc", timeoutMs: 6_000, retries: 0 },
+      );
+      const rpcError = data?.error ?? (errorText ? { message: errorText } : null);
+      if (response.status === 429 || /rate limit|too many requests/i.test(JSON.stringify(rpcError || ""))) {
+        this.rateLimitedUntil = Date.now() + 60_000;
+      }
+      return {
+        result: (data?.result ?? null) as T | null,
+        error: rpcError,
+        status: response.status,
+      };
+    } catch (error) {
+      return { result: null, error, status: 0 };
+    }
   }
 
   private async rpcCall<T>(method: string, params: unknown[]): Promise<T | null> {
-    try {
-      const res = await fetch(this.endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: Math.floor(Math.random() * 100000),
-          method,
-          params,
-        }),
-      });
-
-      if (!res.ok) return null;
-      const data: any = await res.json();
-      return (data?.result ?? null) as T | null;
-    } catch {
-      return null;
-    }
+    const { result } = await this.rpcCallRaw<T>(method, params);
+    return result;
   }
 
   /**
@@ -215,24 +237,36 @@ export class SolanaRpcClient {
   /**
    * Check sellability using Jupiter quote simulation (attempting to swap 1 unit back to SOL)
    */
-  async testSellability(mint: string): Promise<{ isSellable: boolean; status: "verified_sellable" | "honeypot" | "unverified" }> {
+  async testSellability(mint: string): Promise<{
+    isSellable: boolean;
+    status: "route_available" | "no_route" | "insufficient_liquidity" | "unverified";
+    detail: string;
+  }> {
+    const SOL_MINT = "So11111111111111111111111111111111111111112";
+    const quoteUrl = `${this.quoteBase}/quote?inputMint=${encodeURIComponent(mint)}&outputMint=${SOL_MINT}&amount=1000000&slippageBps=500`;
     try {
-      const SOL_MINT = "So11111111111111111111111111111111111111112";
-      const quoteUrl = `https://quote-api.jup.ag/v6/quote?inputMint=${encodeURIComponent(mint)}&outputMint=${SOL_MINT}&amount=1000000&slippageBps=500`;
-      const res = await fetch(quoteUrl, { headers: { "User-Agent": "SolanaDegenRadar/1.0" } });
-      if (!res.ok) {
-        if (res.status === 400 || res.status === 404) {
-          return { isSellable: false, status: "honeypot" };
-        }
-        return { isSellable: false, status: "unverified" };
+      const { data, response, errorText } = await fetchJson<any>(
+        quoteUrl,
+        { headers: { Accept: "application/json", "User-Agent": "SolanaDegenRadar/1.0" } },
+        { provider: "jupiter-quote", timeoutMs: 5_000, retries: 0 },
+      );
+      if (response.ok && data?.outAmount && Number(data.outAmount) > 0) {
+        return {
+          isSellable: true,
+          status: "route_available",
+          detail: "A sell quote route exists. Quote availability is not execution proof.",
+        };
       }
-      const data: any = await res.json();
-      if (data && data.outAmount && Number(data.outAmount) > 0) {
-        return { isSellable: true, status: "verified_sellable" };
+      const message = String(data?.error || data?.message || errorText || "").toLowerCase();
+      if (message.includes("insufficient") || message.includes("liquidity")) {
+        return { isSellable: false, status: "insufficient_liquidity", detail: message.slice(0, 300) };
       }
-      return { isSellable: false, status: "honeypot" };
-    } catch {
-      return { isSellable: false, status: "unverified" };
+      if (response.status === 400 || response.status === 404 || message.includes("no route") || message.includes("could not find")) {
+        return { isSellable: false, status: "no_route", detail: message.slice(0, 300) || `HTTP ${response.status}` };
+      }
+      return { isSellable: false, status: "unverified", detail: `Jupiter HTTP ${response.status}: ${message.slice(0, 200)}` };
+    } catch (error) {
+      return { isSellable: false, status: "unverified", detail: String(error).slice(0, 300) };
     }
   }
 
@@ -241,7 +275,8 @@ export class SolanaRpcClient {
    */
   async getHolderConcentration(mint: string): Promise<{
     top10HolderPercent: number | null;
-    holderCount: number | null;
+    holderCount: null;
+    observedTopAccounts: number;
     accounts: Array<{ address: string; amount: string; uiAmount: number }>;
     totalSupply: number;
   }> {
@@ -261,7 +296,7 @@ export class SolanaRpcClient {
       const totalSupply = Number(supplyInfo?.value?.amount) || 0;
 
       if (!accounts.length || totalSupply <= 0) {
-        return { top10HolderPercent: null, holderCount: null, accounts: [], totalSupply: 0 };
+        return { top10HolderPercent: null, holderCount: null, observedTopAccounts: 0, accounts: [], totalSupply: 0 };
       }
 
       const top10Sum = accounts.slice(0, 10).reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
@@ -269,13 +304,32 @@ export class SolanaRpcClient {
 
       return {
         top10HolderPercent: Number(top10Pct.toFixed(2)),
-        holderCount: accounts.length >= 20 ? 20 : accounts.length,
+        // getTokenLargestAccounts returns a bounded top-20 list, not a true holder count.
+        holderCount: null,
+        observedTopAccounts: accounts.length,
         accounts,
         totalSupply,
       };
     } catch {
-      return { top10HolderPercent: null, holderCount: null, accounts: [], totalSupply: 0 };
+      return { top10HolderPercent: null, holderCount: null, observedTopAccounts: 0, accounts: [], totalSupply: 0 };
     }
+  }
+
+  /** Sum a wallet's raw token balance for one mint; null means the balance could not be read. */
+  async getOwnerTokenBalance(owner: string, mint: string): Promise<{ rawAmount: number; uiAmount: number } | null> {
+    const result = await this.rpcCall<{ value: Array<{ account?: { data?: { parsed?: { info?: { tokenAmount?: { amount?: string; uiAmount?: number } } } } } }> }>(
+      "getTokenAccountsByOwner",
+      [owner, { mint }, { encoding: "jsonParsed", commitment: "confirmed" }],
+    );
+    if (!result?.value) return null;
+    let rawAmount = 0;
+    let uiAmount = 0;
+    for (const entry of result.value) {
+      const amount = entry?.account?.data?.parsed?.info?.tokenAmount;
+      rawAmount += Number(amount?.amount) || 0;
+      uiAmount += Number(amount?.uiAmount) || 0;
+    }
+    return { rawAmount, uiAmount };
   }
 
   /**
@@ -339,6 +393,13 @@ export class SolanaRpcClient {
   /**
    * Fetch and parse actual transaction details for shared funding analysis
    */
+  async getRawParsedTransaction(signature: string): Promise<any | null> {
+    return this.rpcCall<any>("getTransaction", [
+      signature,
+      { encoding: "jsonParsed", maxSupportedTransactionVersion: 1 },
+    ]);
+  }
+
   async getParsedTransaction(signature: string): Promise<{
     signature: string;
     blockTime: number | null;
@@ -350,7 +411,7 @@ export class SolanaRpcClient {
     try {
       const tx = await this.rpcCall<any>("getTransaction", [
         signature,
-        { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 },
+        { encoding: "jsonParsed", maxSupportedTransactionVersion: 1 },
       ]);
 
       if (!tx) return null;
@@ -386,18 +447,55 @@ export class SolanaRpcClient {
   }
 
   /**
+   * Fetch address signatures with optional backward pagination. Returns newest first,
+   * exactly as the RPC does.
+   */
+  async getAddressSignaturesWithStatus(
+    address: string,
+    options: { limit?: number; before?: string | null; until?: string | null } = {},
+  ): Promise<{
+    signatures: Array<{ signature: string; slot: number | null; blockTime: number | null; err: unknown; memo: string | null }>;
+    error: string | null;
+  }> {
+    const config: Record<string, unknown> = {
+      limit: Math.max(1, Math.min(1000, options.limit ?? 1000)),
+      commitment: "confirmed",
+    };
+    if (options.before) config.before = options.before;
+    if (options.until) config.until = options.until;
+    const { result: raw, error, status } = await this.rpcCallRaw<Array<{
+      signature: string;
+      slot?: number;
+      blockTime?: number | null;
+      err?: unknown;
+      memo?: string | null;
+    }>>("getSignaturesForAddress", [address, config]);
+    if (error || status === 0) {
+      return { signatures: [], error: error ? String(error) : "RPC request failed" };
+    }
+    return { error: null, signatures: (raw || []).map(item => ({
+      signature: item.signature,
+      slot: Number.isFinite(Number(item.slot)) ? Number(item.slot) : null,
+      blockTime: item.blockTime ?? null,
+      err: item.err ?? null,
+      memo: item.memo ?? null,
+    })) };
+  }
+
+  async getAddressSignatures(
+    address: string,
+    options: { limit?: number; before?: string | null; until?: string | null } = {},
+  ): Promise<Array<{ signature: string; slot: number | null; blockTime: number | null; err: unknown; memo: string | null }>> {
+    const { signatures } = await this.getAddressSignaturesWithStatus(address, options);
+    return signatures;
+  }
+
+  /**
    * Fetch recent signatures for an address and extract transaction activity
    */
   async getRecentSignaturesForAddress(address: string, limit = 10): Promise<Array<{ signature: string; blockTime: number | null }>> {
-    try {
-      const sigs = await this.rpcCall<Array<{ signature: string; blockTime: number | null }>>("getSignaturesForAddress", [
-        address,
-        { limit },
-      ]);
-      return sigs || [];
-    } catch {
-      return [];
-    }
+    const sigs = await this.getAddressSignatures(address, { limit });
+    return sigs.map(item => ({ signature: item.signature, blockTime: item.blockTime }));
   }
 
   /**
@@ -476,17 +574,27 @@ export class SolanaRpcClient {
   async checkHealth(): Promise<ProviderHealth> {
     const startTime = Date.now();
     try {
-      const slot = await this.rpcCall<number>("getSlot", []);
+      const [{ result: slot, error, status }, supply] = await Promise.all([
+        this.rpcCallRaw<number>("getSlot", []),
+        this.rpcCallRaw<{ value?: { amount?: string } }>("getTokenSupply", ["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"]),
+      ]);
       const latencyMs = Date.now() - startTime;
+      const supplyError = JSON.stringify(supply.error || "");
+      const rateLimited = supply.status === 429 || /rate limit|too many requests/i.test(supplyError);
 
       return {
         providerId: "solana-rpc",
         name: "Solana RPC / On-Chain Inspector",
         category: "rpc",
-        status: slot !== null ? "healthy" : "degraded",
+        status: rateLimited ? "rate_limited" : slot !== null && supply.result ? "healthy" : "degraded",
         latencyMs,
         lastCheckedAt: new Date().toISOString(),
-        details: { currentSlot: slot, endpoint: this.endpoint.split("?")[0] },
+        details: {
+          currentSlot: slot,
+          tokenSupplyCheck: supply.result ? "ok" : "failed",
+          endpoint: this.endpoint.split("?")[0],
+          ...(slot === null || !supply.result ? { httpStatus: supply.status || status, error: error ? (typeof error === "string" ? error : JSON.stringify(error)) : supplyError || "empty_result" } : {}),
+        },
       };
     } catch (e) {
       return {

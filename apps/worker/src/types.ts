@@ -14,6 +14,7 @@ export interface Env {
   SOCIAL_INGEST_SECRET?: string;
   SOCIAL_RSS_FEEDS?: string;
   SOLANA_RPC_URL?: string;
+  RUGCHECK_API_URL?: string;
   HELIUS_API_KEY?: string;
   PUMPPORTAL_API_KEY?: string;
   PUMPPORTAL_STREAM: DurableObjectNamespace;
@@ -26,6 +27,28 @@ export interface Env {
   JITO_TIP_ACCOUNTS?: string;
   BRIDGE_PROGRAM_IDS?: string;
   SOLANA_DISCOVERY_PROGRAM_IDS?: string;
+  GECKOTERMINAL_API_URL?: string;
+  JUPITER_QUOTE_URL?: string;
+  DISCOVERY_REFRESH_LIMIT?: string;
+  CREATOR_RESOLUTION_LIMIT?: string;
+  CREATOR_HISTORY_PAGES?: string;
+  FUNDING_TRACE_MAX_DEPTH?: string;
+  FUNDING_TRACE_MAX_WALLETS?: string;
+  FUNDING_TRACE_MAX_TRANSACTIONS?: string;
+  FUNDING_TRACE_MAX_PAGES?: string;
+  TRACE_CREATOR_FUNDING?: string;
+  OPPORTUNITY_SCAN_LIMIT?: string;
+  OUTCOME_LABEL_LIMIT?: string;
+  PAPER_MAX_PRICE_AGE_MINUTES?: string;
+  PAPER_FEE_BPS?: string;
+  MAX_PAPER_POSITION_PCT?: string;
+  RISK_PER_TRADE_PCT?: string;
+  MIN_OPPORTUNITY_LIQUIDITY_USD?: string;
+  MAX_OPPORTUNITY_OBSERVATION_AGE_MINUTES?: string;
+  LIVE_TRADING_ENABLED?: string;
+  MAX_LIVE_SWAP_SOL?: string;
+  MAX_PRICE_IMPACT_PCT?: string;
+  LIVE_SIMULATION_REQUIRED?: string;
 }
 
 export type Pair = {

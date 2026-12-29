@@ -23,6 +23,25 @@ Momentum combines one-hour price change, one-hour volume relative to liquidity, 
 
 ## Risk score (0–100; higher means more risk)
 
-Risk starts at 50 and adjusts for observed liquidity, FDV/liquidity, pair age, volume/liquidity, sell pressure, mint authority, and freeze authority. Unknown inputs add a bounded uncertainty penalty. `partial` means at least one relevant field was unavailable or not checked; it does not mean the token passed checks.
+Risk starts at 50 and adjusts for observed liquidity, FDV/liquidity, pair age, volume/liquidity, sell pressure, mint authority, freeze authority, Token-2022 transfer fee/hook/permanent-delegate/non-transferable state, holder concentration, LP burn evidence, sell-route evidence, creator evidence, and price/liquidity deterioration. Unknown inputs add a bounded uncertainty penalty. `partial` means at least one relevant field was unavailable or not checked; it does not mean the token passed checks.
 
-The current implementation does not measure holder concentration, LP lock/burn, honeypot behavior, creator-wallet history, or actual sellability. Those indicators must be added with auditable sources before claiming comprehensive risk coverage.
+Every assessment now returns:
+- `factors`: scored contributions with category, direction, weight and observed value.
+- `coverage`: known checks, total checks, percentage and confidence (`confirmed`, `strong`, `weak` or `unknown`).
+- `passes`, `flags`, `unknowns`, `evidence` and `heuristicNotice`.
+
+A high coverage percentage means more checks were available. It does not guarantee safety: sellability and LP checks are bounded by RPC/Jupiter availability, and creator attribution proves the mint-initialization fee payer rather than beneficial ownership.
+
+## Opportunity assessment
+
+`assessTradeOpportunity` combines risk, momentum, liquidity, observation freshness, creator resolution, sell-route evidence, social coverage and optional calibration data.
+
+- It always produces five scenarios: strong upside, moderate upside, sideways, moderate downside and severe downside.
+- Multipliers are derived from observed liquidity, volatility and risk. There is no fixed 2x/3x target.
+- `probabilityPct` stays `null` unless a calibration sample with enough observations and out-of-sample size is supplied. Calibrated probabilities are empirical bucket frequencies, not model confidence.
+- Hard blockers produce `verdict: "avoid"` and `noTrade: true`.
+- Position sizing returns a recommended paper amount, maximum loss and invalidation level. It does not execute a trade.
+
+## Forward outcomes and calibration
+
+`OutcomeService` stores forward returns at 1h, 6h and 24h from recorded snapshots. It marks missing future observations as `insufficient_future_data` and reports calibration readiness only after enough labels exist. Until then, opportunity probabilities remain hidden.

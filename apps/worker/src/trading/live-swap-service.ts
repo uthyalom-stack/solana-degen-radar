@@ -1,4 +1,4 @@
-import type { Env } from "../types";
+import type { Env } from "../types.ts";
 import type { LiveTransactionRecord } from "@radar/shared";
 
 export class LiveSwapService {
@@ -10,7 +10,7 @@ export class LiveSwapService {
     if (mint === "So11111111111111111111111111111111111111112") return 9; // SOL has 9 decimals
     const rpcUrl = env.HELIUS_API_KEY
       ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
-      : (env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com");
+      : (env.SOLANA_RPC_URL || "https://solana-rpc.publicnode.com");
 
     const res = await fetch(rpcUrl, {
       method: "POST",
@@ -39,7 +39,7 @@ export class LiveSwapService {
   static async getWalletSplBalances(env: Env, walletAddress: string): Promise<Array<{ mint: string; amount: string; decimals: number; uiAmount: number; program: string }>> {
     const rpcUrl = env.HELIUS_API_KEY
       ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
-      : (env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com");
+      : (env.SOLANA_RPC_URL || "https://solana-rpc.publicnode.com");
 
     const programs = [
       { name: "Tokenkeg", id: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" },
@@ -208,7 +208,7 @@ export class LiveSwapService {
   }> {
     const rpcUrl = env.HELIUS_API_KEY
       ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
-      : (env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com");
+      : (env.SOLANA_RPC_URL || "https://solana-rpc.publicnode.com");
 
     try {
       const res = await fetch(rpcUrl, {

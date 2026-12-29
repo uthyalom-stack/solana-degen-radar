@@ -1,5 +1,6 @@
-import type { Env, Pair } from "../types";
+import type { Env, Pair } from "../types.ts";
 import type { ProviderHealth } from "@radar/shared";
+import { fetchWithRetry } from "../lib/http.ts";
 
 export class DexScreenerClient {
   private baseUrl: string;
@@ -9,9 +10,9 @@ export class DexScreenerClient {
   }
 
   private async get<T>(path: string): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, {
+    const res = await fetchWithRetry(`${this.baseUrl}${path}`, {
       headers: { Accept: "application/json", "User-Agent": "SolanaDegenRadar/1.0" },
-    });
+    }, { provider: "dexscreener", timeoutMs: 12_000, retries: 2 });
     if (!res.ok) throw new Error(`DEX Screener HTTP ${res.status} for ${path}`);
     return (await res.json()) as T;
   }
