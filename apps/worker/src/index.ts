@@ -875,18 +875,19 @@ async function ingestSocialObservations(
     const { mints, tickers } = extractSocialEntities(obs.text);
     const socialCapturedAt = now();
     const socialProvider = obs.source.split(":")[0].slice(0, 100);
+    const socialRecordId = obs.sourceId.slice(0, 300);
     await EvidenceLedger.record(db, {
       entityType: "social_post",
-      entityId: obs.sourceId,
+      entityId: socialRecordId,
       evidenceFamily: "social",
       evidenceType: "public_post_observation",
       provider: socialProvider,
-      sourceRecordId: obs.sourceId,
+      sourceRecordId: socialRecordId,
       sourceEventAt: observed,
       observedAt: socialCapturedAt,
       payload: {
         source: obs.source,
-        sourceId: obs.sourceId,
+        sourceId: socialRecordId,
         text: obs.text.slice(0, 2000),
         url: obs.url || null,
         metrics: obs.metrics || {},
@@ -899,7 +900,7 @@ async function ingestSocialObservations(
       qualityStatus: "observed",
       confidenceClass: "moderate",
       confidenceReason: "A provider returned a public post observation; post authenticity, authorship and token association are separately assessed.",
-      idempotencyKey: `social-post:${obs.source}:${obs.sourceId}:${socialCapturedAt}`,
+      idempotencyKey: `social-post:${obs.source.slice(0, 80)}:${socialRecordId}:${socialCapturedAt}`,
     });
     const recordExactMintSocialEvidence = async (mint: string) => {
       const known = await db.prepare("SELECT mint FROM tokens WHERE mint=?").bind(mint).first<any>();
