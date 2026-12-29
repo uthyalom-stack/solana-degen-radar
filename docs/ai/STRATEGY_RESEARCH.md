@@ -289,3 +289,28 @@ The compilation contains only the thread introduction and a link/description for
 - spyzer: video lesson content not present in supplied PDF; remains a source gap.
 - No author example, threshold, chart annotation or alleged scam is accepted as independently proven.
 - No strategy is approved for live trading. All candidate policies require point-in-time replay, realistic execution costs, out-of-sample validation and false-positive review.
+
+
+### spyzer video discovery update (chapter index only; not a transcript)
+
+The supplied PDF page 97 reproduces the X announcement but omits the YouTube URL. A follow-up public-source lookup identified the linked video as **“How to Trade Memecoins in 2026 (FREE Beginner Course)”**, YouTube ID `8cmwK4Yz0bc`, at https://youtu.be/8cmwK4Yz0bc. The public video description/chapter index exposes this outline:
+
+- 00:00 disclaimer / adults-only
+- 00:30 why the course exists
+- 09:11 wallet and trading-tool setup
+- 12:30 blockchain, liquidity pools and slippage
+- 42:50 what gives a memecoin value
+- 01:01:00 early trade discovery
+- 01:28:37 who to trust in crypto
+- 01:35:32 trading-platform walkthrough
+- 01:46:04 chart reading
+- 02:00:46 market reading and risk management
+- 02:14:35 entries, exits and position sizing
+- 02:31:03 trading psychology
+- 02:44:23 money and life beyond trading
+- 03:00:23 wallet protection and scams
+- 03:23:16 end-to-end trading process
+
+**What this supports:** the video has relevant curriculum coverage across discovery, market structure, execution, risk, psychology, security and process. It also discloses an affiliate relationship with the Fomo trading platform in its public description; product/platform recommendations in the video should therefore be evaluated with that incentive context.
+
+**What this does not support:** the chapter index is not the lesson content. No specific entry signal, threshold, wallet filter, exit rule, win rate or profitable strategy is attributed to spyzer based on chapter titles alone. Lesson-level extraction remains open until a reliable transcript or the video itself can be reviewed. The chapter index and description were located via a public SafeShare page: https://watch.safeshare.tv/watch/39b82d1f-5375-4f11-b89e-6f6894364087.
