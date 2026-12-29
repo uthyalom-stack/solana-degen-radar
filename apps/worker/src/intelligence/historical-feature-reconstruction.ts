@@ -182,6 +182,7 @@ export class HistoricalFeatureReconstructionService {
               solAmount: finite(sourcePayload.solAmount),
               lamports: finite(sourcePayload.lamports),
               sourceConfidence: sourcePayload.confidence ?? null,
+              historyComplete: sourcePayload.evidence?.historyComplete ?? null,
               ownershipCaveat: "This funding edge is linked to the mint's fee-payer attribution; it does not establish common beneficial ownership or project control.",
             },
             schemaVersion: "1",
@@ -254,7 +255,7 @@ export class HistoricalFeatureReconstructionService {
             fundingEdgeCount: fundingRows.length,
             directFundingSources: unique(fundingPayloads.map(row => String(row.fromWallet || ""))),
             fundingHistoryCompleteness: fundingPayloads.length
-              ? fundingPayloads.every(row => row.evidence?.historyComplete === true)
+              ? fundingPayloads.every(row => row.historyComplete === true)
               : null,
             creatorResolutionStatus: creatorResolution ? "observed" : "not_resolved_by_cutoff",
           },
@@ -296,13 +297,13 @@ export class HistoricalFeatureReconstructionService {
           ...jitoRows.map(row => row.id),
           ...bridgeRows.map(row => row.id),
         ]);
-        const providerCount = unique(rows.map(row => row.provider)).length;
+        const providerCount = unique([...rows.map(row => row.provider), ...fundingRows.map(row => row.provider)]).length;
         const coverage = {
-          evidenceEventCount: rows.length,
+          evidenceEventCount: rows.length + fundingRows.length,
           evidenceLimit: MAX_EVIDENCE_PER_SNAPSHOT,
           evidenceWindowTruncated: rows.length === MAX_EVIDENCE_PER_SNAPSHOT,
           providerCount,
-          familiesObserved: unique(rows.map(row => row.evidence_family)),
+          familiesObserved: unique([...rows.map(row => row.evidence_family), ...fundingRows.map(() => "creator_funding")]),
           marketSnapshotAvailable: Boolean(market),
           securitySnapshotAvailable: Boolean(security),
           sellabilityProbeAvailable: Boolean(sellability),
