@@ -2,13 +2,13 @@
 
 **Audit date:** 2026-12-29  
 **Repository:** `uthyalom-stack/solana-degen-radar`  
-**Baseline:** `main` at `585071c72db62a46389fe6236d989b3d1b5ed7b9`, plus proposed PR #10 changes on `feat/historical-feature-reconstruction`.
+**Baseline:** `main` at merge commit `e950b31ea29e645e24d44fb77c1780eb335b56d3`.
 
 ## Executive finding
 
 The project has moved beyond a schema-only foundation. The merged code now has an append-only evidence ledger, provider-attributed observations, immutable outcome-label revisions, a durable discovered-token outcome cohort, point-in-time feature snapshot storage and strict calibration gates.
 
-PR #10 adds the first historical feature reconstruction pipeline and fixes a real wallet-activity persistence bug. Until PR #10 passes CI and is merged, those additions are not part of `main`.
+PR #10 adds the first historical feature reconstruction pipeline and fixes a real wallet-activity persistence bug. These changes are now part of `main`.
 
 **The biggest delay is no longer the architecture. It is the absence of a configured runtime and a sufficiently broad, continuously collected historical dataset.** The repository's Wrangler config still contains a placeholder D1 database ID, disables `workers.dev`, and sets the dashboard origin to localhost. There is therefore no verified production Worker/D1 environment in which to prove the scheduled ingestion, migrations, credentials or accumulated feature dataset.
 
@@ -20,9 +20,9 @@ PR #10 adds the first historical feature reconstruction pipeline and fixes a rea
 | PR #8 — research-integrity foundation | Merged | Append-only evidence ledger, immutable outcome-label revisions, durable token cohort, horizon safeguards, liquidity sensitivity and distinct-mint calibration gates. |
 | PR #9 — provider evidence ingestion | Merged | Canonical evidence writes for mint initialization, security/holder snapshots, Jupiter sellability probes, social posts/exact-mint mentions, PumpPortal events and selected on-chain interactions. |
 | PR #7 | Closed/superseded | Its evidence-ledger changes were incorporated into the combined PR #8 review surface. |
-| PR #10 — historical feature reconstruction | Open; CI verification in progress at audit time | Versioned point-in-time feature reconstruction, scheduled bounded batches, protected API endpoints, creator/funding feature links, wallet activity schema fix, provider smoke workflow and research documentation. |
+| PR #10 — historical feature reconstruction | Merged | Versioned point-in-time feature reconstruction, scheduled bounded batches, protected API endpoints, creator/funding feature links, wallet activity schema fix, provider smoke workflow and research documentation. |
 
-PR #10 must not be treated as merged until its current head passes all required checks and the merge is verified.
+PR #10 is now merged as `e950b31ea29e645e24d44fb77c1780eb335b56d3`. The implementation code commit passed all 54 tests, typechecking and worker/web production builds. The last PR-head CI rerun on documentation-only commits was slow to complete; a fresh main-branch CI run was queued after merge.
 
 ## 2. Live provider smoke test
 
