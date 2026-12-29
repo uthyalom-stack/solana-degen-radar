@@ -134,7 +134,7 @@ test("all migrations apply in order and create the foundation evidence schema", 
   for (const table of [
     "address_labels", "wallet_funding_edges", "creator_launch_outcomes",
     "opportunity_assessments", "outcome_labels", "outcome_cohort_tokens",
-    "outcome_label_revisions", "calibration_reports", "provider_health_history",
+    "outcome_label_revisions", "outcome_cohort_cursors", "calibration_reports", "provider_health_history",
     "paper_sessions", "paper_positions", "paper_trades", "risk_assessments",
   ]) {
     assert.ok(names.includes(table), `missing table ${table}`);
@@ -548,6 +548,44 @@ test("opportunity assessments use evidence, scenario ranges, and omit uncalibrat
   assert.deepEqual(JSON.parse(featureSnapshot.evidence_ids_json), [
     (await db.prepare("SELECT id FROM evidence_events WHERE evidence_family='opportunity_assessment_inputs' AND entity_id=?").bind(MINT).first()).id,
   ]);
+});
+
+test("social provider diversity is not inflated by X author count or narrative association count", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db };
+  await insertToken(db, MINT, {
+    creatorAddress: WALLET,
+    creatorConfidence: "strong",
+    top10HolderPercent: 12,
+    lpBurnedPercent: 100,
+  });
+  await insertSnapshot(db, MINT, new Date().toISOString(), 0.001, 120000);
+  for (let index = 0; index < 10; index++) {
+    await db.prepare(
+      `INSERT INTO x_mint_mentions (id,mint,tweet_id,author_id,username,observed_at,engagement)
+       VALUES (?,?,?,?,?,?,?)`,
+    ).bind(`mention-${index}`,MINT,`tweet-${index}`,`author-${index}`,`user-${index}`,
+      new Date().toISOString(),10).run();
+  }
+  for (const [provider, sourceId] of [["x:recent_search","post-x-1"],["reddit:subreddit","post-reddit-1"]]) {
+    await EvidenceLedger.record(db, {
+      entityType: "token",entityId: MINT,evidenceFamily: "social",
+      evidenceType: "exact_mint_social_observation",provider,sourceRecordId: sourceId,
+      sourceEventAt: new Date().toISOString(),observedAt: new Date().toISOString(),
+      payload: { mint: MINT, exactMintMatched: true },schemaVersion: "1",
+      parserVersion: "test-v1",qualityStatus: "observed",confidenceClass: "moderate",
+      confidenceReason: "Exact mint fixture",idempotencyKey: `social-test:${sourceId}`,
+    });
+  }
+  const assessment = await OpportunityService.buildAssessment(db,testEnv,MINT,{bankrollUsd:1000});
+  assert.ok(assessment);
+  assert.ok(assessment.supportingEvidence.includes("2 independent social sources observed"));
+  assert.ok(!assessment.supportingEvidence.includes("10 independent social sources observed"));
+  const saved = await db.prepare("SELECT evidence_json FROM opportunity_assessments WHERE mint=?").bind(MINT).first();
+  const social = JSON.parse(saved.evidence_json).social;
+  assert.equal(social.xAuthors,10);
+  assert.equal(social.exactMintProviderCount,2);
+  assert.equal(social.narrativeAssociationSourceCount,0);
 });
 
 test("calibration probabilities appear only with a sufficient supplied sample", () => {
