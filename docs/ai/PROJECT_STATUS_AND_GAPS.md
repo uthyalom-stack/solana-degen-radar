@@ -122,7 +122,7 @@ The older November repository audits contain multiple findings that are now fixe
 
 Some older findings remain partially true and are listed below rather than being treated as resolved: limited wallet history, sparse supplemental transfer ingestion, incomplete SPL balance reconciliation in the live-swap UI, and wallet-account-change state cleanup.
 
-## 6. Confirmed remaining technical gaps
+## 7. Confirmed remaining technical gaps
 
 ### A. Runtime and data accumulation — blocking
 No verified production Worker/D1 environment exists in the checked configuration. Until deployed with a real D1 and secrets, the cron cannot continuously collect provider observations or populate historical features.
@@ -148,7 +148,7 @@ No trained/calibrated model, approved probability output, walk-forward evaluatio
 ### H. Dashboard research experience
 The current work exposes feature reconstruction endpoints and stored data contracts; a complete evidence explorer, feature timeline, source coverage dashboard and analyst interface still need to be built and validated against real D1 data.
 
-## 7. What is actually delaying the project
+## 8. What is actually delaying the project
 
 1. **No real D1 ID / production Worker route.** This is the first hard blocker.
 2. **No confirmed provider credentials in the intended runtime.** Public market/security/RPC endpoints respond, but X, Telegram and PumpPortal credentials were absent in the smoke environment.
@@ -158,7 +158,7 @@ The current work exposes feature reconstruction endpoints and stored data contra
 6. **Backtest/outcome methodology still needs a full chronological execution replay.** Existing backtests are not research evidence.
 7. **spyzer lesson transcript remains missing.** This is a research-source gap, not a software blocker.
 
-## 8. Recommended next order
+## 9. Recommended next order
 
 1. Merge PR #10 only after its current CI passes.
 2. Configure a real D1 database and Worker route, apply migrations 0001–0013, and keep live trading disabled.
