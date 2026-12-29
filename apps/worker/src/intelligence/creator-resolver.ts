@@ -9,6 +9,7 @@ import type {
 import { SolanaRpcClient } from "../discovery/solana-rpc.ts";
 import { recordDiscoveryEvidence } from "../discovery/multi-source.ts";
 import { WalletIntelligenceEngine } from "./wallet-intel.ts";
+import { EvidenceLedger } from "./evidence-ledger.ts";
 
 const now = () => new Date().toISOString();
 const uid = () => crypto.randomUUID();
@@ -293,6 +294,34 @@ async function storeFundingEdges(db: D1Database, edges: WalletFundingEdge[]): Pr
       JSON.stringify(edge.evidence),
       edge.observedAt,
     ).run();
+    await EvidenceLedger.record(db, {
+      entityType: "wallet",
+      entityId: edge.toWallet,
+      evidenceFamily: "funding",
+      evidenceType: "direct_sol_funding_edge",
+      provider: "solana_rpc",
+      sourceRecordId: edge.signature,
+      sourceEventAt: edge.blockTime,
+      observedAt: edge.observedAt,
+      payload: {
+        fromWallet: edge.fromWallet,
+        toWallet: edge.toWallet,
+        signature: edge.signature,
+        slot: edge.slot,
+        lamports: edge.lamports,
+        solAmount: edge.solAmount,
+        relationship: edge.relationship,
+        confidence: edge.confidence,
+        evidence: edge.evidence,
+        ownershipCaveat: "A direct transfer confirms funding, not common beneficial ownership or coordinated control.",
+      },
+      schemaVersion: "1",
+      parserVersion: "funding-trace-v1",
+      qualityStatus: "observed",
+      confidenceClass: edge.confidence === "confirmed" ? "confirmed" : "weak",
+      confidenceReason: "Parsed System Program transfer directly funded the traced wallet; this does not establish common ownership.",
+      idempotencyKey: `funding:${edge.signature}:${edge.fromWallet}:${edge.toWallet}`,
+    });
   }
 }
 
@@ -516,6 +545,37 @@ export async function recordCreatorAttribution(
     JSON.stringify(mergedMetadata),
     mint,
   ).run();
+
+  await EvidenceLedger.record(db, {
+    entityType: "token",
+    entityId: mint,
+    evidenceFamily: "creator",
+    evidenceType: "creator_attribution_resolution",
+    provider: "solana_rpc",
+    sourceRecordId: resolution.signature || resolution.method,
+    sourceEventAt: resolution.blockTime,
+    observedAt: resolution.resolvedAt,
+    payload: {
+      creatorAddress: resolution.creatorAddress,
+      method: resolution.method,
+      confidence: resolution.confidence,
+      signature: resolution.signature ?? null,
+      slot: resolution.slot ?? null,
+      feePayer: resolution.feePayer ?? null,
+      mintAuthority: resolution.mintAuthority ?? null,
+      evidence: resolution.evidence,
+      limitations: resolution.limitations,
+      beneficialOwnershipEstablished: false,
+    },
+    schemaVersion: "1",
+    parserVersion: "creator-resolver-v1",
+    qualityStatus: resolution.creatorAddress ? "observed" : "unavailable",
+    confidenceClass: resolution.confidence,
+    confidenceReason: resolution.creatorAddress
+      ? "Creator attribution is derived from the recorded mint initialization evidence; fee payer or mint authority does not independently prove beneficial ownership."
+      : "Creator could not be resolved from the inspected RPC history; absence of evidence is not evidence of absence.",
+    idempotencyKey: `creator-resolution:${mint}:${resolution.signature || resolution.method}:${resolution.confidence}`,
+  });
 
   if (resolution.creatorAddress) {
     await recordDiscoveryEvidence(
