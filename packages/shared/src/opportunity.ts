@@ -27,6 +27,7 @@ export interface OpportunityCalibration {
   trainMintCount: number;
   calibrationMintCount: number;
   testMintCount: number;
+  coveragePct: number;
   leakageChecksPassed: boolean;
   chronologicalSplitPassed: boolean;
   sampleSize: number;
@@ -271,6 +272,7 @@ export function assessTradeOpportunity(input: OpportunityInput): OpportunityAsse
     && calibration.trainMintCount >= 50
     && calibration.calibrationMintCount >= 20
     && calibration.testMintCount >= 30
+    && calibration.coveragePct >= 70
     && calibration.leakageChecksPassed === true
     && calibration.chronologicalSplitPassed === true
     && calibration.sampleSize >= calibration.distinctMintCount
