@@ -511,7 +511,7 @@ test("forward outcome labels use observed snapshots and mark missing future data
   const summary = await OutcomeService.getSummary(db);
   assert.ok(summary.totalLabels >= 3);
   assert.equal(summary.calibrationReady, false);
-  assert.match(summary.calibrationNotice, /Not enough/i);
+  assert.match(summary.calibrationNotice, /Calibration is blocked/i);
 });
 
 test("opportunity assessments use evidence, scenario ranges, and omit uncalibrated probabilities", async () => {
