@@ -185,3 +185,107 @@ This is a product-mechanics description, not a token-discovery strategy. It desc
 - Treating leverage or a marketed loss-recovery mechanism as risk-free.
 
 **Research status:** This is a first-pass extraction of the available PDF text. Arch and Koop image annotations and spyzer's underlying video remain explicit gaps. No strategy in this document is approved for live trading.
+
+
+---
+
+## Visual review addendum — all Arch and Koop charts inspected
+
+**Review status:** Complete visual inspection of Arch images 1–20 (PDF pages 36–55) and Koop images 1–20 (PDF pages 99–118). This addendum supersedes the earlier first-pass statements above that those image sets had not yet been transcribed. The images are educational/illustrative chart cards supplied in the compilation, not independently verified trade records or forensic case files. Their labels and claims remain author assertions until independently reproduced.
+
+### Arch — 20 exit-plan examples translated into testable policies
+
+The cards cover the following concepts. They should be represented as configurable policy families, not fixed price-multiple rules.
+
+1. **First partial / principal recovery:** staged partial realisation after a favourable move, with remaining inventory tracked separately. Test whether recovering cost basis improves drawdown or reduces expected net return after fees.
+2. **Initials out at a later threshold:** sell a fraction intended to recover initial capital; model the fraction mathematically from actual entry and execution prices rather than hardcoding the author's example.
+3. **Scale out in stages:** multiple partial exits at successive price/structure events, with a residual runner. Compare fixed schedules against liquidity- and volatility-aware schedules.
+4. **Round-number liquidity:** measure order-book/pool depth, trade clustering, rejection and price impact around psychologically salient price levels. Do not assume a level will reject.
+5. **Trail under higher lows:** detect confirmed swing lows and update a trailing invalidation level only after a new higher low is confirmed; exit on a defined close/structure break.
+6. **Percent trailing stop:** track peak price since entry and evaluate a volatility-normalised drawdown trigger. The card's percentage examples are not defaults; calibrate by liquidity and volatility.
+7. **Support break:** identify a repeatedly tested support region and test a close below it, optionally requiring a confirmation rule. Distinguish a wick sweep from a sustained break.
+8. **Lower-high exit:** after a pullback, detect a recovery attempt that fails below the prior swing high and exits on a confirmed lower high / rejection.
+9. **Failed breakout reclaim:** after a breakout, detect a close back inside the prior range; measure false-break frequency and subsequent adverse excursion.
+10. **Fading volume at new highs:** compare volume and liquidity on successive highs, with comparable sampling windows; treat price/volume divergence as a warning feature, not an automatic sell.
+11. **Blow-off top wick:** detect an unusually large range candle, upper-wick fraction and abnormal volume relative to a point-in-time baseline; test close-based and next-bar execution variants.
+12. **Climax bearish engulfing:** detect a bearish reversal candle that engulfs prior body/range with elevated volume; test whether it adds information beyond simple momentum reversal.
+13. **Time exit on dead chop:** define a maximum evaluation window and a measurable stagnation/volume-decay state; compare opportunity cost against holding and stop-only baselines.
+14. **Exit at prior range high:** identify a previous range ceiling and test partial or full exit near retests/rejections. Treat resistance as probabilistic, not certain.
+15. **Hard stop below invalidation:** define the thesis-invalidating price/structure before entry and size the position to a maximum portfolio-risk budget; simulate gaps, failed sells and slippage.
+16. **Breakeven after round-trip:** test moving risk to entry after a specified favourable excursion. Include fees, priority fees and slippage: nominal entry price is not true net breakeven.
+17. **Stopped out before rally:** measure stop-out followed by recovery, stop distance relative to realised volatility, and optional re-entry only after a fresh signal. Do not widen stops retrospectively.
+18. **Wick through stop:** compare wick-triggered exits with candle-close confirmation and emergency catastrophic limits. A lower stop buffer can increase loss; do not treat stop hunting as established intent.
+19. **Skipped stop / loss compounding:** record planned versus actual exits, stop cancellations and execution gaps; model the tail loss caused by non-execution or discretionary override.
+20. **Combined exit plan:** compose an initial invalidation, staged partial realisation, structure/volatility trailing and final structure-break exit. Compare component ablations to establish which parts add value.
+
+**Required features and labels for exit research**
+- Point-in-time OHLCV at multiple resolutions, pool reserves/depth, executable sell quotes at realistic position sizes, volatility and volume baselines.
+- Swing-high/low and range-boundary labels generated without future leakage; separate retrospective chart labels from signals that were knowable at the time.
+- Per-policy event logs: entry, trigger observation, decision time, executable quote, fill/partial fill, fees, failed exit and remaining inventory.
+- Outcomes: net realised return, MFE, MAE, time in position, maximum drawdown before each exit, liquidity-adjusted exit quality, probability of no fill, and opportunity cost after exit.
+- Walk-forward comparison against hold-to-horizon, simple stop, simple trailing and randomised timing baselines. Report token/regime segments and confidence intervals.
+
+**Interpretation cautions**
+- The examples are selected chart narratives; there is no denominator showing all trades or failures.
+- Chart candles can hide intrabar path, pool depth, failed transactions and actual fill prices.
+- A stop cannot guarantee execution at its trigger. Thin liquidity, RPC delay, congestion and sell restrictions can create materially worse outcomes.
+- The cards contain illustrative fixed percentages and multiples; none are platform defaults or targets.
+
+### Koop — 20 scam-pattern cards converted to evidence requirements
+
+The first four cards were previously summarised; the complete visual set now yields these categories:
+
+1. **Honeypot / freeze trap:** inspect mint and freeze authorities, token program and extensions, transfer hooks, account restrictions, and actual sell-route simulation. A simulated quote is not proof that a live transaction will succeed.
+2. **Liquidity pull / hard rug:** monitor pool reserve changes, LP-token ownership, burn/lock transactions, locker identity and withdrawal events. A lock claim must be verified against the actual program and unlock schedule.
+3. **Slow rug / developer bleed:** trace deployer and early-holder transfers and sell flows over time; detect repeated supply distribution into liquidity. Transfers alone do not prove beneficial ownership or intent.
+4. **Bundled launch:** inspect same-slot / same-transaction-group buys, launch transaction structure, early supply and subsequent wallet coordination. Shared slot timing is a cluster feature, not proof that one person controls all wallets.
+5. **Ticker clones and impersonators:** resolve assets by full mint address, not symbol/name/logo. Track creation time, pool liquidity, verified metadata and routing; prevent ticker-only joins in social matching.
+6. **Fake CTO / takeover trap:** compare pre- and post-takeover wallet clusters, deployer-linked holdings, account creation and social identity history. A new community account or banner is not evidence of control; verify holder accumulation and transfer trails.
+7. **Mint authority re-mint:** verify current mint authority and authority-change history for the correct token program. Distinguish revoked/null authority from active authority; account for Token-2022 and program-specific semantics.
+8. **Token-2022 hidden tax:** enumerate extensions, transfer-fee configuration, permanent delegate and transfer-hook behaviour; simulate expected input/output for realistic sells. Extension presence is not itself proof of malicious intent; quantify actual fee and authority risk.
+9. **DEX paid / boost bait:** treat paid listings and boosts as promotion metadata, not safety evidence. Test whether paid promotion coincides with concentrated early supply, unusual insider selling or weak organic holder growth.
+10. **KOL / cabal exit liquidity:** timestamp public calls and compare with labelled wallet flows before/after publication. Measure caller-wallet sell timing, concentration and follower entry latency. Synchronized posts alone can be coincidental or copied from a common news source.
+11. **Fake burn theatre:** verify an actual burn instruction or recognised irrecoverable burn address and recompute circulating/controllable supply after the event. A transfer to an ordinary wallet is not a burn; assess remaining live float and connected holdings.
+12. **Migration dump:** for bonding-curve launches, identify who acquired the final curve supply and compare concentration with post-migration pool inflows and early sells. Model migration as a distinct liquidity regime; a sell-off is not proof of insider coordination.
+13. **Copy-trade trap:** measure tracked-wallet holding time, buy-to-sell latency, follower execution delay, pool depth and price impact. Backtest the follower's executable fill, not the leader's historical entry. Wallets can change strategy; a fast round trip is not inherently fraud.
+14. **Recycled X account:** compare account/user identity history, handle changes, archived public content, follower/engagement quality and token-linked post history. Missing or private history is unknown, not proof of fraud.
+15. **Airdrop / dust drainer:** distinguish receipt of unsolicited tokens from signing a transaction or visiting a linked site. Product-side wallet guidance should warn against unknown claim links and require transaction simulation; never ask for seed phrases or private keys.
+16. **Fake Telegram verification bot:** classify requests to run terminal commands, paste scripts, install software or expose secrets as off-chain security threats. This is primarily a user-security education/control issue, not a token-return predictor.
+17. **Liquidity spoofing / paper market cap:** compare headline market cap with pool reserves, executable sell-side depth and price impact at multiple notional sizes. Market cap is not withdrawable liquidity; a single tiny quote is not enough.
+18. **Mutable metadata switch:** monitor update authority and metadata changes, including website/social link revisions. Treat mutable links as an identity/impersonation risk; metadata immutability does not establish token safety.
+19. **Fake LP lock / short cliff:** verify locker program, LP token amount, locked percentage, unlock timestamp and contract authority. Separately inspect unlocked insider token balances: locked LP does not prevent token-holder sells.
+20. **LP lock vs insider supply:** model locked liquidity and unlocked token inventory as separate risk dimensions. Even a fully locked pool can face price collapse from large insider token sales; a small locked fraction or short cliff provides limited protection.
+
+**Cross-cutting evidence contract for rug/manipulation research**
+- Preserve raw transaction signatures, slot/block time, instruction/program IDs, token-account ownership, mint, pool and reserve deltas, wallet funding provenance and source timestamps.
+- Distinguish direct on-chain facts (authority state, reserve movement, burn instruction, token transfer) from inferred relationships (common controller, insider, coordinated group) and external claims (social identity, paid promotion, alleged scam).
+- For every inferred cluster, store method/version, evidence edges, confidence, alternative explanations and review outcome. A shared funder, same-slot activity, common timing or similar trade pattern must never be rendered as confirmed common ownership by itself.
+- Include benign controls: market-maker/infrastructure wallets, launchpad fee accounts, exchange hot wallets, liquidity managers, arbitrage, legitimate migrations, airdrops and organic community coordination.
+- Detection outputs should be risk flags with supporting evidence and uncertainty, not categorical accusations of criminality.
+
+### Revised priority experiments
+
+| ID | Testable question | Core features | Required control / baseline |
+|---|---|---|---|
+| E1 | Do structure-based trails improve net exit quality? | confirmed swing lows, close breaks, volatility, executable depth | hold, fixed stop, simple trailing |
+| E2 | Do failed-breakout and lower-high exits reduce adverse excursion? | range reclaim, swing-high sequence, rejection volume | momentum-only exit |
+| E3 | Do volume/price exhaustion signals add information? | relative volume, wick/body, successive-high divergence | price-only reversal |
+| E4 | Does a time stop reduce capital lock-up without cutting future winners excessively? | range width, volume decay, attention decay, time-in-state | fixed horizon / no time stop |
+| E5 | Which token authority/extension states predict sell restrictions or abnormal loss? | authority state/history, extensions, sell simulation and observed failures | token-program and launch-stage matched controls |
+| E6 | Do LP ownership and unlock events predict liquidity loss? | LP holder distribution, lock contract, unlock time, reserve deltas | pool age/depth matched controls |
+| E7 | Do early-wallet clusters predict concentrated sell pressure? | funding graph, same-slot buys, supply share, synchronized sells | random clusters and known infrastructure exclusions |
+| E8 | Do social promotion bursts precede insider exits? | post timestamps, author overlap, wallet flow, liquidity and price impact | organic attention bursts without concentrated selling |
+| E9 | Do metadata/identity changes predict impersonation or user harm? | update authority, metadata diffs, account identity history, link changes | legitimate project rebrands |
+| E10 | Can executable-depth checks identify misleading market-cap displays? | reserve depth, sell quotes at notional sizes, price impact | headline market cap and volume-only ranking |
+
+## Remaining source gap: spyzer
+
+The compilation contains only the thread introduction and a link/description for a 3.5-hour video course. No lesson transcript or substantive video content was present in the PDF pages reviewed. The course's claimed subject areas (wallet setup, discovery, entries/exits, risk, psychology and scams) are not treated as extracted strategies. This source remains **unreviewed at lesson level** until the video or transcript is available.
+
+## Updated research status
+
+- Arch visual cards: 20/20 inspected and translated into testable exit-policy families.
+- Koop visual cards: 20/20 inspected and translated into evidence-led risk hypotheses.
+- spyzer: video lesson content not present in supplied PDF; remains a source gap.
+- No author example, threshold, chart annotation or alleged scam is accepted as independently proven.
+- No strategy is approved for live trading. All candidate policies require point-in-time replay, realistic execution costs, out-of-sample validation and false-positive review.
