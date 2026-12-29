@@ -128,7 +128,7 @@ Some older findings remain partially true and are listed below rather than being
 No verified production Worker/D1 environment exists in the checked configuration. Until deployed with a real D1 and secrets, the cron cannot continuously collect provider observations or populate historical features.
 
 ### B. Historical coverage and survivorship — high priority
-The launch cohort now retains all tokens known to the repository, including those awaiting market observations. It cannot include tokens the discovery pipeline never found. Current discovery still uses a bounded candidate list, one primary pair per mint and on-chain security enrichment only for the top ten liquidity-ranked candidates. Historical feature reconstruction cannot invent missing past observations.
+The launch cohort now retains all tokens known to the repository, including those awaiting market observations. It cannot include tokens the discovery pipeline never found. Current discovery still uses a bounded candidate list, one primary pair per mint and on-chain security enrichment only for the top ten liquidity-ranked candidates. Direct Raydium/Meteora pool-creation parsers are not complete; aggregator discovery and weak program-interaction clues are not equivalent to full direct pool monitoring. Historical feature reconstruction cannot invent missing past observations.
 
 ### C. Wallet history — high priority
 The funding trace and wallet transaction paths remain bounded by page, wallet and transaction limits. Market-scan supplemental activity is sparse (top two holders and a small recent-signature sample). It is not complete wallet cost basis, unique trader history or a valid smart-wallet win rate.
@@ -148,26 +148,26 @@ The current social status matrix still labels Reddit `public_json_active` when a
 No trained/calibrated model, approved probability output, walk-forward evaluation report or evidence-grounded LLM analyst is being shipped by this foundation. That is deliberate. Calibration gates remain closed until the dataset has enough distinct mints and a valid chronological split.
 
 ### H. Dashboard research experience
-The current work exposes feature reconstruction endpoints and stored data contracts; a complete evidence explorer, feature timeline, source coverage dashboard and analyst interface still need to be built and validated against real D1 data.
+The current work exposes feature reconstruction endpoints and stored data contracts; a complete evidence explorer, feature timeline, source coverage dashboard and analyst interface still need to be built and validated against real D1 data. CI runs 11 shared and 43 Worker tests, typechecking and production builds; there is no root lint script or browser/Playwright end-to-end workflow, and Phantom/Jupiter signing is not exercised in CI.
 
 ## 8. What is actually delaying the project
 
 1. **No real D1 ID / production Worker route.** This is the first hard blocker.
 2. **No confirmed provider credentials in the intended runtime.** Public market/security/RPC endpoints respond, but X, Telegram and PumpPortal credentials were absent in the smoke environment.
 3. **Reddit access denied.** Need approved access or mark it unavailable; do not work around the 403.
-4. **No populated, measured historical feature dataset yet.** PR #10 adds the pipeline; production observations must run before coverage can be quantified.
+4. **No populated, measured historical feature dataset yet.** PR #10 is merged and adds the pipeline; production observations must run before coverage can be quantified.
 5. **Insufficient wallet, social and execution history for strategy research.** This requires sustained collection and/or licensed/indexer data, not a larger model.
 6. **Backtest/outcome methodology still needs a full chronological execution replay.** Existing backtests are not research evidence.
 7. **spyzer lesson transcript remains missing.** This is a research-source gap, not a software blocker.
 
 ## 9. Recommended next order
 
-1. Merge PR #10 only after its current CI passes.
+1. PR #10 is merged and its post-merge CI passed; do not repeat the foundation work.
 2. Configure a real D1 database and Worker route, apply migrations 0001–0013, and keep live trading disabled.
-3. Set the dashboard origin and verify the admin environment/provider health endpoints in the deployed Worker.
+3. Set the dashboard origin and verify the admin environment/provider health endpoints in the deployed Worker. Correct the Reddit status matrix so configured is not reported as live/active without a successful provider observation.
 4. Add approved secrets only for providers the operator actually wants to use; verify each credential without logging it. Keep Reddit unavailable until approved access works.
 5. Run market/social/multi-source ingestion and historical feature reconstruction; measure feature count, distinct mints, date range, missingness, provider coverage and source freshness.
-6. Improve wallet pagination/backfill and pool/transaction-level execution evidence.
+6. Improve wallet pagination/backfill and pool/transaction-level execution evidence; add direct Raydium/Meteora pool parsers and finish Phantom account-change/SPL-balance reconciliation.
 7. Replace the current backtest path with chronological, liquidity-aware entry/exit replay; then extend outcome horizons and evaluate MFE/MAE, survival, no-route and failed-exit states.
 8. Only after those gates, run interpretable baselines and walk-forward calibration. Keep probabilities hidden until an explicit approval report passes.
 9. Add the evidence explorer and analyst UI last, grounded in the verified evidence IDs.
