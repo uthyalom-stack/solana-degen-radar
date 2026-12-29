@@ -31,6 +31,7 @@ import { BreakoutEngine } from "./intelligence/breakout.ts";
 import { BacktestService } from "./intelligence/backtest-service.ts";
 import { PerformanceService } from "./intelligence/performance-service.ts";
 import { EvidenceLedger } from "./intelligence/evidence-ledger.ts";
+import { HistoricalFeatureReconstructionService } from "./intelligence/historical-feature-reconstruction.ts";
 import { LiveSwapService } from "./trading/live-swap-service.ts";
 import type { Env, Pair, SocialAdapter } from "./types.ts";
 import { normalizeSessionId } from "./lib/session.ts";
@@ -1279,7 +1280,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     ) {
       return json({ error: "Unauthorized Telegram webhook" }, 401);
     }
-  } else if (path === "/api/scan" || path === "/api/social/scan" || path === "/api/breakouts/scan") {
+  } else if (path === "/api/scan" || path === "/api/social/scan" || path === "/api/breakouts/scan" || path === "/api/research/features/reconstruct") {
     if (!authenticateInternalRequest(request, env) && !authenticateAdminRequest(request, env)) {
       return json({ error: "Unauthorized: Internal or admin authorization required for scanner triggers" }, 401);
     }
@@ -1594,6 +1595,16 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     if (path === "/api/social/scan" && method === "POST") {
       return json(await runSocialScan(env));
+    }
+
+    if (path === "/api/research/features/reconstruct" && method === "POST") {
+      const body: any = await parseJson(request).catch(() => ({}));
+      const limit = Math.min(250, Math.max(1, Number(body.limit) || 25));
+      return json(await HistoricalFeatureReconstructionService.reconstruct(env.DB, { limit }));
+    }
+
+    if (path === "/api/research/features/summary" && method === "GET") {
+      return json(await HistoricalFeatureReconstructionService.summary(env.DB));
     }
 
     // 9. Protected social ingest
@@ -2528,6 +2539,12 @@ export default {
         runMarketScan(env),
         runSocialScan(env),
         runMultiSourceDiscovery(env),
+        HistoricalFeatureReconstructionService.reconstruct(env.DB, { limit: 25 }).catch(error => ({
+          featureSetVersion: HistoricalFeatureReconstructionService.featureSetVersion,
+          snapshotsProcessed: 0,
+          featuresInserted: 0,
+          errors: [{ error: String(error) }],
+        })),
         dispatchPendingAlerts(env),
       ])
     );
