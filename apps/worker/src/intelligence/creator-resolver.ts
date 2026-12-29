@@ -274,7 +274,7 @@ export async function getAddressLabel(
   return row ? { label: row.label, labelType: row.label_type, source: row.source } : null;
 }
 
-async function storeFundingEdges(db: D1Database, edges: WalletFundingEdge[]): Promise<void> {
+export async function storeFundingEdges(db: D1Database, edges: WalletFundingEdge[]): Promise<void> {
   for (const edge of edges) {
     await db.prepare(
       `INSERT OR IGNORE INTO wallet_funding_edges
