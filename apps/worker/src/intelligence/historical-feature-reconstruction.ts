@@ -152,7 +152,7 @@ export class HistoricalFeatureReconstructionService {
         const mintInitData = mintInit?.payload || {};
         const creatorData = creatorResolution?.payload || {};
         const creatorAddress = typeof creatorData.creatorAddress === "string" ? creatorData.creatorAddress : null;
-        const fundingResult = creatorAddress
+        const fundingSourceResult = creatorAddress
           ? await db.prepare(
               `SELECT id,provider,source_record_id,source_event_at,observed_at,payload_json
                FROM evidence_events
@@ -160,6 +160,46 @@ export class HistoricalFeatureReconstructionService {
                  AND observed_at<=? AND (source_event_at IS NULL OR source_event_at<=?)
                ORDER BY observed_at DESC,id DESC LIMIT 100`,
             ).bind(creatorAddress,snapshot.observed_at,snapshot.observed_at).all<any>()
+          : { results: [] as any[] };
+        const fundingSourceRows = fundingSourceResult.results || [];
+        for (const sourceRow of fundingSourceRows) {
+          const sourcePayload = parseJson<Record<string, any>>(sourceRow.payload_json, {});
+          await EvidenceLedger.record(db, {
+            entityType: "token",
+            entityId: snapshot.mint,
+            evidenceFamily: "creator_funding",
+            evidenceType: "creator_wallet_funding_link",
+            provider: sourceRow.provider || "solana_rpc",
+            sourceRecordId: sourceRow.source_record_id || sourceRow.id,
+            sourceEventAt: sourceRow.source_event_at,
+            observedAt: sourceRow.observed_at,
+            payload: {
+              creatorAddress,
+              walletEvidenceId: sourceRow.id,
+              fromWallet: sourcePayload.fromWallet ?? null,
+              toWallet: sourcePayload.toWallet ?? creatorAddress,
+              signature: sourcePayload.signature ?? sourceRow.source_record_id ?? null,
+              solAmount: finite(sourcePayload.solAmount),
+              lamports: finite(sourcePayload.lamports),
+              sourceConfidence: sourcePayload.confidence ?? null,
+              ownershipCaveat: "This funding edge is linked to the mint's fee-payer attribution; it does not establish common beneficial ownership or project control.",
+            },
+            schemaVersion: "1",
+            parserVersion: "creator-funding-link-v1",
+            qualityStatus: "observed",
+            confidenceClass: creatorData.confidence === "confirmed" ? "confirmed" : creatorData.confidence === "strong" ? "strong" : "weak",
+            confidenceReason: "A time-valid creator attribution links this mint to a fee-payer address, and a separate on-chain transfer evidence event records funding to that address. This does not prove beneficial ownership.",
+            idempotencyKey: `creator-funding-link:${snapshot.mint}:${sourceRow.id}`,
+          });
+        }
+        const fundingResult = creatorAddress
+          ? await db.prepare(
+              `SELECT id,provider,source_record_id,source_event_at,observed_at,payload_json
+               FROM evidence_events
+               WHERE entity_type='token' AND entity_id=? AND evidence_family='creator_funding'
+                 AND observed_at<=? AND (source_event_at IS NULL OR source_event_at<=?)
+               ORDER BY observed_at DESC,id DESC LIMIT 100`,
+            ).bind(snapshot.mint,snapshot.observed_at,snapshot.observed_at).all<any>()
           : { results: [] as any[] };
         const fundingRows = fundingResult.results || [];
         const fundingPayloads = fundingRows.map(row => parseJson<Record<string, any>>(row.payload_json, {}));
