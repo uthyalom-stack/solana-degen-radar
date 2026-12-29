@@ -14,7 +14,7 @@ The historical feature reconstruction PR passed the full GitHub Actions verifica
 - Worker and web production builds: passed.
 - Shared package build: passed.
 
-The post-merge main-branch CI run was started separately; the final PR-head CI already passed all required checks.
+The post-merge main-branch CI run `52613371708` also passed all required steps, including all tests, typecheck and Worker/web production builds. Subsequent main-branch commits updated documentation only.
 
 ## Database migration verification
 
