@@ -140,17 +140,34 @@ type SplTokenBalance = {
   tokenAccounts: number;
 };
 
-function formatRawTokenAmount(rawAmount: string, decimals: number): string {
-  try {
-    const amount = BigInt(rawAmount);
-    const scale = 10n ** BigInt(Math.max(0, Math.min(30, decimals)));
-    const whole = amount / scale;
-    if (decimals <= 0) return whole.toString();
-    const fraction = (amount % scale).toString().padStart(decimals, "0").replace(/0+$/, "");
-    return fraction ? whole.toString() + "." + fraction : whole.toString();
-  } catch {
-    return "Unavailable";
+function addRawTokenAmounts(left: string, right: string): string {
+  if (!/^\\d+$/.test(left) || !/^\\d+$/.test(right)) return "0";
+  let carry = 0;
+  let result = "";
+  let i = left.length - 1;
+  let j = right.length - 1;
+  while (i >= 0 || j >= 0 || carry > 0) {
+    const sum = (i >= 0 ? Number(left[i--]) : 0) + (j >= 0 ? Number(right[j--]) : 0) + carry;
+    result = String(sum % 10) + result;
+    carry = Math.floor(sum / 10);
   }
+  return result.replace(/^0+(?=\\d)/, "");
+}
+
+function compareRawTokenAmounts(left: string, right: string): number {
+  const a = left.replace(/^0+(?=\\d)/, "");
+  const b = right.replace(/^0+(?=\\d)/, "");
+  if (a.length !== b.length) return a.length > b.length ? 1 : -1;
+  return a === b ? 0 : a > b ? 1 : -1;
+}
+
+function formatRawTokenAmount(rawAmount: string, decimals: number): string {
+  if (!/^\\d+$/.test(rawAmount) || !Number.isInteger(decimals) || decimals < 0 || decimals > 30) return "Unavailable";
+  if (decimals === 0) return rawAmount;
+  const padded = rawAmount.padStart(decimals + 1, "0");
+  const whole = padded.slice(0, -decimals);
+  const fraction = padded.slice(-decimals).replace(/0+$/, "");
+  return fraction ? whole + "." + fraction : whole;
 }
 
 type BreakoutSignal = {
@@ -593,12 +610,12 @@ export default function Home() {
           const tokenAmount = info?.tokenAmount;
           if (!info?.mint || tokenAmount?.amount == null) continue;
           try {
-            const raw = BigInt(String(tokenAmount.amount));
+            const raw = String(tokenAmount.amount);
             const decimals = Number(tokenAmount.decimals);
-            if (raw <= 0n || !Number.isInteger(decimals) || decimals < 0 || decimals > 30) continue;
+            if (!/^\\d+$/.test(raw) || /^0+$/.test(raw) || !Number.isInteger(decimals) || decimals < 0 || decimals > 30) continue;
             const existing = balances.get(info.mint);
             balances.set(info.mint, {
-              raw: (existing?.raw || 0n) + raw,
+              raw: addRawTokenAmounts(existing?.raw || "0", raw),
               decimals,
               tokenAccounts: (existing?.tokenAccounts || 0) + 1,
             });
@@ -614,9 +631,8 @@ export default function Home() {
           tokenAccounts: value.tokenAccounts,
         }))
         .sort((a, b) => {
-          const left = BigInt(a.rawAmount);
-          const right = BigInt(b.rawAmount);
-          return left === right ? a.mint.localeCompare(b.mint) : left > right ? -1 : 1;
+          const comparison = compareRawTokenAmounts(a.rawAmount, b.rawAmount);
+          return comparison === 0 ? a.mint.localeCompare(b.mint) : comparison > 0 ? -1 : 1;
         }));
 
       if (successfulTokenReads.length === 0) {
