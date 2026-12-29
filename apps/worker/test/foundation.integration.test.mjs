@@ -710,6 +710,31 @@ test("historical feature reconstruction is point-in-time, immutable and idempote
     confidenceReason: "Test exact-mint social observation.", idempotencyKey: "feature-test:social:one",
   });
   await EvidenceLedger.record(db, {
+    entityType: "token", entityId: MINT, evidenceFamily: "creator",
+    evidenceType: "creator_attribution_resolution", provider: "solana_rpc",
+    sourceRecordId: "creator-resolution-signature",
+    sourceEventAt: new Date(nowMs - 105 * 60_000).toISOString(),
+    observedAt: new Date(nowMs - 100 * 60_000).toISOString(),
+    payload: {
+      creatorAddress: WALLET, feePayer: WALLET, method: "mint_initialization_fee_payer",
+      confidence: "strong", beneficialOwnershipEstablished: false,
+    },
+    schemaVersion: "1", parserVersion: "test-v1", qualityStatus: "observed",
+    confidenceClass: "strong", confidenceReason: "Test creator attribution evidence.",
+    idempotencyKey: "feature-test:creator:resolution",
+  });
+  await EvidenceLedger.record(db, {
+    entityType: "wallet", entityId: WALLET, evidenceFamily: "funding",
+    evidenceType: "direct_sol_funding_edge", provider: "solana_rpc",
+    sourceRecordId: "creator-funding-signature",
+    sourceEventAt: new Date(nowMs - 90 * 60_000).toISOString(),
+    observedAt: new Date(nowMs - 85 * 60_000).toISOString(),
+    payload: { fromWallet: "FunderWallet111111111111111111111111111111111", toWallet: WALLET, evidence: { historyComplete: true } },
+    schemaVersion: "1", parserVersion: "test-v1", qualityStatus: "observed",
+    confidenceClass: "confirmed", confidenceReason: "Test creator funding edge.",
+    idempotencyKey: "feature-test:creator:funding",
+  });
+  await EvidenceLedger.record(db, {
     entityType: "token", entityId: MINT, evidenceFamily: "security",
     evidenceType: "token_security_holder_snapshot", provider: "rugcheck",
     sourceRecordId: "late-arriving-security", sourceEventAt: new Date(nowMs - 80 * 60_000).toISOString(),
@@ -734,10 +759,16 @@ test("historical feature reconstruction is point-in-time, immutable and idempote
   const later = JSON.parse(features.results[1].feature_values_json);
   assert.equal(early.market.priceUsd, 0.001);
   assert.equal(early.security.mintAuthority, null);
+  assert.equal(early.creator.creatorAddress, null);
   assert.ok(earlyMissing["security.mintAuthority"]);
+  assert.ok(earlyMissing["creator.creatorAddress"]);
   assert.equal(later.market.priceUsd, 0.002);
   assert.equal(later.security.mintAuthority, false);
   assert.equal(later.security.top10HolderPercent, 18);
+  assert.equal(later.creator.creatorAddress, WALLET);
+  assert.equal(later.creator.creatorFeePayer, WALLET);
+  assert.equal(later.creator.fundingEdgeCount, 1);
+  assert.equal(later.creator.fundingHistoryCompleteness, true);
   assert.equal(later.social.exactMintMentions24h, 1);
   assert.equal(later.social.distinctProviders24h, 1);
 
