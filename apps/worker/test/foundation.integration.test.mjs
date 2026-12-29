@@ -449,6 +449,17 @@ test("outcome labels require observations at or after the horizon and preserve i
   assert.equal(latestRevision.revision, 2);
   assert.equal(latestRevision.supersedes_revision_id, revision.id);
   assert.equal(revision.forward_return_pct, firstReturn, "the previous revision remains unchanged");
+  db.db.prepare("UPDATE token_snapshots SET price_usd=? WHERE id=?")
+    .run(0.0015,revision.exit_snapshot_id);
+  await db.prepare("UPDATE outcome_cohort_tokens SET next_evaluation_at=? WHERE mint=?")
+    .bind(new Date(Date.now()-1000).toISOString(),MINT).run();
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:10,entriesPerMint:1,horizons:["1h"]});
+  const revertedRevision = await db.prepare(
+    "SELECT * FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
+  ).bind(MINT).first();
+  assert.equal(revertedRevision.revision,3);
+  assert.equal(revertedRevision.supersedes_revision_id,latestRevision.id);
+  assert.equal(revertedRevision.content_hash,revision.content_hash,"a later reversion to old evidence is still a new revision");
   const report = await OutcomeService.createCalibrationResearchReport(db, { horizon: "1h" });
   assert.equal(report.status, "research_only");
   assert.equal(report.probabilitiesEnabled, false);
