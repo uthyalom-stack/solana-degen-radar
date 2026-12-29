@@ -9,7 +9,7 @@ import {
 } from "@radar/shared";
 import { PaperTradingEngine } from "../src/paper-trading.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
-import { recordCreatorAttribution, buildCreatorDossier, parseMintCreationTransaction, resolveMintCreation } from "../src/intelligence/creator-resolver.ts";
+import { recordCreatorAttribution, buildCreatorDossier, parseMintCreationTransaction, resolveMintCreation, storeFundingEdges } from "../src/intelligence/creator-resolver.ts";
 import { OutcomeService } from "../src/intelligence/outcome-service.ts";
 import { OpportunityService } from "../src/intelligence/opportunity-service.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
@@ -133,7 +133,8 @@ test("all migrations apply in order and create the foundation evidence schema", 
   const names = tables.results.map(row => row.name);
   for (const table of [
     "address_labels", "wallet_funding_edges", "creator_launch_outcomes",
-    "opportunity_assessments", "outcome_labels", "provider_health_history",
+    "opportunity_assessments", "outcome_labels", "outcome_cohort_tokens",
+    "outcome_label_revisions", "outcome_cohort_cursors", "calibration_reports", "provider_health_history",
     "paper_sessions", "paper_positions", "paper_trades", "risk_assessments",
   ]) {
     assert.ok(names.includes(table), `missing table ${table}`);
@@ -338,6 +339,10 @@ test("creator attribution, funding edges and observed launch outcomes are persis
   const token = await db.prepare("SELECT creator_address,creator_confidence FROM tokens WHERE mint=?").bind(MINT).first();
   assert.equal(token.creator_address, WALLET);
   assert.equal(token.creator_confidence, "strong");
+  const creatorEvidence = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='token' AND entity_id=? AND evidence_family='creator'",
+  ).bind(MINT).first();
+  assert.equal(creatorEvidence.n, 1);
 
   await insertSnapshot(db, MINT, new Date(Date.now() - 60_000).toISOString(), 0.001, 90000, { momentum: 90 });
   const profile = await WalletIntelligenceEngine.getCreatorProfile(db, WALLET);
@@ -350,14 +355,266 @@ test("creator attribution, funding edges and observed launch outcomes are persis
   assert.equal(collapsed.evidence.launchOutcomes[0].status, "collapsed");
   assert.equal(collapsed.rugCount, 0, "collapsed liquidity is not automatically labelled a rug");
 
-  await db.prepare(
-    `INSERT INTO wallet_funding_edges (id,from_wallet,to_wallet,signature,slot,block_time,lamports,sol_amount,relationship,confidence,evidence_json,observed_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-  ).bind("edge-1", "FunderWallet111111111111111111111111111111111", WALLET, "funding-sig", 100, new Date(Date.now() - 7200000).toISOString(), 500000000, 0.5, "direct_funding", "confirmed", "{}", new Date().toISOString()).run();
+  await storeFundingEdges(db, [{
+    id: "edge-1",
+    fromWallet: "FunderWallet111111111111111111111111111111111",
+    toWallet: WALLET,
+    signature: "funding-sig",
+    slot: 100,
+    blockTime: new Date(Date.now() - 7200000).toISOString(),
+    lamports: 500000000,
+    solAmount: 0.5,
+    relationship: "direct_funding",
+    confidence: "confirmed",
+    evidence: { source: "test_fixture", historyComplete: true },
+    observedAt: new Date().toISOString(),
+  }]);
+  const fundingEvidence = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='wallet' AND entity_id=? AND evidence_family='funding'",
+  ).bind(WALLET).first();
+  assert.equal(fundingEvidence.n, 1);
 
   const dossier = await buildCreatorDossier(db, WALLET);
   assert.equal(dossier.launches[0].status, "collapsed");
   assert.match(dossier.limitations.join(" "), /not proof of common control/i);
+});
+
+test("outcome cohort keeps tokens without market snapshots visible and does not infer dead-token states", async () => {
+  const db = createDatabase();
+  const noSnapshotMint = "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R";
+  await insertToken(db, MINT);
+  await insertToken(db, noSnapshotMint, { symbol: "NOOBS" });
+  const result = await OutcomeService.computeOutcomeLabels(db, { limitTokens: 20 });
+  assert.equal(result.tokens, 2);
+  assert.equal(result.awaitingMarketObservation, 2);
+  const row = await db.prepare(
+    "SELECT status,status_basis FROM outcome_cohort_tokens WHERE mint=?",
+  ).bind(noSnapshotMint).first();
+  assert.equal(row.status, "awaiting_market_observation");
+  assert.match(row.status_basis, /not inferred/i);
+  const terminal = await db.prepare(
+    "SELECT COUNT(*) AS n FROM outcome_cohort_tokens WHERE status IN ('no_market_pair_confirmed','never_tradable_confirmed','abandoned_observed')",
+  ).first();
+  assert.equal(terminal.n, 0);
+});
+
+test("outcome labels require observations at or after the horizon and preserve immutable revisions", async () => {
+  const db = createDatabase();
+  const nowMs = Date.now();
+  const base = nowMs - 3 * 3600_000;
+  const iso = ms => new Date(ms).toISOString();
+  await insertToken(db, MINT, { firstSeenAt: iso(base) });
+  await insertSnapshot(db, MINT, iso(base), 0.001, 10000);
+  await insertSnapshot(db, MINT, iso(base + 3_600_000 - 30_000), 0.0012, 10000);
+  await insertSnapshot(db, MINT, iso(base + 3_600_000 + 90_000), 0.0015, 8000);
+  await OutcomeService.computeOutcomeLabels(db, { limitTokens: 10, entriesPerMint: 1, horizons: ["1h"] });
+  const revision = await db.prepare(
+    "SELECT * FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
+  ).bind(MINT).first();
+  assert.ok(revision);
+  const frozenEntries = await db.prepare(
+    "SELECT selected_entry_snapshot_ids_json FROM outcome_cohort_tokens WHERE mint=?",
+  ).bind(MINT).first();
+  assert.deepEqual(JSON.parse(frozenEntries.selected_entry_snapshot_ids_json), [`snap:${MINT}:${iso(base)}`]);
+  assert.equal(revision.exit_snapshot_id, `snap:${MINT}:${iso(base + 3_600_000 + 90_000)}`);
+  assert.ok(revision.exit_snapshot_id !== `snap:${MINT}:${iso(base + 3_600_000 - 30_000)}`);
+  const evidence = JSON.parse(revision.evidence_json);
+  assert.equal(evidence.exitObservationLagMs, 90_000);
+  assert.equal(evidence.executionSweep.scenarios.length, 3);
+  assert.ok(evidence.executionSweep.scenarios.every(s => s.netReturnPct < revision.forward_return_pct));
+  assert.throws(
+    () => db.db.prepare("UPDATE outcome_label_revisions SET status='unknown' WHERE id=?").run(revision.id),
+    /append-only/i,
+  );
+  assert.throws(
+    () => db.db.prepare("DELETE FROM outcome_label_revisions WHERE id=?").run(revision.id),
+    /append-only/i,
+  );
+  const firstReturn = revision.forward_return_pct;
+  await db.prepare("UPDATE outcome_cohort_tokens SET next_evaluation_at=? WHERE mint=?")
+    .bind(new Date(Date.now() - 1000).toISOString(), MINT).run();
+  await OutcomeService.computeOutcomeLabels(db, { limitTokens: 10, entriesPerMint: 1, horizons: ["1h"] });
+  const unchangedRevisionCount = await db.prepare(
+    "SELECT COUNT(*) AS n FROM outcome_label_revisions WHERE mint=? AND horizon='1h'",
+  ).bind(MINT).first();
+  assert.equal(unchangedRevisionCount.n,1,"an identical re-evaluation must not create another revision");
+  db.db.prepare("UPDATE token_snapshots SET price_usd=? WHERE id=?")
+    .run(0.0018, revision.exit_snapshot_id);
+  await db.prepare("UPDATE outcome_cohort_tokens SET next_evaluation_at=? WHERE mint=?")
+    .bind(new Date(Date.now() - 1000).toISOString(), MINT).run();
+  await OutcomeService.computeOutcomeLabels(db, { limitTokens: 10, entriesPerMint: 1, horizons: ["1h"] });
+  const latestRevision = await db.prepare(
+    "SELECT * FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
+  ).bind(MINT).first();
+  assert.equal(latestRevision.revision, 2);
+  assert.equal(latestRevision.supersedes_revision_id, revision.id);
+  assert.equal(revision.forward_return_pct, firstReturn, "the previous revision remains unchanged");
+  db.db.prepare("UPDATE token_snapshots SET price_usd=? WHERE id=?")
+    .run(0.0015,revision.exit_snapshot_id);
+  await db.prepare("UPDATE outcome_cohort_tokens SET next_evaluation_at=? WHERE mint=?")
+    .bind(new Date(Date.now()-1000).toISOString(),MINT).run();
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:10,entriesPerMint:1,horizons:["1h"]});
+  const revertedRevision = await db.prepare(
+    "SELECT * FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
+  ).bind(MINT).first();
+  assert.equal(revertedRevision.revision,3);
+  assert.equal(revertedRevision.supersedes_revision_id,latestRevision.id);
+  assert.equal(revertedRevision.content_hash,revision.content_hash,"a later reversion to old evidence is still a new revision");
+  const report = await OutcomeService.createCalibrationResearchReport(db, { horizon: "1h" });
+  assert.equal(report.status, "research_only");
+  assert.equal(report.probabilitiesEnabled, false);
+  assert.equal(report.eligibleDistinctMints, 0, "a token without a point-in-time feature snapshot is not calibration eligible");
+
+  const summary = await OutcomeService.getSummary(db);
+  assert.equal(summary.distinctComputedMints, 1);
+  assert.equal(summary.calibrationReady, false);
+  assert.match(summary.calibrationNotice, /100 distinct mints/i);
+});
+
+test("cohort cursor wrap preserves previously frozen entry snapshots", async () => {
+  const db = createDatabase();
+  const mintA = "CohortFreezeA";
+  const mintB = "CohortFreezeB";
+  const base = Date.now() - 3 * 3600_000;
+  const iso = ms => new Date(ms).toISOString();
+  await insertToken(db,mintA,{firstSeenAt:iso(base)});
+  await insertToken(db,mintB,{firstSeenAt:iso(base)});
+  for (const mint of [mintA,mintB]) {
+    await insertSnapshot(db,mint,iso(base),0.001,10000);
+    await insertSnapshot(db,mint,iso(base+2*3600_000),0.0015,9000);
+  }
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:1,entriesPerMint:1,horizons:["1h"]});
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:1,entriesPerMint:1,horizons:["1h"]});
+  const before = await db.prepare(
+    "SELECT selected_entry_snapshot_ids_json FROM outcome_cohort_tokens WHERE mint=?",
+  ).bind(mintA).first();
+  assert.deepEqual(JSON.parse(before.selected_entry_snapshot_ids_json),[`snap:${mintA}:${iso(base)}`]);
+  await insertSnapshot(db,mintA,iso(base-3600_000),0.0008,12000);
+  await db.prepare("UPDATE outcome_cohort_tokens SET next_evaluation_at=? WHERE mint=?")
+    .bind(new Date(Date.now()-1000).toISOString(),mintA).run();
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:1,entriesPerMint:1,horizons:["1h"]});
+  const after = await db.prepare(
+    "SELECT selected_entry_snapshot_ids_json FROM outcome_cohort_tokens WHERE mint=?",
+  ).bind(mintA).first();
+  assert.deepEqual(JSON.parse(after.selected_entry_snapshot_ids_json),JSON.parse(before.selected_entry_snapshot_ids_json));
+  const label = await db.prepare(
+    "SELECT entry_observed_at FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
+  ).bind(mintA).first();
+  assert.equal(label.entry_observed_at,iso(base));
+});
+
+test("outcome cohort cursor advances across the full token registry without starvation", async () => {
+  const db = createDatabase();
+  const mints = Array.from({ length: 22 }, (_, index) => `CohortToken${String(index).padStart(2,"0")}`);
+  for (const mint of mints) await insertToken(db,mint,{symbol:"COHORT"});
+  const first = await OutcomeService.computeOutcomeLabels(db,{limitTokens:10});
+  const second = await OutcomeService.computeOutcomeLabels(db,{limitTokens:10});
+  const third = await OutcomeService.computeOutcomeLabels(db,{limitTokens:10});
+  assert.equal(first.tokens,10);
+  assert.equal(second.tokens,10);
+  assert.equal(third.tokens,2);
+  const enrolled = await db.prepare("SELECT COUNT(*) AS n FROM outcome_cohort_tokens").first();
+  assert.equal(enrolled.n,22);
+  const awaiting = await db.prepare(
+    "SELECT COUNT(*) AS n FROM outcome_cohort_tokens WHERE status='awaiting_market_observation'",
+  ).first();
+  assert.equal(awaiting.n,22);
+  const cursor = await db.prepare(
+    "SELECT last_mint,processed_batches FROM outcome_cohort_cursors WHERE cursor_id='forward-outcome-labels'",
+  ).first();
+  assert.equal(cursor.last_mint,mints[21]);
+  assert.equal(cursor.processed_batches,3);
+});
+
+test("a contemporaneous successful no-route quote marks the historical exit untradeable", async () => {
+  const db = createDatabase();
+  const base = Date.now() - 4 * 3600_000;
+  const iso = ms => new Date(ms).toISOString();
+  await insertToken(db,MINT,{firstSeenAt:iso(base)});
+  await insertSnapshot(db,MINT,iso(base),0.001,10000);
+  await insertSnapshot(db,MINT,iso(base+2*3600_000),0.0015,9000);
+  await db.prepare(
+    `INSERT INTO route_observations
+     (id,mint,provider,observed_at,route_available,input_amount_raw,output_amount_raw,price_impact_pct,route_plan_json,error_code)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+  ).bind("route-no-exit",MINT,"jupiter",iso(base+2*3600_000-60_000),0,"1000000",null,null,null,null).run();
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:10,entriesPerMint:1,horizons:["1h"]});
+  const label = await db.prepare(
+    "SELECT status,evidence_json FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
+  ).bind(MINT).first();
+  assert.equal(label.status,"untradeable");
+  const evidence = JSON.parse(label.evidence_json);
+  assert.equal(evidence.exitRouteObservation.status,"no_route_observed_for_test_size");
+  assert.equal(evidence.exitRouteObservation.routeAvailable,false);
+});
+
+test("calibration research split counts independent mints once and keeps approval withheld", async () => {
+  const db = createDatabase();
+  const base = Date.parse("2026-01-01T00:00:00.000Z");
+  for (let index = 0; index < 100; index++) {
+    const mint = `CalibrationMint${String(index).padStart(3,"0")}`;
+    const entryAt = new Date(base + index * 86_400_000).toISOString();
+    const featureAt = new Date(Date.parse(entryAt) - 3_600_000).toISOString();
+    await insertToken(db,mint,{firstSeenAt:entryAt,symbol:"CAL"});
+    await db.prepare(
+      `INSERT INTO point_in_time_feature_snapshots
+       (id,entity_type,entity_id,assessment_at,source_cutoff_at,feature_set_version,
+        feature_values_json,missingness_json,coverage_json,evidence_ids_json,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(`feature-${mint}`,"token",mint,featureAt,featureAt,"opportunity-v1",
+      "{}", "{}", "{}", "[]", featureAt).run();
+    for (let sample = 0; sample < 2; sample++) {
+      const sampleAt = new Date(Date.parse(entryAt) + sample * 60_000).toISOString();
+      await db.prepare(
+        `INSERT INTO outcome_label_revisions
+         (id,mint,entry_observed_at,horizon,revision,entry_snapshot_id,exit_snapshot_id,
+          entry_price_usd,exit_price_usd,forward_return_pct,mfe_pct,mae_pct,entry_liquidity_usd,
+          exit_liquidity_usd,liquidity_adjusted_return_pct,status,source_cutoff_at,computed_at,
+          evidence_json,content_hash,supersedes_revision_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).bind(`label-${index}-${sample}`,mint,sampleAt,"1h",1,`entry-${index}-${sample}`,
+        `exit-${index}-${sample}`,1,1.1,10,15,-5,10000,9000,8,"computed",
+        new Date(Date.parse(sampleAt)+3_600_000).toISOString(),new Date().toISOString(),
+        "{}",`hash-${index}-${sample}`,null).run();
+    }
+  }
+  const report = await OutcomeService.createCalibrationResearchReport(db,{horizon:"1h"});
+  assert.equal(report.totalDistinctComputedMints,100);
+  assert.equal(report.eligibleDistinctMints,100);
+  assert.equal(report.trainMintCount,50);
+  assert.equal(report.calibrationMintCount,20);
+  assert.equal(report.testMintCount,30);
+  assert.equal(report.leakageChecksPassed,true);
+  assert.equal(report.chronologicalSplitPassed,true);
+  assert.equal(report.meetsMinimumIndependentMintGate,true);
+  assert.equal(report.status,"research_only");
+  assert.equal(report.probabilitiesEnabled,false);
+  const summary = await OutcomeService.getSummary(db);
+  assert.equal(summary.calibrationReady,false,"a research split is not an approved calibration report");
+});
+
+test("explicit cohort terminal dispositions require sourced evidence", async () => {
+  const db = createDatabase();
+  await insertToken(db, MINT);
+  await assert.rejects(
+    () => OutcomeService.setCohortDisposition(db, MINT, "never_tradable_confirmed", "No snapshots found", {
+      provider: "unknown", sourceRecordId: "", observedAt: new Date().toISOString(), details: {},
+    }),
+    /source reference/i,
+  );
+  await OutcomeService.setCohortDisposition(db, MINT, "no_route_observed", "Jupiter quote check returned no route for the documented test size.", {
+    provider: "jupiter", sourceRecordId: "quote-check-001",
+    observedAt: new Date().toISOString(), details: { inputAmountRaw: "1000000", routeAvailable: false },
+  });
+  const row = await db.prepare("SELECT status,status_basis FROM outcome_cohort_tokens WHERE mint=?").bind(MINT).first();
+  assert.equal(row.status, "no_route_observed");
+  const evidence = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_id=? AND evidence_family='cohort_disposition'",
+  ).bind(MINT).first();
+  assert.equal(evidence.n, 1);
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:10});
+  const rechecked = await db.prepare("SELECT status FROM outcome_cohort_tokens WHERE mint=?").bind(MINT).first();
+  assert.equal(rechecked.status,"awaiting_market_observation","a point-in-time no-route observation must not permanently exclude a token");
 });
 
 test("forward outcome labels use observed snapshots and mark missing future data", async () => {
@@ -378,7 +635,7 @@ test("forward outcome labels use observed snapshots and mark missing future data
   const summary = await OutcomeService.getSummary(db);
   assert.ok(summary.totalLabels >= 3);
   assert.equal(summary.calibrationReady, false);
-  assert.match(summary.calibrationNotice, /Not enough/i);
+  assert.match(summary.calibrationNotice, /Calibration is blocked/i);
 });
 
 test("opportunity assessments use evidence, scenario ranges, and omit uncalibrated probabilities", async () => {
@@ -417,8 +674,65 @@ test("opportunity assessments use evidence, scenario ranges, and omit uncalibrat
   assert.ok(assessment.positionSizing.recommendedUsd > 0);
   assert.ok(assessment.positionSizing.maxLossUsd > 0);
   assert.match(assessment.limitations.join(" "), /not forecasts|guaranteed multipliers/i);
-  const stored = await db.prepare("SELECT COUNT(*) AS n FROM opportunity_assessments").first();
+  const stored = await db.prepare("SELECT id,COUNT(*) OVER () AS n FROM opportunity_assessments").first();
   assert.equal(stored.n, 1);
+  const normalizedEvidence = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE evidence_family='opportunity_assessment_inputs' AND entity_id=?",
+  ).bind(MINT).first();
+  assert.equal(normalizedEvidence.n, 1);
+  const featureSnapshots = await db.prepare(
+    "SELECT COUNT(*) AS n FROM point_in_time_feature_snapshots WHERE entity_type='token' AND entity_id=? AND feature_set_version='opportunity-v1'",
+  ).bind(MINT).first();
+  assert.equal(featureSnapshots.n, 1);
+  const linkedEvidence = await db.prepare(
+    "SELECT COUNT(*) AS n FROM assessment_evidence WHERE assessment_id=?",
+  ).bind(stored.id).first();
+  assert.equal(linkedEvidence.n, 1);
+  const featureSnapshot = await db.prepare(
+    "SELECT source_cutoff_at,assessment_at,evidence_ids_json FROM point_in_time_feature_snapshots WHERE entity_id=?",
+  ).bind(MINT).first();
+  assert.ok(Date.parse(featureSnapshot.source_cutoff_at) <= Date.parse(featureSnapshot.assessment_at));
+  assert.deepEqual(JSON.parse(featureSnapshot.evidence_ids_json), [
+    (await db.prepare("SELECT id FROM evidence_events WHERE evidence_family='opportunity_assessment_inputs' AND entity_id=?").bind(MINT).first()).id,
+  ]);
+});
+
+test("social provider diversity is not inflated by X author count or narrative association count", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db };
+  await insertToken(db, MINT, {
+    creatorAddress: WALLET,
+    creatorConfidence: "strong",
+    top10HolderPercent: 12,
+    lpBurnedPercent: 100,
+  });
+  await insertSnapshot(db, MINT, new Date().toISOString(), 0.001, 120000);
+  for (let index = 0; index < 10; index++) {
+    await db.prepare(
+      `INSERT INTO x_mint_mentions (id,mint,tweet_id,author_id,username,observed_at,engagement)
+       VALUES (?,?,?,?,?,?,?)`,
+    ).bind(`mention-${index}`,MINT,`tweet-${index}`,`author-${index}`,`user-${index}`,
+      new Date().toISOString(),10).run();
+  }
+  for (const [provider, sourceId] of [["x:recent_search","post-x-1"],["reddit:subreddit","post-reddit-1"]]) {
+    await EvidenceLedger.record(db, {
+      entityType: "token",entityId: MINT,evidenceFamily: "social",
+      evidenceType: "exact_mint_social_observation",provider,sourceRecordId: sourceId,
+      sourceEventAt: new Date().toISOString(),observedAt: new Date().toISOString(),
+      payload: { mint: MINT, exactMintMatched: true },schemaVersion: "1",
+      parserVersion: "test-v1",qualityStatus: "observed",confidenceClass: "moderate",
+      confidenceReason: "Exact mint fixture",idempotencyKey: `social-test:${sourceId}`,
+    });
+  }
+  const assessment = await OpportunityService.buildAssessment(db,testEnv,MINT,{bankrollUsd:1000});
+  assert.ok(assessment);
+  assert.ok(assessment.supportingEvidence.includes("2 independent social sources observed"));
+  assert.ok(!assessment.supportingEvidence.includes("10 independent social sources observed"));
+  const saved = await db.prepare("SELECT evidence_json FROM opportunity_assessments WHERE mint=?").bind(MINT).first();
+  const social = JSON.parse(saved.evidence_json).social;
+  assert.equal(social.xAuthors,10);
+  assert.equal(social.exactMintProviderCount,2);
+  assert.equal(social.narrativeAssociationSourceCount,0);
 });
 
 test("calibration probabilities appear only with a sufficient supplied sample", () => {
@@ -445,17 +759,49 @@ test("calibration probabilities appear only with a sufficient supplied sample", 
   assert.ok(uncalibrated.scenarios.every(scenario => scenario.probabilityPct === null));
 
   const observedReturnsPct = Array.from({ length: 100 }, (_, index) => (index - 50) * 2);
-  const calibrated = assessTradeOpportunity({
+  const unapproved = assessTradeOpportunity({
     ...input,
     calibration: {
+      reportId: "research-only-report",
+      approved: false,
+      distinctMintCount: 100,
+      trainMintCount: 60,
+      calibrationMintCount: 20,
+      testMintCount: 20,
+      coveragePct: 100,
+      leakageChecksPassed: true,
+      chronologicalSplitPassed: true,
       sampleSize: 100,
       outOfSampleSampleSize: 40,
       generatedAt: new Date().toISOString(),
       observedReturnsPct,
-      notes: "Synthetic test fixture only.",
+      notes: "Synthetic test fixture; approval intentionally withheld.",
+    },
+  });
+  assert.equal(unapproved.calibrationStatus, "uncalibrated");
+  assert.ok(unapproved.scenarios.every(scenario => scenario.probabilityPct === null));
+
+  const calibrated = assessTradeOpportunity({
+    ...input,
+    calibration: {
+      reportId: "approved-test-report",
+      approved: true,
+      distinctMintCount: 100,
+      trainMintCount: 50,
+      calibrationMintCount: 20,
+      testMintCount: 30,
+      coveragePct: 100,
+      leakageChecksPassed: true,
+      chronologicalSplitPassed: true,
+      sampleSize: 100,
+      outOfSampleSampleSize: 30,
+      generatedAt: new Date().toISOString(),
+      observedReturnsPct,
+      notes: "Synthetic test fixture used only to test the explicit approval gate.",
     },
   });
   assert.equal(calibrated.calibrationStatus, "calibrated");
+  assert.equal(calibrated.calibrationReportId, "approved-test-report");
   assert.ok(calibrated.scenarios.every(scenario => scenario.probabilityPct != null));
   assert.match(calibrated.limitations.join(" "), /historical frequencies/i);
 });
@@ -484,7 +830,7 @@ test("hard risk evidence can force a no-trade assessment", () => {
 
 test("worker API exposes health, token, session and creator routes", async () => {
   const db = createDatabase();
-  const testEnv = { ...env, DB: db, ADMIN_SECRET: "test-admin-secret", DASHBOARD_ORIGIN: "*" };
+  const testEnv = { ...env, DB: db, ADMIN_SECRET: "test-admin-secret", SOCIAL_INGEST_SECRET: "test-social-secret", DASHBOARD_ORIGIN: "*" };
   await insertToken(db, MINT, { creatorAddress: WALLET, creatorConfidence: "strong", top10HolderPercent: 15 });
   await insertSnapshot(db, MINT, new Date().toISOString(), 0.001, 50000);
   await WalletIntelligenceEngine.recordCreatorLaunch(db, WALLET, MINT, 50000, 500000);
@@ -493,6 +839,30 @@ test("worker API exposes health, token, session and creator routes", async () =>
   const worker = (await import("../src/index.ts")).default;
   const health = await worker.fetch(new Request("https://radar.test/health"), testEnv, { waitUntil() {}, passThroughOnException() {} });
   assert.equal(health.status, 200);
+
+  const socialEvent = {
+    source: "x:test",
+    sourceId: "tweet-ledger-test",
+    text: `Watching this token ${MINT} closely`,
+    observedAt: new Date(Date.now() - 60_000).toISOString(),
+    metrics: { authorId: "author-ledger-test", username: "ledger_test", likes: 10, retweets: 2, engagement: 12 },
+  };
+  const socialIngest = () => worker.fetch(new Request("https://radar.test/api/social/ingest", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-radar-secret": "test-social-secret" },
+    body: JSON.stringify({ events: [socialEvent] }),
+  }), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal((await socialIngest()).status, 201);
+  const socialEvidenceFirst = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='token' AND entity_id=? AND evidence_family='social'",
+  ).bind(MINT).first();
+  assert.equal(socialEvidenceFirst.n, 1);
+  await new Promise(resolve => setTimeout(resolve, 3));
+  assert.equal((await socialIngest()).status, 201);
+  const socialEvidenceRepeated = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='token' AND entity_id=? AND evidence_family='social'",
+  ).bind(MINT).first();
+  assert.equal(socialEvidenceRepeated.n, 2, "repeated polls preserve a second time-stamped social observation");
 
   const tokens = await worker.fetch(new Request("https://radar.test/api/tokens"), testEnv, { waitUntil() {}, passThroughOnException() {} });
   assert.equal(tokens.status, 200);
@@ -533,4 +903,147 @@ test("worker API exposes health, token, session and creator routes", async () =>
   assert.equal(creatorRows.length, 1);
   assert.equal(creatorRows[0].address, WALLET);
   assert.equal(Number(creatorRows[0].observed_tokens), 1);
+});
+
+
+import { EvidenceLedger } from "../src/intelligence/evidence-ledger.ts";
+
+test("canonical evidence ledger is idempotent, timestamped and append-only", async () => {
+  const db = createDatabase();
+  const input = {
+    entityType: "token",
+    entityId: MINT,
+    evidenceFamily: "market",
+    evidenceType: "pool_observation",
+    provider: "test-provider",
+    sourceRecordId: "pool:123",
+    sourceEventAt: "2026-12-29T10:00:00.000Z",
+    observedAt: "2026-12-29T10:00:05.000Z",
+    payload: { liquidityUsd: 12000, priceUsd: null, missing: { priceUsd: "not_returned" } },
+    schemaVersion: "1",
+    parserVersion: "test-1",
+    qualityStatus: "observed",
+    confidenceClass: "moderate",
+    confidenceReason: "Synthetic integration fixture",
+    idempotencyKey: "test-provider:pool:123:2026-12-29T10:00:05Z",
+  };
+  const first = await EvidenceLedger.record(db, input);
+  const duplicate = await EvidenceLedger.record(db, input);
+  assert.equal(first.inserted, true);
+  assert.equal(duplicate.inserted, false);
+  assert.equal(duplicate.id, first.id);
+  assert.equal(duplicate.payloadHash, first.payloadHash);
+  const laterRetry = await EvidenceLedger.record(db, {
+    ...input,
+    observedAt: "2026-12-29T10:30:00.000Z",
+  });
+  assert.equal(laterRetry.inserted, false);
+  assert.equal(laterRetry.id, first.id);
+  await assert.rejects(
+    () => EvidenceLedger.record(db, { ...input, payload: { liquidityUsd: 99999 } }),
+    /idempotency conflict/i,
+  );
+  await assert.rejects(
+    () => EvidenceLedger.record(db, { ...input, confidenceReason: "Changed metadata" }),
+    /idempotency conflict/i,
+  );
+
+  const stored = await db.prepare("SELECT * FROM evidence_events WHERE id=?").bind(first.id).first();
+  assert.equal(stored.source_event_at, "2026-12-29T10:00:00.000Z");
+  assert.equal(stored.observed_at, "2026-12-29T10:00:05.000Z");
+  assert.ok(stored.ingested_at);
+  assert.throws(() => db.db.prepare("UPDATE evidence_events SET payload_json='{}' WHERE id=?").run(first.id), /append-only/);
+  assert.throws(() => db.db.prepare("DELETE FROM evidence_events WHERE id=?").run(first.id), /append-only/);
+});
+
+test("point-in-time feature snapshots reject future evidence and cannot be rewritten", async () => {
+  const db = createDatabase();
+  const input = {
+    entityType: "token",
+    entityId: MINT,
+    assessmentAt: "2026-12-29T10:05:00.000Z",
+    sourceCutoffAt: "2026-12-29T10:00:00.000Z",
+    featureSetVersion: "baseline-v1",
+    featureValues: { liquidityUsd: 12000, priceUsd: null },
+    missingness: { priceUsd: "provider_omitted" },
+    coverage: { market: "partial", wallet: "unknown" },
+    evidenceIds: [],
+  };
+  const evidence = await EvidenceLedger.record(db, {
+    entityType: "token",
+    entityId: MINT,
+    evidenceFamily: "market",
+    evidenceType: "pool_observation",
+    provider: "test-provider",
+    observedAt: "2026-12-29T10:00:00.000Z",
+    payload: { liquidityUsd: 12000 },
+    schemaVersion: "1",
+    parserVersion: "test-1",
+    qualityStatus: "observed",
+    confidenceClass: "moderate",
+    confidenceReason: "Point-in-time test evidence",
+    idempotencyKey: "snapshot-evidence-1",
+  });
+  const withEvidence = { ...input, evidenceIds: [evidence.id] };
+  const first = await EvidenceLedger.snapshotFeatures(db, withEvidence);
+  const duplicate = await EvidenceLedger.snapshotFeatures(db, withEvidence);
+  assert.equal(first.inserted, true);
+  assert.equal(duplicate.inserted, false);
+  assert.equal(duplicate.id, first.id);
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...withEvidence, featureValues: { liquidityUsd: 1 } }),
+    /idempotency conflict/i,
+  );
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...input, evidenceIds: ["missing-evidence-id"] }),
+    /does not exist/i,
+  );
+  const futureEvidence = await EvidenceLedger.record(db, {
+    entityType: "token",
+    entityId: MINT,
+    evidenceFamily: "market",
+    evidenceType: "future_pool_observation",
+    provider: "test-provider",
+    observedAt: "2026-12-29T10:01:00.000Z",
+    payload: { liquidityUsd: 15000 },
+    schemaVersion: "1",
+    parserVersion: "test-1",
+    qualityStatus: "observed",
+    confidenceClass: "moderate",
+    confidenceReason: "Future cutoff test evidence",
+    idempotencyKey: "snapshot-evidence-future",
+  });
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...input, evidenceIds: [futureEvidence.id] }),
+    /after its source cutoff/i,
+  );
+  const futureSourceEvent = await EvidenceLedger.record(db, {
+    entityType: "token",
+    entityId: MINT,
+    evidenceFamily: "market",
+    evidenceType: "late_arriving_future_source_event",
+    provider: "test-provider",
+    sourceEventAt: "2026-12-29T10:01:00.000Z",
+    observedAt: "2026-12-29T09:59:00.000Z",
+    payload: { liquidityUsd: 18000 },
+    schemaVersion: "1",
+    parserVersion: "test-1",
+    qualityStatus: "observed",
+    confidenceClass: "moderate",
+    confidenceReason: "Future source event cutoff test evidence",
+    idempotencyKey: "snapshot-evidence-future-source-event",
+  });
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...input, evidenceIds: [futureSourceEvent.id] }),
+    /source event is after its source cutoff/i,
+  );
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...input, entityId: "DifferentToken1111111111111111111111111111111", evidenceIds: [evidence.id] }),
+    /does not match snapshot entity/i,
+  );
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...input, sourceCutoffAt: "2026-12-29T10:06:00.000Z", assessmentAt: "2026-12-29T10:05:00.000Z" }),
+    /cannot be later/,
+  );
+  assert.throws(() => db.db.prepare("UPDATE point_in_time_feature_snapshots SET feature_values_json='{}' WHERE id=?").run(first.id), /append-only/);
 });

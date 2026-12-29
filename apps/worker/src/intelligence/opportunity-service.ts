@@ -2,6 +2,7 @@ import type { Env } from "../types.ts";
 import { assessTokenRisk, assessTradeOpportunity, type OpportunityAssessment, type RiskAssessment } from "@radar/shared";
 import { WalletIntelligenceEngine } from "./wallet-intel.ts";
 import { getFundingEdgesForWallet } from "./creator-resolver.ts";
+import { EvidenceLedger } from "./evidence-ledger.ts";
 
 const now = () => new Date().toISOString();
 const uid = () => crypto.randomUUID();
@@ -112,6 +113,17 @@ export class OpportunityService {
       ? Math.max(...socialRows.results.map(row => Number(row.narrative_score) || 0))
       : null;
     const xAuthors = Number(xMentions?.authors || 0);
+    const exactMintSocial = await db.prepare(
+      `SELECT COUNT(*) AS observations,
+        COUNT(DISTINCT CASE
+          WHEN instr(provider,':')>0 THEN substr(provider,1,instr(provider,':')-1)
+          ELSE provider END) AS providers
+       FROM evidence_events
+       WHERE entity_type='token' AND entity_id=? AND evidence_family='social'
+         AND evidence_type='exact_mint_social_observation'
+         AND julianday(observed_at)>=julianday('now','-24 hours')`,
+    ).bind(mint).first<any>();
+    const exactMintProviders = Number(exactMintSocial?.providers || 0);
 
     const bankroll = options.bankrollUsd != null
       ? Number(options.bankrollUsd)
@@ -152,9 +164,11 @@ export class OpportunityService {
         : null,
       social: {
         narrativeScore,
-        independentSources: Math.max(narrativeSources, xAuthors),
+        // Only provider-diverse exact-mint observations count as independent
+        // sources. X authors and narrative associations remain separate signals.
+        independentSources: exactMintProviders,
         mentionVelocity: narrativeMentions,
-        exactMintMatched: xAuthors > 0 || (socialRows.results || []).length > 0,
+        exactMintMatched: exactMintProviders > 0,
       },
       bankrollUsd: bankroll,
       maxPositionPct: Number(env.MAX_PAPER_POSITION_PCT) || 10,
@@ -199,19 +213,25 @@ export class OpportunityService {
         : null,
       social: {
         narratives: socialRows.results || [],
+        narrativeAssociationSourceCount: narrativeSources,
+        narrativeAssociationMentionCount: narrativeMentions,
         xAuthors,
         xMentions: Number(xMentions?.mentions || 0),
+        exactMintProviderCount: exactMintProviders,
+        exactMintObservationCount: Number(exactMintSocial?.observations || 0),
+        independentSourceRule: "Distinct provider/platform identifiers among exact-mint matched observations only; X authors and narrative associations are reported separately.",
       },
       calibration: "none_supplied",
     };
     const evidenceHash = await hashJson(evidence);
 
+    const assessmentId = uid();
     await db.prepare(
       `INSERT INTO opportunity_assessments
         (id,mint,generated_at,verdict,no_trade,risk_score,momentum_score,calibration_status,engine_version,assessment_json,evidence_json,evidence_hash)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).bind(
-      uid(),
+      assessmentId,
       mint,
       assessment.generatedAt,
       assessment.verdict,
@@ -224,6 +244,67 @@ export class OpportunityService {
       JSON.stringify(evidence),
       evidenceHash,
     ).run();
+
+    // Persist the exact normalized inputs consumed by this assessment. This is
+    // an internal assessment-input record, not a claim that all upstream raw
+    // provider observations have already been backfilled into the ledger.
+    const evidenceEvent = await EvidenceLedger.record(db, {
+      entityType: "token",
+      entityId: mint,
+      evidenceFamily: "opportunity_assessment_inputs",
+      evidenceType: "normalized_feature_input",
+      provider: "radar_assessment_engine",
+      sourceRecordId: assessmentId,
+      sourceEventAt: null,
+      observedAt: assessment.generatedAt,
+      payload: { ...evidencePayload, marketSnapshotObservedAt: latest?.observed_at || null },
+      schemaVersion: "1",
+      parserVersion: "opportunity-v1",
+      qualityStatus: latest ? "partial" : "unavailable",
+      confidenceClass: latest ? "moderate" : "unknown",
+      confidenceReason: latest
+        ? "Normalized assessment inputs derived from the latest available token snapshot and current database evidence; upstream source coverage remains partial."
+        : "No token market snapshot was available when this assessment was generated.",
+      idempotencyKey: `assessment:${assessmentId}:normalized-inputs`,
+    });
+    const featureValues = {
+      ...evidencePayload,
+      marketSnapshotObservedAt: latest?.observed_at || null,
+      riskScore: risk.score,
+      momentumScore: latest?.momentum_score == null ? null : Number(latest.momentum_score),
+      verdict: assessment.verdict,
+      noTrade: assessment.noTrade,
+    };
+    const missingness = Object.fromEntries(
+      Object.entries(featureValues)
+        .filter(([, value]) => value == null)
+        .map(([key]) => [key, "not_available_at_assessment_time"]),
+    );
+    await EvidenceLedger.snapshotFeatures(db, {
+      entityType: "token",
+      entityId: mint,
+      assessmentAt: assessment.generatedAt,
+      // This feature vector is assembled at assessment time from the records
+      // available to the engine. The internal normalized-input evidence event
+      // is observed at that same time; individual upstream observation times
+      // remain explicit in the feature payload and must be ledgered separately.
+      sourceCutoffAt: assessment.generatedAt,
+      featureSetVersion: "opportunity-v1",
+      featureValues,
+      missingness,
+      coverage: {
+        risk: risk.coverage,
+        marketSnapshotAvailable: Boolean(latest),
+        creatorResolutionAvailable: Boolean(token.creator_address),
+        exactMintSocialProvidersObserved: exactMintProviders,
+        exactMintSocialObservationsObserved: Number(exactMintSocial?.observations || 0),
+        xAuthorsObservedSeparately: xAuthors,
+        narrativeAssociationsObservedSeparately: socialRows.results?.length || 0,
+        upstreamEvidenceLedgerCoverage: "partial",
+      },
+      evidenceIds: [evidenceEvent.id],
+    });
+    await EvidenceLedger.linkAssessmentEvidence(db, assessmentId, [evidenceEvent.id]);
 
     return assessment;
   }

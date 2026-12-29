@@ -30,6 +30,7 @@ import { OutcomeService } from "./intelligence/outcome-service.ts";
 import { BreakoutEngine } from "./intelligence/breakout.ts";
 import { BacktestService } from "./intelligence/backtest-service.ts";
 import { PerformanceService } from "./intelligence/performance-service.ts";
+import { EvidenceLedger } from "./intelligence/evidence-ledger.ts";
 import { LiveSwapService } from "./trading/live-swap-service.ts";
 import type { Env, Pair, SocialAdapter } from "./types.ts";
 import { normalizeSessionId } from "./lib/session.ts";
@@ -605,6 +606,42 @@ async function runMarketScan(env: Env) {
           )
           .run();
 
+        // Capture the provider-level market observation separately from the
+        // aggregate token snapshot so historical features can trace their source.
+        const marketProvider = pair.url?.includes("geckoterminal.com") ? "geckoterminal" : "dexscreener";
+        const marketSourceEventAt = pair.pairCreatedAt != null && Number.isFinite(Number(pair.pairCreatedAt))
+          ? new Date(Number(pair.pairCreatedAt)).toISOString()
+          : null;
+        await EvidenceLedger.record(env.DB, {
+          entityType: "token",
+          entityId: mint,
+          evidenceFamily: "market",
+          evidenceType: "token_market_snapshot",
+          provider: marketProvider,
+          sourceRecordId: pair.pairAddress || null,
+          sourceEventAt: marketSourceEventAt,
+          observedAt: observed,
+          payload: {
+            pairAddress: pair.pairAddress || null,
+            dexId: pair.dexId || null,
+            priceUsd: num(pair.priceUsd),
+            liquidityUsd: num(pair.liquidity?.usd),
+            volume5mUsd: num(pair.volume?.m5),
+            volume1hUsd: num(pair.volume?.h1),
+            marketCapUsd: num(pair.marketCap),
+            fdvUsd: num(pair.fdv),
+            priceChange: pair.priceChange || null,
+            transactions: pair.txns || null,
+            pairCreatedAt: marketSourceEventAt,
+          },
+          schemaVersion: "1",
+          parserVersion: marketProvider === "geckoterminal" ? "geckoterminal-pair-v1" : "dexscreener-pair-v1",
+          qualityStatus: "observed",
+          confidenceClass: "moderate",
+          confidenceReason: "Provider market-pair observation persisted by the scheduled market scanner; provider response is observed data, not independently verified execution liquidity.",
+          idempotencyKey: `market:${marketProvider}:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
+        });
+
         if (lpBurnedPercent != null || holderInfo.top10HolderPercent != null) {
           await env.DB.prepare(
             "UPDATE tokens SET lp_burned_percent=COALESCE(?,lp_burned_percent), top10_holder_percent=COALESCE(?,top10_holder_percent) WHERE mint=?",
@@ -750,11 +787,45 @@ async function ingestSocialObservations(
       ).bind(id(), obs.sourceId, now(), observed, likes, reposts, replies, quotes, engagement).run();
     }
 
-    if (!insertRes.meta.changes) continue;
-    inserted++;
-
     const lower = obs.text.toLowerCase();
     const { mints, tickers } = extractSocialEntities(obs.text);
+    const recordExactMintSocialEvidence = async (mint: string) => {
+      const known = await db.prepare("SELECT mint FROM tokens WHERE mint=?").bind(mint).first<any>();
+      if (!known) return;
+      const capturedAt = now();
+      await EvidenceLedger.record(db, {
+        entityType: "token",
+        entityId: mint,
+        evidenceFamily: "social",
+        evidenceType: "exact_mint_social_observation",
+        provider: obs.source.slice(0, 100),
+        sourceRecordId: obs.sourceId,
+        sourceEventAt: observed,
+        observedAt: capturedAt,
+        payload: {
+          source: obs.source,
+          sourceId: obs.sourceId,
+          text: obs.text.slice(0, 1000),
+          url: obs.url || null,
+          metrics: obs.metrics || {},
+          exactMintMatched: true,
+          associationCaveat: "The post contains the exact mint address; this does not establish creator ownership, endorsement, or independent corroboration.",
+        },
+        schemaVersion: "1",
+        parserVersion: "social-observation-v1",
+        qualityStatus: "observed",
+        confidenceClass: "moderate",
+        confidenceReason: "A captured public social observation contains an exact token mint; authorship and the meaning of the mention remain separate questions.",
+        idempotencyKey: `social:${obs.source}:${obs.sourceId}:${mint}:${capturedAt}`,
+      });
+    };
+
+    // Existing posts can still produce new engagement observations on later polls.
+    if (!insertRes.meta.changes) {
+      for (const mint of mints) await recordExactMintSocialEvidence(mint);
+      continue;
+    }
+    inserted++;
 
     // Persist X author + exact-mint mention evidence for first-caller and convergence analysis.
     if (obs.source.startsWith("x:")) {
@@ -826,6 +897,9 @@ async function ingestSocialObservations(
         );
       }
     }
+
+    // Link exact-mint social evidence only after any X-discovered token row exists.
+    for (const mint of mints) await recordExactMintSocialEvidence(mint);
 
     for (const [themeKey, keywords] of Object.entries(DYNAMIC_THEMES)) {
       const hits = keywords.filter(k => lower.includes(k));

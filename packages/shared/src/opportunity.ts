@@ -21,6 +21,15 @@ export interface OpportunityScenario {
 }
 
 export interface OpportunityCalibration {
+  reportId: string;
+  approved: boolean;
+  distinctMintCount: number;
+  trainMintCount: number;
+  calibrationMintCount: number;
+  testMintCount: number;
+  coveragePct: number;
+  leakageChecksPassed: boolean;
+  chronologicalSplitPassed: boolean;
   sampleSize: number;
   outOfSampleSampleSize: number;
   generatedAt: string;
@@ -118,6 +127,7 @@ export interface OpportunityAssessment {
   opposingEvidence: string[];
   evidenceReferences: Array<{ type: string; id: string; observedAt?: string | null }>;
   calibrationStatus: "uncalibrated" | "calibrated";
+  calibrationReportId: string | null;
   limitations: string[];
 }
 
@@ -256,9 +266,18 @@ export function assessTradeOpportunity(input: OpportunityInput): OpportunityAsse
   const calibration = input.calibration;
   const calibrated = Boolean(
     calibration
-    && calibration.sampleSize >= 100
-    && calibration.outOfSampleSampleSize >= 30
-    && calibration.observedReturnsPct.length >= 30
+    && calibration.approved === true
+    && Boolean(calibration.reportId)
+    && calibration.distinctMintCount >= 100
+    && calibration.trainMintCount >= 50
+    && calibration.calibrationMintCount >= 20
+    && calibration.testMintCount >= 30
+    && calibration.coveragePct >= 70
+    && calibration.leakageChecksPassed === true
+    && calibration.chronologicalSplitPassed === true
+    && calibration.sampleSize >= calibration.distinctMintCount
+    && calibration.outOfSampleSampleSize >= calibration.testMintCount
+    && calibration.observedReturnsPct.length >= calibration.testMintCount
   );
   const returns = calibrated && calibration ? calibration.observedReturnsPct : [];
   const probabilityFor = (predicate: (value: number) => boolean) => {
@@ -499,6 +518,7 @@ export function assessTradeOpportunity(input: OpportunityInput): OpportunityAsse
     opposingEvidence,
     evidenceReferences,
     calibrationStatus: calibrated ? "calibrated" : "uncalibrated",
+    calibrationReportId: calibrated && calibration ? calibration.reportId : null,
     limitations: [
       "Scenarios are illustrative conditional outcomes, not forecasts or guaranteed multipliers.",
       calibrated

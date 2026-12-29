@@ -1,5 +1,7 @@
 import type { Env } from "../types.ts";
 import { SolanaRpcClient } from "./solana-rpc.ts";
+import { EvidenceLedger } from "../intelligence/evidence-ledger.ts";
+import { OutcomeService } from "../intelligence/outcome-service.ts";
 
 const isoNow = () => new Date().toISOString();
 const makeId = () => crypto.randomUUID();
@@ -281,14 +283,56 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
       let parsed: any = null;
       try { parsed = body ? JSON.parse(body) : null; } catch { parsed = null; }
       const routeAvailable = response.ok && Boolean(parsed?.outAmount && Number(parsed.outAmount) > 0);
+      const routeObservedAt = isoNow();
+      const priceImpactPct = Number.isFinite(Number(parsed?.priceImpactPct)) ? Number(parsed.priceImpactPct) : null;
       await db.prepare(
         `INSERT INTO route_observations (id,mint,provider,observed_at,route_available,input_amount_raw,output_amount_raw,price_impact_pct,route_plan_json,error_code)
          VALUES (?,?,?,?,?,?,?,?,?,?)`
-      ).bind(makeId(), token.mint, "jupiter", isoNow(), routeAvailable ? 1 : 0, rawAmount,
-        parsed?.outAmount || null, Number.isFinite(Number(parsed?.priceImpactPct)) ? Number(parsed.priceImpactPct) : null,
+      ).bind(makeId(), token.mint, "jupiter", routeObservedAt, routeAvailable ? 1 : 0, rawAmount,
+        parsed?.outAmount || null, priceImpactPct,
         parsed?.routePlan ? JSON.stringify(parsed.routePlan) : null, response.ok ? null : `HTTP_${response.status}`).run();
+      await EvidenceLedger.record(db, {
+        entityType: "token",
+        entityId: token.mint,
+        evidenceFamily: "execution_route",
+        evidenceType: "quote_route_observation",
+        provider: "jupiter",
+        sourceRecordId: `quote:${token.mint}:So11111111111111111111111111111111111111112:${rawAmount}`,
+        sourceEventAt: null,
+        observedAt: routeObservedAt,
+        payload: {
+          routeAvailable,
+          inputAmountRaw: rawAmount,
+          outputAmountRaw: parsed?.outAmount || null,
+          priceImpactPct,
+          routePlan: parsed?.routePlan || null,
+          httpStatus: response.status,
+          providerError: parsed?.error || null,
+          caveat: "A quote route is an observation for the tested amount and time, not proof of executable fill or future sellability.",
+        },
+        schemaVersion: "1",
+        parserVersion: "jupiter-quote-v1",
+        qualityStatus: "observed",
+        confidenceClass: routeAvailable ? "moderate" : "unknown",
+        confidenceReason: "Jupiter quote endpoint was checked for a bounded token-to-SOL amount; quote availability does not guarantee execution or exit liquidity.",
+        idempotencyKey: `route:jupiter:${token.mint}:${rawAmount}:${routeObservedAt}`,
+      });
+      if (response.ok && !routeAvailable) {
+        await OutcomeService.setCohortDisposition(
+          db,
+          token.mint,
+          "no_route_observed",
+          "Jupiter returned a successful response without a route for the documented token-to-SOL input size. This is a point-in-time, size-specific observation and the cohort remains eligible for later rechecks.",
+          {
+            provider: "jupiter",
+            sourceRecordId: `quote:${token.mint}:So11111111111111111111111111111111111111112:${rawAmount}:${routeObservedAt}`,
+            observedAt: routeObservedAt,
+            details: { inputAmountRaw: rawAmount, routeAvailable: false, priceImpactPct, httpStatus: response.status },
+          },
+        );
+      }
       await recordDiscoveryEvidence(db, token.mint, "trading_route", "jupiter", "quote_route",
-        routeAvailable ? "strong" : "unknown", { routeAvailable, httpStatus: response.status, error: parsed?.error || null });
+        routeAvailable ? "strong" : "unknown", { routeAvailable, httpStatus: response.status, error: parsed?.error || null }, routeObservedAt);
       routeChecks++;
     } catch {
       // A provider/network failure is unknown, not a honeypot result.
