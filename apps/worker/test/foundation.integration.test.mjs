@@ -557,17 +557,47 @@ test("calibration probabilities appear only with a sufficient supplied sample", 
   assert.ok(uncalibrated.scenarios.every(scenario => scenario.probabilityPct === null));
 
   const observedReturnsPct = Array.from({ length: 100 }, (_, index) => (index - 50) * 2);
-  const calibrated = assessTradeOpportunity({
+  const unapproved = assessTradeOpportunity({
     ...input,
     calibration: {
+      reportId: "research-only-report",
+      approved: false,
+      distinctMintCount: 100,
+      trainMintCount: 60,
+      calibrationMintCount: 20,
+      testMintCount: 20,
+      leakageChecksPassed: true,
+      chronologicalSplitPassed: true,
       sampleSize: 100,
       outOfSampleSampleSize: 40,
       generatedAt: new Date().toISOString(),
       observedReturnsPct,
-      notes: "Synthetic test fixture only.",
+      notes: "Synthetic test fixture; approval intentionally withheld.",
+    },
+  });
+  assert.equal(unapproved.calibrationStatus, "uncalibrated");
+  assert.ok(unapproved.scenarios.every(scenario => scenario.probabilityPct === null));
+
+  const calibrated = assessTradeOpportunity({
+    ...input,
+    calibration: {
+      reportId: "approved-test-report",
+      approved: true,
+      distinctMintCount: 100,
+      trainMintCount: 50,
+      calibrationMintCount: 20,
+      testMintCount: 30,
+      leakageChecksPassed: true,
+      chronologicalSplitPassed: true,
+      sampleSize: 100,
+      outOfSampleSampleSize: 30,
+      generatedAt: new Date().toISOString(),
+      observedReturnsPct,
+      notes: "Synthetic test fixture used only to test the explicit approval gate.",
     },
   });
   assert.equal(calibrated.calibrationStatus, "calibrated");
+  assert.equal(calibrated.calibrationReportId, "approved-test-report");
   assert.ok(calibrated.scenarios.every(scenario => scenario.probabilityPct != null));
   assert.match(calibrated.limitations.join(" "), /historical frequencies/i);
 });
