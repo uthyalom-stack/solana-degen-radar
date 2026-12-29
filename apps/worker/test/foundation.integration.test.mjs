@@ -133,7 +133,8 @@ test("all migrations apply in order and create the foundation evidence schema", 
   const names = tables.results.map(row => row.name);
   for (const table of [
     "address_labels", "wallet_funding_edges", "creator_launch_outcomes",
-    "opportunity_assessments", "outcome_labels", "provider_health_history",
+    "opportunity_assessments", "outcome_labels", "outcome_cohort_tokens",
+    "outcome_label_revisions", "calibration_reports", "provider_health_history",
     "paper_sessions", "paper_positions", "paper_trades", "risk_assessments",
   ]) {
     assert.ok(names.includes(table), `missing table ${table}`);
@@ -376,6 +377,80 @@ test("creator attribution, funding edges and observed launch outcomes are persis
   const dossier = await buildCreatorDossier(db, WALLET);
   assert.equal(dossier.launches[0].status, "collapsed");
   assert.match(dossier.limitations.join(" "), /not proof of common control/i);
+});
+
+test("outcome cohort keeps tokens without market snapshots visible and does not infer dead-token states", async () => {
+  const db = createDatabase();
+  const noSnapshotMint = "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R";
+  await insertToken(db, MINT);
+  await insertToken(db, noSnapshotMint, { symbol: "NOOBS" });
+  const result = await OutcomeService.computeOutcomeLabels(db, { limitTokens: 20 });
+  assert.equal(result.tokens, 2);
+  assert.equal(result.awaitingMarketObservation, 2);
+  const row = await db.prepare(
+    "SELECT status,status_basis FROM outcome_cohort_tokens WHERE mint=?",
+  ).bind(noSnapshotMint).first();
+  assert.equal(row.status, "awaiting_market_observation");
+  assert.match(row.status_basis, /not inferred/i);
+  const terminal = await db.prepare(
+    "SELECT COUNT(*) AS n FROM outcome_cohort_tokens WHERE status IN ('no_market_pair_confirmed','never_tradable_confirmed','abandoned_observed')",
+  ).first();
+  assert.equal(terminal.n, 0);
+});
+
+test("outcome labels require observations at or after the horizon and preserve immutable revisions", async () => {
+  const db = createDatabase();
+  const nowMs = Date.now();
+  const base = nowMs - 3 * 3600_000;
+  const iso = ms => new Date(ms).toISOString();
+  await insertToken(db, MINT, { firstSeenAt: iso(base) });
+  await insertSnapshot(db, MINT, iso(base), 0.001, 100000);
+  await insertSnapshot(db, MINT, iso(base + 3_600_000 - 30_000), 0.0012, 100000);
+  await insertSnapshot(db, MINT, iso(base + 3_600_000 + 90_000), 0.0015, 80000);
+  await OutcomeService.computeOutcomeLabels(db, { limitTokens: 10, entriesPerMint: 1, horizons: ["1h"] });
+  const revision = await db.prepare(
+    "SELECT * FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
+  ).bind(MINT).first();
+  assert.ok(revision);
+  assert.equal(revision.exit_snapshot_id, `snap:${MINT}:${iso(base + 3_600_000 + 90_000)}`);
+  assert.ok(revision.exit_snapshot_id !== `snap:${MINT}:${iso(base + 3_600_000 - 30_000)}`);
+  const evidence = JSON.parse(revision.evidence_json);
+  assert.equal(evidence.exitObservationLagMs, 90_000);
+  assert.equal(evidence.executionSweep.scenarios.length, 3);
+  assert.ok(evidence.executionSweep.scenarios.every(s => s.netReturnPct < revision.forward_return_pct));
+  assert.throws(
+    () => db.db.prepare("UPDATE outcome_label_revisions SET status='unknown' WHERE id=?").run(revision.id),
+    /append-only/i,
+  );
+  assert.throws(
+    () => db.db.prepare("DELETE FROM outcome_label_revisions WHERE id=?").run(revision.id),
+    /append-only/i,
+  );
+  const summary = await OutcomeService.getSummary(db);
+  assert.equal(summary.distinctComputedMints, 1);
+  assert.equal(summary.calibrationReady, false);
+  assert.match(summary.calibrationNotice, /100 distinct mints/i);
+});
+
+test("explicit cohort terminal dispositions require sourced evidence", async () => {
+  const db = createDatabase();
+  await insertToken(db, MINT);
+  await assert.rejects(
+    () => OutcomeService.setCohortDisposition(db, MINT, "never_tradable_confirmed", "No snapshots found", {
+      provider: "unknown", sourceRecordId: "", observedAt: new Date().toISOString(), details: {},
+    }),
+    /source reference/i,
+  );
+  await OutcomeService.setCohortDisposition(db, MINT, "no_route_observed", "Jupiter quote check returned no route for the documented test size.", {
+    provider: "jupiter", sourceRecordId: "quote-check-001",
+    observedAt: new Date().toISOString(), details: { inputAmountRaw: "1000000", routeAvailable: false },
+  });
+  const row = await db.prepare("SELECT status,status_basis FROM outcome_cohort_tokens WHERE mint=?").bind(MINT).first();
+  assert.equal(row.status, "no_route_observed");
+  const evidence = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_id=? AND evidence_family='cohort_disposition'",
+  ).bind(MINT).first();
+  assert.equal(evidence.n, 1);
 });
 
 test("forward outcome labels use observed snapshots and mark missing future data", async () => {
