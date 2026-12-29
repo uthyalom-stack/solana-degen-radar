@@ -338,6 +338,10 @@ test("creator attribution, funding edges and observed launch outcomes are persis
   const token = await db.prepare("SELECT creator_address,creator_confidence FROM tokens WHERE mint=?").bind(MINT).first();
   assert.equal(token.creator_address, WALLET);
   assert.equal(token.creator_confidence, "strong");
+  const creatorEvidence = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='token' AND entity_id=? AND evidence_family='creator'",
+  ).bind(MINT).first();
+  assert.equal(creatorEvidence.n, 1);
 
   await insertSnapshot(db, MINT, new Date(Date.now() - 60_000).toISOString(), 0.001, 90000, { momentum: 90 });
   const profile = await WalletIntelligenceEngine.getCreatorProfile(db, WALLET);
@@ -582,6 +586,12 @@ test("canonical evidence ledger is idempotent, timestamped and append-only", asy
   assert.equal(duplicate.inserted, false);
   assert.equal(duplicate.id, first.id);
   assert.equal(duplicate.payloadHash, first.payloadHash);
+  const laterRetry = await EvidenceLedger.record(db, {
+    ...input,
+    observedAt: "2026-12-29T10:30:00.000Z",
+  });
+  assert.equal(laterRetry.inserted, false);
+  assert.equal(laterRetry.id, first.id);
   await assert.rejects(
     () => EvidenceLedger.record(db, { ...input, payload: { liquidityUsd: 99999 } }),
     /idempotency conflict/i,
