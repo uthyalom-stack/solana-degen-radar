@@ -431,6 +431,107 @@ export class OutcomeService {
     };
   }
 
+  /**
+   * Produce a research-only chronological split manifest. One row per mint is
+   * used, and a feature snapshot must predate its outcome entry. This method
+   * never approves calibration or emits probabilities.
+   */
+  static async createCalibrationResearchReport(
+    db: D1Database,
+    options: { horizon?: OutcomeLabel["horizon"]; featureSetVersion?: string; modelVersion?: string } = {},
+  ) {
+    const horizon = options.horizon || "1h";
+    const featureSetVersion = options.featureSetVersion || "opportunity-v1";
+    const modelVersion = options.modelVersion || "candidate-no-model";
+    const latest = await db.prepare(
+      `WITH latest AS (
+        SELECT r.*,ROW_NUMBER() OVER (
+          PARTITION BY mint,entry_observed_at,horizon ORDER BY revision DESC
+        ) AS revision_rank
+        FROM outcome_label_revisions r
+        WHERE horizon=?
+      ),
+      mint_entries AS (
+        SELECT mint,entry_observed_at,id,
+          ROW_NUMBER() OVER (PARTITION BY mint ORDER BY entry_observed_at ASC,id ASC) AS mint_rank
+        FROM latest WHERE revision_rank=1 AND status='computed'
+      )
+      SELECT e.mint,e.entry_observed_at,e.id AS outcome_revision_id,
+        f.id AS feature_snapshot_id,f.assessment_at,f.source_cutoff_at
+      FROM mint_entries e
+      LEFT JOIN point_in_time_feature_snapshots f ON f.id=(
+        SELECT fs.id FROM point_in_time_feature_snapshots fs
+        WHERE fs.entity_type='token' AND fs.entity_id=e.mint
+          AND fs.feature_set_version=?
+          AND fs.assessment_at<=e.entry_observed_at
+          AND fs.source_cutoff_at<=fs.assessment_at
+        ORDER BY fs.assessment_at DESC LIMIT 1
+      )
+      WHERE e.mint_rank=1
+      ORDER BY e.entry_observed_at ASC,e.mint ASC`,
+    ).bind(horizon,featureSetVersion).all<any>();
+    const candidates = latest.results || [];
+    const eligible = candidates.filter(row => row.feature_snapshot_id);
+    const totalDistinct = candidates.length;
+    const n = eligible.length;
+    const trainCount = Math.floor(n * 0.6);
+    const calibrationCount = Math.floor(n * 0.2);
+    const testCount = n - trainCount - calibrationCount;
+    const train = eligible.slice(0,trainCount);
+    const calibration = eligible.slice(trainCount,trainCount+calibrationCount);
+    const test = eligible.slice(trainCount+calibrationCount);
+    const trainEnd = train.at(-1)?.entry_observed_at || null;
+    const calibrationStart = calibration[0]?.entry_observed_at || null;
+    const calibrationEnd = calibration.at(-1)?.entry_observed_at || null;
+    const testStart = test[0]?.entry_observed_at || null;
+    const chronologicalSplitPassed = Boolean(
+      trainCount > 0 && calibrationCount > 0 && testCount > 0 &&
+      trainEnd && calibrationStart && calibrationEnd && testStart &&
+      Date.parse(trainEnd) < Date.parse(calibrationStart) &&
+      Date.parse(calibrationEnd) < Date.parse(testStart)
+    );
+    const leakageChecksPassed = eligible.every(row =>
+      Date.parse(row.assessment_at) <= Date.parse(row.entry_observed_at) &&
+      Date.parse(row.source_cutoff_at) <= Date.parse(row.assessment_at)
+    );
+    const coveragePct = totalDistinct ? this.round((n / totalDistinct) * 100) : 0;
+    const enoughIndependentMints = n >= 100 && trainCount >= 50 && calibrationCount >= 20 && testCount >= 30;
+    const status = leakageChecksPassed && chronologicalSplitPassed ? "research_only" : "rejected";
+    const generatedAt = now();
+    const limitations = [
+      "This is a split manifest, not a fitted or calibrated probability model.",
+      "One independent sample per mint is retained; multiple entries and horizons from the same mint are not counted as independent tokens.",
+      "Only mints with a matching point-in-time feature snapshot before the outcome entry are eligible.",
+      "Manual review, leakage audit, coverage review and out-of-sample calibration metrics are still required before approval.",
+      ...(!enoughIndependentMints ? ["The independent-mint sample does not meet the minimum 50/20/30 chronological split and 100-mint gate."] : []),
+    ];
+    const reportId = uid();
+    await db.prepare(
+      `INSERT INTO calibration_reports
+       (id,model_version,feature_set_version,horizon,status,train_mint_count,calibration_mint_count,
+        test_mint_count,distinct_mint_count,train_start_at,train_end_at,calibration_start_at,
+        calibration_end_at,test_start_at,test_end_at,leakage_checks_passed,chronological_split_passed,
+        coverage_pct,metrics_json,limitations_json,generated_at,approval_basis)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(
+      reportId,modelVersion,featureSetVersion,horizon,status,trainCount,calibrationCount,testCount,n,
+      train[0]?.entry_observed_at || null,trainEnd,calibrationStart,calibrationEnd,testStart,
+      test.at(-1)?.entry_observed_at || null,leakageChecksPassed ? 1 : 0,
+      chronologicalSplitPassed ? 1 : 0,coveragePct,
+      JSON.stringify({ totalDistinctComputedMints: totalDistinct, eligibleDistinctMints: n,
+        excludedForMissingPointInTimeFeatures: totalDistinct-n,
+        splitMethod: "mint-level chronological 60/20/20; one earliest eligible outcome per mint" }),
+      JSON.stringify(limitations),generatedAt,
+      "Automatically generated research manifest; approval is intentionally withheld.",
+    ).run();
+    return {
+      id: reportId,status,horizon,featureSetVersion,totalDistinctComputedMints: totalDistinct,
+      eligibleDistinctMints: n,trainMintCount: trainCount,calibrationMintCount: calibrationCount,
+      testMintCount: testCount,coveragePct,leakageChecksPassed,chronologicalSplitPassed,
+      meetsMinimumIndependentMintGate: enoughIndependentMints,probabilitiesEnabled: false,limitations,
+    };
+  }
+
   static async getLabels(db: D1Database, mint: string, limit = 100): Promise<OutcomeLabel[]> {
     const rows = await db.prepare(
       `SELECT * FROM outcome_labels WHERE mint=?
