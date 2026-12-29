@@ -109,7 +109,7 @@ export class EvidenceLedger {
       existing.provider === provider &&
       existing.source_record_id === sourceRecordId &&
       existing.source_event_at === sourceEventAt &&
-      existing.observed_at === observedAt &&
+      // observedAt is first-seen system time, not source identity; retries may arrive later.
       existing.payload_ref === payloadRef &&
       existing.schema_version === schemaVersion &&
       existing.parser_version === parserVersion &&
