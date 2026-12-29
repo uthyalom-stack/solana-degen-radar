@@ -5,7 +5,7 @@
 
 ## CI verification
 
-The historical feature reconstruction branch passed the full GitHub Actions verification on code head `0d79e8b3acfae46e71b23273b8c55f5f652ff2f8` (run `52612804815`):
+The historical feature reconstruction PR passed the full GitHub Actions verification on its final head `385947517387c089c9263e08eca760166e38c5c4` (run `52613071809`), and was merged to main as `e950b31ea29e645e24d44fb77c1780eb335b56d3`:
 
 - Shared package tests: **11 passed**.
 - Worker tests: **43 passed**.
@@ -14,7 +14,7 @@ The historical feature reconstruction branch passed the full GitHub Actions veri
 - Worker and web production builds: passed.
 - Shared package build: passed.
 
-The PR head was subsequently advanced by documentation-only commits; CI is being rerun on the final PR head before merge.
+The post-merge main-branch CI run was started separately; the final PR-head CI already passed all required checks.
 
 ## Database migration verification
 
