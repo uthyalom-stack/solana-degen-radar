@@ -449,6 +449,29 @@ test("outcome labels require observations at or after the horizon and preserve i
   assert.match(summary.calibrationNotice, /100 distinct mints/i);
 });
 
+test("outcome cohort cursor advances across the full token registry without starvation", async () => {
+  const db = createDatabase();
+  const mints = Array.from({ length: 22 }, (_, index) => `CohortToken${String(index).padStart(2,"0")}`);
+  for (const mint of mints) await insertToken(db,mint,{symbol:"COHORT"});
+  const first = await OutcomeService.computeOutcomeLabels(db,{limitTokens:10});
+  const second = await OutcomeService.computeOutcomeLabels(db,{limitTokens:10});
+  const third = await OutcomeService.computeOutcomeLabels(db,{limitTokens:10});
+  assert.equal(first.tokens,10);
+  assert.equal(second.tokens,10);
+  assert.equal(third.tokens,2);
+  const enrolled = await db.prepare("SELECT COUNT(*) AS n FROM outcome_cohort_tokens").first();
+  assert.equal(enrolled.n,22);
+  const awaiting = await db.prepare(
+    "SELECT COUNT(*) AS n FROM outcome_cohort_tokens WHERE status='awaiting_market_observation'",
+  ).first();
+  assert.equal(awaiting.n,22);
+  const cursor = await db.prepare(
+    "SELECT last_mint,processed_batches FROM outcome_cohort_cursors WHERE cursor_id='forward-outcome-labels'",
+  ).first();
+  assert.equal(cursor.last_mint,mints[21]);
+  assert.equal(cursor.processed_batches,3);
+});
+
 test("explicit cohort terminal dispositions require sourced evidence", async () => {
   const db = createDatabase();
   await insertToken(db, MINT);
