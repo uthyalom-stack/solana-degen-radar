@@ -1,6 +1,7 @@
 import type { Env } from "../types.ts";
 import { SolanaRpcClient } from "./solana-rpc.ts";
 import { EvidenceLedger } from "../intelligence/evidence-ledger.ts";
+import { OutcomeService } from "../intelligence/outcome-service.ts";
 
 const isoNow = () => new Date().toISOString();
 const makeId = () => crypto.randomUUID();
@@ -316,6 +317,20 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
         confidenceReason: "Jupiter quote endpoint was checked for a bounded token-to-SOL amount; quote availability does not guarantee execution or exit liquidity.",
         idempotencyKey: `route:jupiter:${token.mint}:${rawAmount}:${routeObservedAt}`,
       });
+      if (response.ok && !routeAvailable) {
+        await OutcomeService.setCohortDisposition(
+          db,
+          token.mint,
+          "no_route_observed",
+          "Jupiter returned a successful response without a route for the documented token-to-SOL input size. This is a point-in-time, size-specific observation and the cohort remains eligible for later rechecks.",
+          {
+            provider: "jupiter",
+            sourceRecordId: `quote:${token.mint}:So11111111111111111111111111111111111111112:${rawAmount}:${routeObservedAt}`,
+            observedAt: routeObservedAt,
+            details: { inputAmountRaw: rawAmount, routeAvailable: false, priceImpactPct, httpStatus: response.status },
+          },
+        );
+      }
       await recordDiscoveryEvidence(db, token.mint, "trading_route", "jupiter", "quote_route",
         routeAvailable ? "strong" : "unknown", { routeAvailable, httpStatus: response.status, error: parsed?.error || null }, routeObservedAt);
       routeChecks++;
