@@ -14,6 +14,7 @@ import { OutcomeService } from "../src/intelligence/outcome-service.ts";
 import { OpportunityService } from "../src/intelligence/opportunity-service.ts";
 import { HistoricalFeatureReconstructionService } from "../src/intelligence/historical-feature-reconstruction.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
+import { BacktestService } from "../src/intelligence/backtest-service.ts";
 import { getProviderConfigurationStatus } from "../src/provider-configuration.ts";
 
 
@@ -346,6 +347,64 @@ test("paper trading supports independent sessions, fees, partial exits and stale
     () => PaperTradingEngine.buy(db, testEnv, staleMint, 10, 50, "session-test-01"),
     /stale|Latest market observation/i,
   );
+});
+
+test("BacktestService uses point-in-time risk, one primary pair and persists all replay trades", async () => {
+  const db = createDatabase();
+  const mintA = MINT;
+  const mintB = "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R";
+  const t0 = "2026-11-01T10:00:00.000Z";
+  const tMid = "2026-11-01T10:30:00.000Z";
+  const t1 = "2026-11-01T11:00:00.000Z";
+  await insertToken(db, mintA, { symbol: "A" });
+  await insertToken(db, mintB, { symbol: "B" });
+
+  await insertSnapshot(db, mintA, t0, 1, 20000, { momentum: 90 });
+  await insertSnapshot(db, mintA, t1, 1.5, 25000, { momentum: 90 });
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json) VALUES (?,?,?,?,'available','[]','[]')",
+  ).bind("risk-a-mid", mintA, tMid, 20).run();
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json) VALUES (?,?,?,?,'available','[]','[]')",
+  ).bind("risk-a-later", mintA, t1, 20).run();
+
+  await insertSnapshot(db, mintB, t0, 1, 10000, { momentum: 90, pairAddress: "pair-low-liquidity" });
+  await db.prepare(
+    `INSERT INTO token_snapshots
+     (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,fdv_usd,momentum_score,txns_5m_json,raw_json)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  ).bind("snapshot-b-primary", mintB, "pair-high-liquidity", t0, 2, 100000, 5000, 50000, 500000, 500000, 90, "{}", "{}").run();
+  await insertSnapshot(db, mintB, t1, 2.5, 110000, { momentum: 90 });
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json) VALUES (?,?,?,?,'available','[]','[]')",
+  ).bind("risk-b", mintB, t0, 20).run();
+
+  const result = await BacktestService.executeBacktest(db, {
+    name: "Point-in-time service test",
+    minMomentum: 70,
+    maxRiskScore: 40,
+    takeProfitPct: 50,
+    stopLossPct: -20,
+    maxHoldingHours: 24,
+    tradeSizeUsd: 100,
+    initialCapitalUsd: 1000,
+    slippageBps: 0,
+    feeBps: 0,
+  });
+
+  assert.equal(result.summary.datasetSnapshotCount, 4);
+  assert.equal(result.summary.availableDatasetSnapshotCount, 4);
+  assert.equal(result.summary.datasetTruncated, 0);
+  assert.equal(result.summary.snapshotsMissingRequiredSignals, 1);
+  assert.equal(result.trades.length, 2);
+  const tradeA = result.trades.find(trade => trade.mint === mintA);
+  const tradeB = result.trades.find(trade => trade.mint === mintB);
+  assert.equal(tradeA.entryTime, t1, "risk first observed after t0 must not leak into the t0 entry decision");
+  assert.equal(tradeB.entryPrice, 2, "the highest-liquidity pair must be the deterministic primary snapshot");
+  const persisted = await db.prepare(
+    "SELECT COUNT(*) AS n FROM backtest_trades WHERE run_id=?",
+  ).bind(result.id).first();
+  assert.equal(persisted.n, 2, "every replay trade must be persisted");
 });
 
 test("wallet activity persistence uses tx_signature and is idempotent", async () => {
