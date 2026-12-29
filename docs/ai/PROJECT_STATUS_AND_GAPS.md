@@ -99,6 +99,29 @@ The supplied `memecoin-trading-compilation.pdf` is 120 pages and contains nine s
 
 The detailed extraction is preserved in `docs/ai/STRATEGY_RESEARCH.md`.
 
+## 6. Reconciliation of earlier repository audits and the master blueprint
+
+The 21-page `Solana_Degen_Radar_Master_Blueprint_2026-12-29.pdf` describes the intended product workflow: discover, investigate, verify, contextualise, decide, simulate and learn. It also defines the target workspaces (AI Analyst, Knowledge Base, Strategy Lab, Backtesting, Paper Trading, Live Swaps, Trade Journal and Performance/Risk) and an open-source-first stack. Its repository baseline section is historical: it records main at a 9 November 2026 commit and PR #4 as open. That Git state is superseded by the current main branch and the merged PRs listed above.
+
+The blueprint's model options (GPT-OSS via Groq or free OpenRouter models), embedding options and optional Helius tier are recommendations, not installed or verified integrations. No Groq/OpenRouter model adapter, embedding pipeline, source-ingestion knowledge base or evidence-grounded AI chat endpoint was found in the current repository. Spotify is a separate optional UI workspace; its OAuth/Premium/player flow is not part of the research evidence engine and has not been end-to-end verified.
+
+The older November repository audits contain multiple findings that are now fixed. Current-code reconciliation:
+
+| Earlier finding | Current state |
+|---|---|
+| Token-2022 TLV parser started at the wrong byte and read transfer-fee fields incorrectly | Fixed: parser uses the documented mint padding/account-type boundary and extension-specific fee offsets; tests cover extension decoding. |
+| LP burn verification used placeholder addresses | Fixed: current code checks the System Program and Incinerator addresses and resolves token-account owners before counting balances. |
+| D1 rate limiter had a SELECT/INSERT race and failed open on writes | Fixed for mutations: atomic upsert counters; mutation requests fail closed when D1/rate limiting is unavailable. Read-only requests still fail open. |
+| Idempotency was an in-memory cache and covered only paper buys | Fixed: D1-backed reservations bind identity, endpoint and payload hash; the Worker uses the reservation for state-changing requests when an idempotency key is supplied. |
+| Origin headers could pass authentication / arbitrary CORS reflection | Fixed: admin, internal and social-ingest authentication require separate configured secrets; CORS only reflects an allowed origin. |
+| Paper trading ignored independent sessions and partial-exit realised PnL | Fixed in current engine: session IDs are used and realised PnL is aggregated across open positions with partial exits as well as closed positions. |
+| Creator/holder snapshot methods were disconnected | Fixed: market ingestion calls creator resolution/profile persistence and holder snapshot/cluster persistence. |
+| Wallet activity ingestion was absent or used the wrong column | Fixed in PR #10: bounded recent activity writes through a deterministic, idempotent helper using the actual `tx_signature` column. Coverage remains sparse. |
+| Creator launch counts could be inflated by repeated scans | Repeated mint association is idempotent; PR #10 adds a regression test. |
+| UI assumed six token decimals | Fixed in current UI quote flow: it requests mint decimals and converts input/output amounts using the resolved decimal count. |
+
+Some older findings remain partially true and are listed below rather than being treated as resolved: limited wallet history, sparse supplemental transfer ingestion, incomplete SPL balance reconciliation in the live-swap UI, and wallet-account-change state cleanup.
+
 ## 6. Confirmed remaining technical gaps
 
 ### A. Runtime and data accumulation — blocking
