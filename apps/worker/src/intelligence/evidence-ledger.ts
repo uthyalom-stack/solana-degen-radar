@@ -141,8 +141,8 @@ export class EvidenceLedger {
     if (evidenceIds.length) {
       const placeholders = evidenceIds.map(() => "?").join(",");
       const linkedEvidence = await db.prepare(
-        `SELECT id,entity_type,entity_id,observed_at FROM evidence_events WHERE id IN (${placeholders})`,
-      ).bind(...evidenceIds).all<{ id: string; entity_type: string; entity_id: string; observed_at: string }>();
+        `SELECT id,entity_type,entity_id,observed_at,source_event_at FROM evidence_events WHERE id IN (${placeholders})`,
+      ).bind(...evidenceIds).all<{ id: string; entity_type: string; entity_id: string; observed_at: string; source_event_at: string | null }>();
       const rows = linkedEvidence.results || [];
       if (rows.length !== evidenceIds.length) {
         throw new Error("Feature snapshot references evidence that does not exist");
