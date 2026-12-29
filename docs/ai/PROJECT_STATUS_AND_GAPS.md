@@ -22,7 +22,7 @@ PR #10 adds the first historical feature reconstruction pipeline and fixes a rea
 | PR #7 | Closed/superseded | Its evidence-ledger changes were incorporated into the combined PR #8 review surface. |
 | PR #10 — historical feature reconstruction | Merged | Versioned point-in-time feature reconstruction, scheduled bounded batches, protected API endpoints, creator/funding feature links, wallet activity schema fix, provider smoke workflow and research documentation. |
 
-PR #10 is now merged as `e950b31ea29e645e24d44fb77c1780eb335b56d3`. The implementation code commit passed all 54 tests, typechecking and worker/web production builds. The last PR-head CI rerun on documentation-only commits was slow to complete; a fresh main-branch CI run was queued after merge.
+PR #10 is now merged as `e950b31ea29e645e24d44fb77c1780eb335b56d3`. The final PR head passed all 54 tests, typechecking and worker/web production builds in GitHub Actions run `52613071809`. A post-merge main-branch CI run was also started.
 
 ## 2. Live provider smoke test
 
