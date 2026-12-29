@@ -412,6 +412,10 @@ test("outcome labels require observations at or after the horizon and preserve i
     "SELECT * FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
   ).bind(MINT).first();
   assert.ok(revision);
+  const frozenEntries = await db.prepare(
+    "SELECT selected_entry_snapshot_ids_json FROM outcome_cohort_tokens WHERE mint=?",
+  ).bind(MINT).first();
+  assert.deepEqual(JSON.parse(frozenEntries.selected_entry_snapshot_ids_json), [`snap:${MINT}:${iso(base)}`]);
   assert.equal(revision.exit_snapshot_id, `snap:${MINT}:${iso(base + 3_600_000 + 90_000)}`);
   assert.ok(revision.exit_snapshot_id !== `snap:${MINT}:${iso(base + 3_600_000 - 30_000)}`);
   const evidence = JSON.parse(revision.evidence_json);
