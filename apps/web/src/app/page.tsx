@@ -133,6 +133,26 @@ type ProviderHealth = {
   details?: Record<string, unknown>;
 };
 
+type SplTokenBalance = {
+  mint: string;
+  rawAmount: string;
+  decimals: number;
+  tokenAccounts: number;
+};
+
+function formatRawTokenAmount(rawAmount: string, decimals: number): string {
+  try {
+    const amount = BigInt(rawAmount);
+    const scale = 10n ** BigInt(Math.max(0, Math.min(30, decimals)));
+    const whole = amount / scale;
+    if (decimals <= 0) return whole.toString();
+    const fraction = (amount % scale).toString().padStart(decimals, "0").replace(/0+$/, "");
+    return fraction ? whole.toString() + "." + fraction : whole.toString();
+  } catch {
+    return "Unavailable";
+  }
+}
+
 type BreakoutSignal = {
   id: string;
   mint: string;
@@ -368,6 +388,9 @@ export default function Home() {
   // Live Phantom & Jupiter Swap State
   const [phantomAddress, setPhantomAddress] = useState<string | null>(null);
   const [solBalance, setSolBalance] = useState<number | null>(null);
+  const [splBalances, setSplBalances] = useState<SplTokenBalance[]>([]);
+  const [walletBalancesBusy, setWalletBalancesBusy] = useState(false);
+  const [walletBalancesNotice, setWalletBalancesNotice] = useState("");
   const [liveSwapMint, setLiveSwapMint] = useState("");
   const [liveSwapAmount, setLiveSwapAmount] = useState("0.1");
   const [liveSwapDirection, setLiveSwapDirection] = useState<"buy" | "sell">("buy");
@@ -489,16 +512,25 @@ export default function Home() {
         setLiveQuote(null);
         setTxSignature(null);
         setTxStatus(null);
+        setSplBalances([]);
+        setWalletBalancesNotice("");
         if (publicKey) {
           const nextAddress = publicKey.toString();
           setPhantomAddress(nextAddress);
-          void fetchSolBalance(nextAddress, nextGeneration);
+          void fetchWalletBalances(nextAddress, nextGeneration);
         } else {
+          const activeProvider = walletProviderRef.current;
+          if (activeProvider) {
+            activeProvider.removeListener?.("accountChanged", accountChanged);
+            activeProvider.off?.("accountChanged", accountChanged);
+          }
           walletProviderRef.current = null;
           walletAccountHandlerRef.current = null;
           setPhantomAddress(null);
           setSolBalance(null);
+          setWalletBalancesBusy(false);
         }
+        setSwapExecuting(false);
       };
       walletAccountHandlerRef.current = accountChanged;
       provider.on("accountChanged", accountChanged);
@@ -507,7 +539,7 @@ export default function Home() {
       setTxSignature(null);
       setTxStatus(null);
       setPhantomAddress(addr);
-      await fetchSolBalance(addr, generation);
+      await fetchWalletBalances(addr, generation);
       if (generation === walletGenerationRef.current) {
         setMessage(`Connected Phantom: ${addr.slice(0, 4)}...${addr.slice(-4)}`);
       }
@@ -518,27 +550,88 @@ export default function Home() {
     }
   }
 
-  async function fetchSolBalance(addr: string, generation = walletGenerationRef.current) {
-    try {
-      const rpcRes = await fetch(customRpcUrl || "https://solana-rpc.publicnode.com", {
+  async function fetchWalletBalances(addr: string, generation = walletGenerationRef.current) {
+    setWalletBalancesBusy(true);
+    setWalletBalancesNotice("");
+    const rpcUrl = customRpcUrl || "https://solana-rpc.publicnode.com";
+    const rpc = async (method: string, params: unknown[]) => {
+      const response = await fetch(rpcUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "getBalance",
-          params: [addr, { commitment: "confirmed" }],
-        }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       });
-      if (!rpcRes.ok) throw new Error(`Balance RPC failed (${rpcRes.status})`);
-      const rpcData: any = await rpcRes.json();
-      if (rpcData?.error) throw new Error("Balance RPC returned an error");
-      const lamports = rpcData?.result?.value;
-      if (generation === walletGenerationRef.current) {
-        setSolBalance(lamports != null ? lamports / 1_000_000_000 : null);
+      if (!response.ok) throw new Error(`Balance RPC failed (${response.status})`);
+      const payload: any = await response.json();
+      if (payload?.error) throw new Error(payload.error.message || "Balance RPC returned an error");
+      return payload?.result;
+    };
+
+    const tokenPrograms = [
+      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    ];
+    try {
+      const [solResult, legacyResult, token2022Result] = await Promise.allSettled([
+        rpc("getBalance", [addr, { commitment: "confirmed" }]),
+        rpc("getTokenAccountsByOwner", [addr, { programId: tokenPrograms[0] }, { encoding: "jsonParsed", commitment: "confirmed" }]),
+        rpc("getTokenAccountsByOwner", [addr, { programId: tokenPrograms[1] }, { encoding: "jsonParsed", commitment: "confirmed" }]),
+      ]);
+      if (generation !== walletGenerationRef.current) return;
+
+      if (solResult.status === "fulfilled" && solResult.value?.value != null) {
+        setSolBalance(Number(solResult.value.value) / 1_000_000_000);
+      } else {
+        setSolBalance(null);
       }
-    } catch {
-      if (generation === walletGenerationRef.current) setSolBalance(null);
+
+      const successfulTokenReads = [legacyResult, token2022Result].filter(result => result.status === "fulfilled");
+      const balances = new Map<string, { raw: bigint; decimals: number; tokenAccounts: number }>();
+      for (const result of successfulTokenReads) {
+        if (result.status !== "fulfilled") continue;
+        for (const account of result.value?.value || []) {
+          const info = account?.account?.data?.parsed?.info;
+          const tokenAmount = info?.tokenAmount;
+          if (!info?.mint || tokenAmount?.amount == null) continue;
+          try {
+            const raw = BigInt(String(tokenAmount.amount));
+            const decimals = Number(tokenAmount.decimals);
+            if (raw <= 0n || !Number.isInteger(decimals) || decimals < 0 || decimals > 30) continue;
+            const existing = balances.get(info.mint);
+            balances.set(info.mint, {
+              raw: (existing?.raw || 0n) + raw,
+              decimals,
+              tokenAccounts: (existing?.tokenAccounts || 0) + 1,
+            });
+          } catch {}
+        }
+      }
+
+      setSplBalances(Array.from(balances.entries())
+        .map(([mint, value]) => ({
+          mint,
+          rawAmount: value.raw.toString(),
+          decimals: value.decimals,
+          tokenAccounts: value.tokenAccounts,
+        }))
+        .sort((a, b) => {
+          const left = BigInt(a.rawAmount);
+          const right = BigInt(b.rawAmount);
+          return left === right ? a.mint.localeCompare(b.mint) : left > right ? -1 : 1;
+        }));
+
+      if (successfulTokenReads.length === 0) {
+        setWalletBalancesNotice("SPL balances could not be read from this RPC endpoint.");
+      } else if (successfulTokenReads.length === 1) {
+        setWalletBalancesNotice("Partial SPL balance response: one token program could not be read.");
+      } else if (solResult.status === "rejected") {
+        setWalletBalancesNotice("SPL balances loaded, but the SOL balance request failed.");
+      }
+    } catch (error) {
+      if (generation === walletGenerationRef.current) {
+        setWalletBalancesNotice(error instanceof Error ? error.message : "Unable to refresh wallet balances.");
+      }
+    } finally {
+      if (generation === walletGenerationRef.current) setWalletBalancesBusy(false);
     }
   }
 
@@ -557,6 +650,9 @@ export default function Home() {
     } catch {}
     setPhantomAddress(null);
     setSolBalance(null);
+    setSplBalances([]);
+    setWalletBalancesNotice("");
+    setWalletBalancesBusy(false);
     setLiveQuote(null);
     setTxSignature(null);
     setTxStatus(null);
@@ -862,7 +958,7 @@ export default function Home() {
           if (operationGeneration === walletGenerationRef.current) {
             setTxStatus("confirmed");
             setMessage(`Swap confirmed on-chain. View on Solscan: https://solscan.io/tx/${signature}`);
-            await fetchSolBalance(signerAddress, operationGeneration);
+            await fetchWalletBalances(signerAddress, operationGeneration);
           }
           break;
         }
@@ -2119,6 +2215,31 @@ export default function Home() {
               </div>
             ) : (
               <div>
+                <div className="card" style={{ marginBottom: 14, padding: 14 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                    <strong>Wallet balances</strong>
+                    <button className="button outline" style={{ padding: "5px 10px", fontSize: 11 }} disabled={walletBalancesBusy} onClick={() => void fetchWalletBalances(phantomAddress)}>
+                      {walletBalancesBusy ? "Refreshing…" : "Refresh"}
+                    </button>
+                  </div>
+                  <div className="muted small" style={{ marginTop: 6 }}>
+                    SOL: {solBalance == null ? "Unavailable" : solBalance.toFixed(6)} · SPL token accounts include Token and Token-2022.
+                  </div>
+                  {walletBalancesNotice && <div className="muted tiny" style={{ marginTop: 6 }}>{walletBalancesNotice}</div>}
+                  {splBalances.length > 0 ? (
+                    <div style={{ display: "grid", gap: 7, marginTop: 10 }}>
+                      {splBalances.slice(0, 12).map(balance => (
+                        <div key={balance.mint} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 12 }}>
+                          <span className="font-mono">{balance.mint.slice(0, 6)}…{balance.mint.slice(-5)}</span>
+                          <span>{formatRawTokenAmount(balance.rawAmount, balance.decimals)} <span className="muted">· {balance.tokenAccounts} account{balance.tokenAccounts === 1 ? "" : "s"}</span></span>
+                        </div>
+                      ))}
+                      {splBalances.length > 12 && <div className="muted tiny">Showing 12 of {splBalances.length} token mints.</div>}
+                    </div>
+                  ) : (
+                    <div className="muted tiny" style={{ marginTop: 8 }}>{walletBalancesBusy ? "Loading token balances…" : "No non-zero SPL token balances returned."}</div>
+                  )}
+                </div>
                 <div className="trade-form">
                   <label>
                     Token Mint to Swap
