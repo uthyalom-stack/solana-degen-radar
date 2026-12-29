@@ -534,3 +534,65 @@ test("worker API exposes health, token, session and creator routes", async () =>
   assert.equal(creatorRows[0].address, WALLET);
   assert.equal(Number(creatorRows[0].observed_tokens), 1);
 });
+
+
+import { EvidenceLedger } from "../src/intelligence/evidence-ledger.ts";
+
+test("canonical evidence ledger is idempotent, timestamped and append-only", async () => {
+  const db = createDatabase();
+  const input = {
+    entityType: "token",
+    entityId: MINT,
+    evidenceFamily: "market",
+    evidenceType: "pool_observation",
+    provider: "test-provider",
+    sourceRecordId: "pool:123",
+    sourceEventAt: "2026-12-29T10:00:00.000Z",
+    observedAt: "2026-12-29T10:00:05.000Z",
+    payload: { liquidityUsd: 12000, priceUsd: null, missing: { priceUsd: "not_returned" } },
+    schemaVersion: "1",
+    parserVersion: "test-1",
+    qualityStatus: "observed",
+    confidenceClass: "moderate",
+    confidenceReason: "Synthetic integration fixture",
+    idempotencyKey: "test-provider:pool:123:2026-12-29T10:00:05Z",
+  };
+  const first = await EvidenceLedger.record(db, input);
+  const duplicate = await EvidenceLedger.record(db, { ...input, payload: { liquidityUsd: 99999 } });
+  assert.equal(first.inserted, true);
+  assert.equal(duplicate.inserted, false);
+  assert.equal(duplicate.id, first.id);
+  assert.equal(duplicate.payloadHash, first.payloadHash);
+
+  const stored = await db.prepare("SELECT * FROM evidence_events WHERE id=?").bind(first.id).first();
+  assert.equal(stored.source_event_at, "2026-12-29T10:00:00.000Z");
+  assert.equal(stored.observed_at, "2026-12-29T10:00:05.000Z");
+  assert.ok(stored.ingested_at);
+  assert.throws(() => db.db.prepare("UPDATE evidence_events SET payload_json='{}' WHERE id=?").run(first.id), /append-only/);
+  assert.throws(() => db.db.prepare("DELETE FROM evidence_events WHERE id=?").run(first.id), /append-only/);
+});
+
+test("point-in-time feature snapshots reject future evidence and cannot be rewritten", async () => {
+  const db = createDatabase();
+  const input = {
+    entityType: "token",
+    entityId: MINT,
+    assessmentAt: "2026-12-29T10:05:00.000Z",
+    sourceCutoffAt: "2026-12-29T10:00:00.000Z",
+    featureSetVersion: "baseline-v1",
+    featureValues: { liquidityUsd: 12000, priceUsd: null },
+    missingness: { priceUsd: "provider_omitted" },
+    coverage: { market: "partial", wallet: "unknown" },
+    evidenceIds: [],
+  };
+  const first = await EvidenceLedger.snapshotFeatures(db, input);
+  const duplicate = await EvidenceLedger.snapshotFeatures(db, { ...input, featureValues: { liquidityUsd: 1 } });
+  assert.equal(first.inserted, true);
+  assert.equal(duplicate.inserted, false);
+  assert.equal(duplicate.id, first.id);
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...input, sourceCutoffAt: "2026-12-29T10:06:00.000Z", assessmentAt: "2026-12-29T10:05:00.000Z" }),
+    /cannot be later/,
+  );
+  assert.throws(() => db.db.prepare("UPDATE point_in_time_feature_snapshots SET feature_values_json='{}' WHERE id=?").run(first.id), /append-only/);
+});
