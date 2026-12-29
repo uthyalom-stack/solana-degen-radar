@@ -141,7 +141,7 @@ type SplTokenBalance = {
 };
 
 function addRawTokenAmounts(left: string, right: string): string {
-  if (!/^\\d+$/.test(left) || !/^\\d+$/.test(right)) return "0";
+  if (!/^\d+$/.test(left) || !/^\d+$/.test(right)) return "0";
   let carry = 0;
   let result = "";
   let i = left.length - 1;
@@ -151,18 +151,18 @@ function addRawTokenAmounts(left: string, right: string): string {
     result = String(sum % 10) + result;
     carry = Math.floor(sum / 10);
   }
-  return result.replace(/^0+(?=\\d)/, "");
+  return result.replace(/^0+(?=\d)/, "");
 }
 
 function compareRawTokenAmounts(left: string, right: string): number {
-  const a = left.replace(/^0+(?=\\d)/, "");
-  const b = right.replace(/^0+(?=\\d)/, "");
+  const a = left.replace(/^0+(?=\d)/, "");
+  const b = right.replace(/^0+(?=\d)/, "");
   if (a.length !== b.length) return a.length > b.length ? 1 : -1;
   return a === b ? 0 : a > b ? 1 : -1;
 }
 
 function formatRawTokenAmount(rawAmount: string, decimals: number): string {
-  if (!/^\\d+$/.test(rawAmount) || !Number.isInteger(decimals) || decimals < 0 || decimals > 30) return "Unavailable";
+  if (!/^\d+$/.test(rawAmount) || !Number.isInteger(decimals) || decimals < 0 || decimals > 30) return "Unavailable";
   if (decimals === 0) return rawAmount;
   const padded = rawAmount.padStart(decimals + 1, "0");
   const whole = padded.slice(0, -decimals);
@@ -612,7 +612,7 @@ export default function Home() {
           try {
             const raw = String(tokenAmount.amount);
             const decimals = Number(tokenAmount.decimals);
-            if (!/^\\d+$/.test(raw) || /^0+$/.test(raw) || !Number.isInteger(decimals) || decimals < 0 || decimals > 30) continue;
+            if (!/^\d+$/.test(raw) || /^0+$/.test(raw) || !Number.isInteger(decimals) || decimals < 0 || decimals > 30) continue;
             const existing = balances.get(info.mint);
             balances.set(info.mint, {
               raw: addRawTokenAmounts(existing?.raw || "0", raw),
