@@ -64,6 +64,21 @@ CREATE INDEX IF NOT EXISTS idx_outcome_revisions_latest
   ON outcome_label_revisions(mint, entry_observed_at DESC, horizon, revision DESC);
 CREATE INDEX IF NOT EXISTS idx_outcome_revisions_mint_horizon
   ON outcome_label_revisions(mint, horizon, status, entry_observed_at DESC);
+
+-- Preserve labels created before this migration as immutable revision 1 records.
+INSERT OR IGNORE INTO outcome_label_revisions
+  (id,mint,entry_observed_at,horizon,revision,entry_snapshot_id,exit_snapshot_id,
+   entry_price_usd,exit_price_usd,forward_return_pct,mfe_pct,mae_pct,entry_liquidity_usd,
+   exit_liquidity_usd,liquidity_adjusted_return_pct,status,source_cutoff_at,computed_at,
+   evidence_json,content_hash,supersedes_revision_id)
+SELECT
+  'legacy-revision:'||id,mint,entry_observed_at,horizon,1,
+  COALESCE(json_extract(evidence_json,'$.entrySnapshotId'),'legacy-entry:'||id),
+  json_extract(evidence_json,'$.exitSnapshotId'),
+  entry_price_usd,exit_price_usd,forward_return_pct,mfe_pct,mae_pct,NULL,
+  exit_liquidity_usd,liquidity_adjusted_return_pct,status,computed_at,computed_at,
+  evidence_json,'legacy:'||id,NULL
+FROM outcome_labels;
 CREATE TRIGGER IF NOT EXISTS trg_outcome_label_revisions_no_update
 BEFORE UPDATE ON outcome_label_revisions BEGIN
   SELECT RAISE(ABORT, 'outcome_label_revisions are append-only');
