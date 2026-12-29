@@ -5,6 +5,37 @@ const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 
 export class WalletIntelligenceEngine {
+  /** Persist one wallet/token activity using the migrated tx_signature column and a deterministic ID. */
+  static async recordWalletActivity(
+    db: D1Database,
+    input: {
+      walletAddress: string;
+      mint: string;
+      activityType: string;
+      signature: string;
+      observedAt: string;
+      amountTokens?: number | null;
+      amountUsd?: number | null;
+    },
+  ): Promise<boolean> {
+    const activityId = `wa:${input.signature}:${input.walletAddress}:${input.mint}`;
+    const result = await db.prepare(
+      `INSERT OR IGNORE INTO wallet_activities
+       (id,wallet_address,mint,activity_type,amount_tokens,amount_usd,tx_signature,observed_at)
+       VALUES (?,?,?,?,?,?,?,?)`,
+    ).bind(
+      activityId,
+      input.walletAddress,
+      input.mint,
+      input.activityType,
+      input.amountTokens ?? null,
+      input.amountUsd ?? null,
+      input.signature,
+      input.observedAt,
+    ).run();
+    return Number(result.meta?.changes || 0) > 0;
+  }
+
   /**
    * Record or update creator profile based on on-chain launch observation
    */
