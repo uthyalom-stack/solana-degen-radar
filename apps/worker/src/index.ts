@@ -168,6 +168,31 @@ async function runMarketScan(env: Env) {
       await recordDiscoveryEvidence(env.DB,item.mint,"raw_rpc",item.signature,"mint_initialization","confirmed",{
         signature:item.signature,slot:item.slot,tokenProgram:item.tokenProgram,decimals:item.decimals,mintAuthority:item.mintAuthority
       },observedAt);
+      await EvidenceLedger.record(env.DB, {
+        entityType: "token",
+        entityId: item.mint,
+        evidenceFamily: "creator",
+        evidenceType: "mint_initialization_observation",
+        provider: "solana_rpc",
+        sourceRecordId: item.signature,
+        sourceEventAt: item.blockTime ? new Date(item.blockTime * 1000).toISOString() : null,
+        observedAt: now(),
+        payload: {
+          signature: item.signature,
+          slot: item.slot,
+          tokenProgram: item.tokenProgram,
+          decimals: item.decimals,
+          mintAuthority: item.mintAuthority,
+          discoveryMethod: "bounded_recent_mint_initialization_scan",
+          historyCompleteness: "bounded_recent_window",
+        },
+        schemaVersion: "1",
+        parserVersion: "solana-mint-init-v1",
+        qualityStatus: "observed",
+        confidenceClass: "confirmed",
+        confidenceReason: "A successful mint-initialization observation was returned by the configured Solana RPC; the bounded scan is not a complete historical index.",
+        idempotencyKey: `mint-init:solana-rpc:${item.signature}`,
+      });
     }
 
     const geckoClient = new GeckoTerminalClient(env);
@@ -457,6 +482,65 @@ async function runMarketScan(env: Env) {
           } catch {
             // A failed enrichment leaves security fields unknown rather than passing.
           }
+        }
+
+        if (idx < 10) {
+          const securityProvider = rugReports.has(mint) ? "rugcheck" : "solana_rpc";
+          await EvidenceLedger.record(env.DB, {
+            entityType: "token",
+            entityId: mint,
+            evidenceFamily: "security",
+            evidenceType: "token_security_holder_snapshot",
+            provider: securityProvider,
+            sourceRecordId: rugReports.has(mint) ? `rugcheck:${mint}` : `mint-security:${mint}`,
+            sourceEventAt: null,
+            observedAt: observed,
+            payload: {
+              mintSecurity,
+              holderCount: holderInfo.holderCount,
+              top10HolderPercent: holderInfo.top10HolderPercent,
+              totalSupply: holderInfo.totalSupply ?? null,
+              lpLockedPercent,
+              creatorHolderPercent,
+              creatorAddress,
+              creatorConfidence,
+              coverage: {
+                mintSecurity: mintSecurity !== null,
+                holderConcentration: holderInfo.top10HolderPercent !== null || holderInfo.holderCount !== null,
+                lpLock: lpLockedPercent !== null,
+                creatorBalance: creatorHolderPercent !== null,
+              },
+              caveat: "Third-party indexed security and holder data can be incomplete or delayed; missing values remain unknown and are not interpreted as safe.",
+            },
+            schemaVersion: "1",
+            parserVersion: securityProvider === "rugcheck" ? "rugcheck-token-report-v1" : "solana-rpc-token-security-v1",
+            qualityStatus: "observed",
+            confidenceClass: "moderate",
+            confidenceReason: "Point-in-time security and holder fields were collected from the named provider; coverage and provider limitations are retained separately.",
+            idempotencyKey: `security:${securityProvider}:${mint}:${observed}`,
+          });
+          await EvidenceLedger.record(env.DB, {
+            entityType: "token",
+            entityId: mint,
+            evidenceFamily: "execution_route",
+            evidenceType: "sellability_probe",
+            provider: "jupiter",
+            sourceRecordId: `sellability:${mint}:${observed}`,
+            sourceEventAt: null,
+            observedAt: observed,
+            payload: {
+              isSellable: sellability.isSellable,
+              status: sellability.status,
+              detail: sellability.detail ?? null,
+              caveat: "This is a bounded quote/probe observation at one size and time, not a guarantee of executable fills or future sellability.",
+            },
+            schemaVersion: "1",
+            parserVersion: "sellability-probe-v1",
+            qualityStatus: sellability.status === "unverified" ? "unavailable" : "observed",
+            confidenceClass: sellability.status === "route_available" ? "moderate" : "unknown",
+            confidenceReason: "A point-in-time sellability probe was run; unverified and unavailable results are not treated as proof of a honeypot or safe exit.",
+            idempotencyKey: `sellability:jupiter:${mint}:${observed}`,
+          });
         }
 
         const ageHours = pair.pairCreatedAt ? (Date.now() - pair.pairCreatedAt) / 3600000 : null;
@@ -789,6 +873,35 @@ async function ingestSocialObservations(
 
     const lower = obs.text.toLowerCase();
     const { mints, tickers } = extractSocialEntities(obs.text);
+    const socialCapturedAt = now();
+    const socialProvider = obs.source.split(":")[0].slice(0, 100);
+    const socialRecordId = obs.sourceId.slice(0, 300);
+    await EvidenceLedger.record(db, {
+      entityType: "social_post",
+      entityId: socialRecordId,
+      evidenceFamily: "social",
+      evidenceType: "public_post_observation",
+      provider: socialProvider,
+      sourceRecordId: socialRecordId,
+      sourceEventAt: observed,
+      observedAt: socialCapturedAt,
+      payload: {
+        source: obs.source,
+        sourceId: socialRecordId,
+        text: obs.text.slice(0, 2000),
+        url: obs.url || null,
+        metrics: obs.metrics || {},
+        exactMintMatches: mints,
+        tickerMatches: tickers,
+        associationCaveat: "A public post or ticker mention is not proof of token endorsement, creator ownership, or independent corroboration.",
+      },
+      schemaVersion: "1",
+      parserVersion: "social-post-v1",
+      qualityStatus: "observed",
+      confidenceClass: "moderate",
+      confidenceReason: "A provider returned a public post observation; post authenticity, authorship and token association are separately assessed.",
+      idempotencyKey: `social-post:${obs.source.slice(0, 80)}:${socialRecordId}:${socialCapturedAt}`,
+    });
     const recordExactMintSocialEvidence = async (mint: string) => {
       const known = await db.prepare("SELECT mint FROM tokens WHERE mint=?").bind(mint).first<any>();
       if (!known) return;
