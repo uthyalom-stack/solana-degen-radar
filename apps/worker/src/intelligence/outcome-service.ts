@@ -82,7 +82,7 @@ export class OutcomeService {
     let cohortRows = afterCursor.results || [];
     if (cohortRows.length < limitTokens) {
       const wrapped = await db.prepare(
-        `SELECT c.mint,c.status,c.first_seen_at,c.last_evaluated_at
+        `SELECT c.mint,c.status,c.first_seen_at,c.last_evaluated_at,c.selected_entry_snapshot_ids_json
          FROM outcome_cohort_tokens c WHERE ${eligible} AND c.mint<=?
          ORDER BY c.mint LIMIT ?`,
       ).bind(stamp,lastMint,limitTokens-cohortRows.length).all<any>();
