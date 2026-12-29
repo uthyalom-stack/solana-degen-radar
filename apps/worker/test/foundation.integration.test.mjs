@@ -857,12 +857,24 @@ test("worker API exposes health, token, session and creator routes", async () =>
     "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='token' AND entity_id=? AND evidence_family='social'",
   ).bind(MINT).first();
   assert.equal(socialEvidenceFirst.n, 1);
+  const postEvidenceFirst = await db.prepare(
+    "SELECT provider,source_record_id,source_event_at,observed_at,payload_json FROM evidence_events WHERE entity_type='social_post' AND entity_id=? AND evidence_family='social'",
+  ).bind(socialEvent.sourceId).first();
+  assert.equal(postEvidenceFirst.provider, "x");
+  assert.equal(postEvidenceFirst.source_record_id, socialEvent.sourceId);
+  assert.equal(postEvidenceFirst.source_event_at, new Date(socialEvent.observedAt).toISOString());
+  assert.ok(postEvidenceFirst.observed_at);
+  assert.equal(JSON.parse(postEvidenceFirst.payload_json).exactMintMatches[0], MINT);
   await new Promise(resolve => setTimeout(resolve, 3));
   assert.equal((await socialIngest()).status, 201);
   const socialEvidenceRepeated = await db.prepare(
     "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='token' AND entity_id=? AND evidence_family='social'",
   ).bind(MINT).first();
   assert.equal(socialEvidenceRepeated.n, 2, "repeated polls preserve a second time-stamped social observation");
+  const postEvidenceRepeated = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='social_post' AND entity_id=? AND evidence_family='social'",
+  ).bind(socialEvent.sourceId).first();
+  assert.equal(postEvidenceRepeated.n, 2, "each provider poll is retained as a separate observed-time snapshot");
 
   const tokens = await worker.fetch(new Request("https://radar.test/api/tokens"), testEnv, { waitUntil() {}, passThroughOnException() {} });
   assert.equal(tokens.status, 200);
