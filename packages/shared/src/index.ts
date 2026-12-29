@@ -406,6 +406,11 @@ export interface BacktestResult {
     bestTradePct: number;
     worstTradePct: number;
     avgHoldingHours: number;
+    datasetSnapshotCount?: number;
+    availableDatasetSnapshotCount?: number;
+    datasetTruncated?: number;
+    snapshotsMissingRequiredSignals?: number;
+    executionEvidenceComplete?: number;
   };
 }
 
@@ -1163,12 +1168,17 @@ export function runBacktestSimulation(
     for (let i = 0; i < list.length; i++) {
       const snap = list[i];
       const p = snap.priceUsd;
-      const momentum = snap.momentumScore ?? 50;
-      const risk = snap.riskScore ?? 50;
+      const momentum = snap.momentumScore;
+      const risk = snap.riskScore;
 
       if (!inPosition) {
-        // Entry rule: momentum above threshold and risk score below maximum
-        if (momentum >= config.minMomentum && risk <= config.maxRiskScore && cash >= config.tradeSizeUsd) {
+        // Missing signal data is unknown, not a neutral score. Never enter on imputed defaults.
+        if (
+          momentum != null && Number.isFinite(momentum) &&
+          risk != null && Number.isFinite(risk) &&
+          momentum >= config.minMomentum && risk <= config.maxRiskScore &&
+          cash >= config.tradeSizeUsd
+        ) {
           const effectiveSlippage = config.slippageBps / 10000;
           const feeRate = config.feeBps / 10000;
           entryPrice = p * (1 + effectiveSlippage);
