@@ -513,6 +513,7 @@ export default function Home() {
         setTxSignature(null);
         setTxStatus(null);
         setSplBalances([]);
+        setSolBalance(null);
         setWalletBalancesNotice("");
         if (publicKey) {
           const nextAddress = publicKey.toString();
@@ -530,7 +531,6 @@ export default function Home() {
           setSolBalance(null);
           setWalletBalancesBusy(false);
         }
-        setSwapExecuting(false);
       };
       walletAccountHandlerRef.current = accountChanged;
       provider.on("accountChanged", accountChanged);
@@ -656,7 +656,6 @@ export default function Home() {
     setLiveQuote(null);
     setTxSignature(null);
     setTxStatus(null);
-    setSwapExecuting(false);
     setMessage("Phantom wallet disconnected");
   }
 
