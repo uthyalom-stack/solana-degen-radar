@@ -460,6 +460,38 @@ test("outcome labels require observations at or after the horizon and preserve i
   assert.match(summary.calibrationNotice, /100 distinct mints/i);
 });
 
+test("cohort cursor wrap preserves previously frozen entry snapshots", async () => {
+  const db = createDatabase();
+  const mintA = "CohortFreezeA";
+  const mintB = "CohortFreezeB";
+  const base = Date.now() - 3 * 3600_000;
+  const iso = ms => new Date(ms).toISOString();
+  await insertToken(db,mintA,{firstSeenAt:iso(base)});
+  await insertToken(db,mintB,{firstSeenAt:iso(base)});
+  for (const mint of [mintA,mintB]) {
+    await insertSnapshot(db,mint,iso(base),0.001,10000);
+    await insertSnapshot(db,mint,iso(base+2*3600_000),0.0015,9000);
+  }
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:1,entriesPerMint:1,horizons:["1h"]});
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:1,entriesPerMint:1,horizons:["1h"]});
+  const before = await db.prepare(
+    "SELECT selected_entry_snapshot_ids_json FROM outcome_cohort_tokens WHERE mint=?",
+  ).bind(mintA).first();
+  assert.deepEqual(JSON.parse(before.selected_entry_snapshot_ids_json),[`snap:${mintA}:${iso(base)}`]);
+  await insertSnapshot(db,mintA,iso(base-3600_000),0.0008,12000);
+  await db.prepare("UPDATE outcome_cohort_tokens SET next_evaluation_at=? WHERE mint=?")
+    .bind(new Date(Date.now()-1000).toISOString(),mintA).run();
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:1,entriesPerMint:1,horizons:["1h"]});
+  const after = await db.prepare(
+    "SELECT selected_entry_snapshot_ids_json FROM outcome_cohort_tokens WHERE mint=?",
+  ).bind(mintA).first();
+  assert.deepEqual(JSON.parse(after.selected_entry_snapshot_ids_json),JSON.parse(before.selected_entry_snapshot_ids_json));
+  const label = await db.prepare(
+    "SELECT entry_observed_at FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
+  ).bind(mintA).first();
+  assert.equal(label.entry_observed_at,iso(base));
+});
+
 test("outcome cohort cursor advances across the full token registry without starvation", async () => {
   const db = createDatabase();
   const mints = Array.from({ length: 22 }, (_, index) => `CohortToken${String(index).padStart(2,"0")}`);
