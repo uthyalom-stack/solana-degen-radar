@@ -20,7 +20,7 @@ Turn stored market snapshots and canonical evidence events into immutable, repro
 - **Market:** price, liquidity, volume windows, market cap, FDV, momentum, buy/sell counts and pair age.
 - **Security:** mint/freeze authority, holder count, top-10 concentration, LP-lock and creator-holder fields when a time-valid security snapshot exists.
 - **Execution:** point-in-time Jupiter sellability probe status at the tested size/time.
-- **Creator:** mint-initialization signature, slot and mint authority at initialization. The fee payer is not inferred from mint authority; creator fee-payer attribution remains null in this feature set until a time-valid creator-resolution event is added to the ledger.
+- **Creator:** mint-initialization signature, slot and mint authority at initialization, plus creator fee-payer/address and bounded funding-edge observations when a time-valid creator-resolution event and wallet funding evidence exist. The fee payer is not inferred from mint authority and is never presented as proof of beneficial ownership.
 - **Social:** exact-mint mention count and distinct provider/platform count in the preceding 24 hours. Authors and narrative associations are not counted as independent providers.
 - **Launch/on-chain:** observed launchpad events, monitored program interactions, Jito tip-transfer indicators and bridge-program interactions, with the same conservative interpretation as their source evidence.
 
@@ -44,5 +44,5 @@ The Worker cron attempts up to 25 unprocessed historical snapshots per five-minu
 - Legacy market snapshots do not consistently retain the original upstream market aggregator identity; reconstructed market evidence is therefore attributed to the storage pipeline, not an invented provider.
 - The current dataset contains only snapshots and evidence actually captured and retained by this repository. It cannot recreate missing pre-deployment history, complete historical social feeds, every token that never entered discovery, full pool reserves, or executable fills.
 - Market-pair selection uses the highest-liquidity pair observed at a timestamp. Multi-pool aggregation and pool migration continuity need a later dedicated feature-set version.
-- The creator fee payer, transaction-level unique buyers, complete wallet funding trees and actual historical swap fills are not asserted by this feature set.
+- Complete wallet funding trees, transaction-level unique buyers and actual historical swap fills are not asserted by this feature set. Creator/funder features remain bounded by the recorded RPC history and observed resolution time.
 - No model training, calibration approval, probability exposure, autonomous trading or live swap execution is enabled by reconstruction.
