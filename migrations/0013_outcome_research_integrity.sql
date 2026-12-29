@@ -35,6 +35,15 @@ CREATE INDEX IF NOT EXISTS idx_outcome_cohort_queue
 CREATE INDEX IF NOT EXISTS idx_outcome_cohort_first_seen
   ON outcome_cohort_tokens(first_seen_at, mint);
 
+CREATE TABLE IF NOT EXISTS outcome_cohort_cursors (
+  cursor_id TEXT PRIMARY KEY,
+  last_mint TEXT,
+  last_advanced_at TEXT NOT NULL,
+  processed_batches INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO outcome_cohort_cursors(cursor_id,last_mint,last_advanced_at,processed_batches)
+VALUES ('forward-outcome-labels',NULL,CURRENT_TIMESTAMP,0);
+
 CREATE TABLE IF NOT EXISTS outcome_label_revisions (
   id TEXT PRIMARY KEY,
   mint TEXT NOT NULL REFERENCES tokens(mint) ON DELETE CASCADE,
