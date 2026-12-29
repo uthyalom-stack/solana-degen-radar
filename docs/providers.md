@@ -42,3 +42,10 @@ The trading terminal includes a client-side Spotify music player integration in 
 - **Client-Side OAuth (PKCE):** Users supply their public Spotify Client ID in Terminal Settings to initiate authorization against `accounts.spotify.com/authorize` with scopes `streaming user-read-email user-read-private user-modify-playback-state user-read-playback-state`.
 - **Premium Constraint:** Audio streaming directly in the browser via Spotify's Web Playback SDK strictly requires an active Spotify Premium subscription according to Spotify developer terms.
 - **Fallback Mode:** For non-premium users, the integration controls active external Spotify sessions (desktop client, mobile app, or Spotify Connect devices) via the Spotify Web API.
+
+
+## Canonical evidence ledger
+
+Provider observations that are actually collected are appended to the canonical `evidence_events` ledger. Market snapshots are reconstructed into the ledger for historical feature building; older snapshots may not preserve exact upstream aggregator attribution. Security/holder snapshots, Jupiter sellability probes, mint initialization, PumpPortal launch events, public social posts, exact-mint social observations and selected on-chain program interactions retain their source/provider labels and time semantics.
+
+A passing CI suite proves adapter and ledger behaviour against test fixtures; it does not prove that production credentials are configured or that a live Worker can reach a provider. Use the provider health endpoint in the intended runtime and record last-success time, response status, latency, and provider-specific coverage before marking a provider live.
