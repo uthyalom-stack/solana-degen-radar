@@ -406,6 +406,11 @@ export interface BacktestResult {
     bestTradePct: number;
     worstTradePct: number;
     avgHoldingHours: number;
+    datasetSnapshotCount?: number;
+    availableDatasetSnapshotCount?: number;
+    datasetTruncated?: number;
+    snapshotsMissingRequiredSignals?: number;
+    executionEvidenceComplete?: number;
   };
 }
 
@@ -1123,7 +1128,10 @@ export function estimateTokenSurvival(
   };
 }
 
-/** Execute a deterministic historical backtest simulation */
+/** Execute a deterministic globally chronological portfolio replay.
+ * Missing momentum/risk inputs are unknown, not neutral scores.
+ * This snapshot-only simulator does not establish executable pool-level fills.
+ */
 export function runBacktestSimulation(
   snapshots: Array<{
     mint: string;
@@ -1135,150 +1143,155 @@ export function runBacktestSimulation(
   }>,
   config: BacktestConfig
 ): BacktestResult {
-  const runId = `bt-${Date.now()}`;
-  let cash = config.initialCapitalUsd;
-  let peakCapital = cash;
-  let maxDrawdown = 0;
-
-  const trades: BacktestTradeResult[] = [];
-
-  // Group snapshots by token mint and sort chronologically
-  const mintMap = new Map<string, Array<{ observedAt: string; priceUsd: number; momentumScore?: number; riskScore?: number }>>();
-  for (const s of snapshots) {
-    if (!s.priceUsd || s.priceUsd <= 0) continue;
-    const list = mintMap.get(s.mint) || [];
-    list.push(s);
-    mintMap.set(s.mint, list);
+  if (!Number.isFinite(config.initialCapitalUsd) || config.initialCapitalUsd <= 0) {
+    throw new RangeError("Initial capital must be a positive finite amount.");
+  }
+  if (!Number.isFinite(config.tradeSizeUsd) || config.tradeSizeUsd <= 0 || config.tradeSizeUsd > config.initialCapitalUsd) {
+    throw new RangeError("Trade size must be positive and no greater than initial capital.");
+  }
+  if (!Number.isFinite(config.slippageBps) || config.slippageBps < 0 || config.slippageBps >= 10000) {
+    throw new RangeError("Slippage must be between 0 and 10,000 basis points.");
+  }
+  if (!Number.isFinite(config.feeBps) || config.feeBps < 0 || config.feeBps >= 10000) {
+    throw new RangeError("Fees must be between 0 and 10,000 basis points.");
+  }
+  if (!Number.isFinite(config.maxHoldingHours) || config.maxHoldingHours <= 0) {
+    throw new RangeError("Maximum holding time must be positive.");
   }
 
-  for (const [mint, list] of mintMap.entries()) {
-    list.sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt));
+  type Snapshot = {
+    mint: string;
+    symbol: string;
+    observedAt: string;
+    timestamp: number;
+    priceUsd: number;
+    momentumScore?: number;
+    riskScore?: number;
+  };
+  type Position = {
+    mint: string;
+    symbol: string;
+    entryTime: string;
+    entryTimestamp: number;
+    entryPrice: number;
+    allocatedCapital: number;
+    quantity: number;
+  };
 
-    let inPosition = false;
-    let entryPrice = 0;
-    let entryTime = "";
-    let allocatedCapital = 0;
-    let positionQty = 0;
+  const ordered: Snapshot[] = snapshots
+    .filter(s => Boolean(s.mint) && Number.isFinite(s.priceUsd) && s.priceUsd > 0 && Number.isFinite(Date.parse(s.observedAt)))
+    .map(s => ({
+      mint: s.mint,
+      symbol: s.symbol || s.mint.slice(0, 6).toUpperCase(),
+      observedAt: s.observedAt,
+      timestamp: Date.parse(s.observedAt),
+      priceUsd: s.priceUsd,
+      momentumScore: Number.isFinite(s.momentumScore) ? s.momentumScore : undefined,
+      riskScore: Number.isFinite(s.riskScore) ? s.riskScore : undefined,
+    }))
+    .sort((a, b) => a.timestamp - b.timestamp || a.mint.localeCompare(b.mint));
 
-    for (let i = 0; i < list.length; i++) {
-      const snap = list[i];
-      const p = snap.priceUsd;
-      const momentum = snap.momentumScore ?? 50;
-      const risk = snap.riskScore ?? 50;
+  const runId = "bt-" + Date.now();
+  let cash = config.initialCapitalUsd;
+  let peakEquity = config.initialCapitalUsd;
+  let maxDrawdown = 0;
+  const trades: BacktestTradeResult[] = [];
+  const positions = new Map<string, Position>();
+  const latestPrices = new Map<string, number>();
+  const lastSnapshotByMint = new Map<string, Snapshot>();
+  const feeRate = config.feeBps / 10000;
+  const slippageRate = config.slippageBps / 10000;
 
-      if (!inPosition) {
-        // Entry rule: momentum above threshold and risk score below maximum
-        if (momentum >= config.minMomentum && risk <= config.maxRiskScore && cash >= config.tradeSizeUsd) {
-          const effectiveSlippage = config.slippageBps / 10000;
-          const feeRate = config.feeBps / 10000;
-          entryPrice = p * (1 + effectiveSlippage);
-          allocatedCapital = config.tradeSizeUsd;
-          const netUsd = allocatedCapital * (1 - feeRate);
-          positionQty = netUsd / entryPrice;
-          entryTime = snap.observedAt;
-          cash -= allocatedCapital;
-          inPosition = true;
-        }
-      } else {
-        // Evaluate exit rules
-        const holdingHours = (Date.parse(snap.observedAt) - Date.parse(entryTime)) / 3600000;
-        const priceReturnPct = ((p - entryPrice) / entryPrice) * 100;
+  const updateDrawdown = () => {
+    const equity = cash + Array.from(positions.values()).reduce(
+      (sum, position) => sum + position.quantity * (latestPrices.get(position.mint) || position.entryPrice),
+      0,
+    );
+    if (equity > peakEquity) peakEquity = equity;
+    if (peakEquity > 0) maxDrawdown = Math.max(maxDrawdown, ((peakEquity - equity) / peakEquity) * 100);
+  };
 
-        let shouldExit = false;
-        let exitReason: "take_profit" | "stop_loss" | "time_expired" | "signal_exit" = "time_expired";
+  const closePosition = (
+    position: Position,
+    snapshot: Snapshot,
+    exitReason: BacktestTradeResult["exitReason"],
+  ) => {
+    const fillPrice = snapshot.priceUsd * (1 - slippageRate);
+    const netProceeds = position.quantity * fillPrice * (1 - feeRate);
+    const pnlUsd = netProceeds - position.allocatedCapital;
+    const pnlPct = position.allocatedCapital > 0 ? (pnlUsd / position.allocatedCapital) * 100 : 0;
+    cash += netProceeds;
+    positions.delete(position.mint);
+    trades.push({
+      id: "trade-" + position.mint + "-" + trades.length,
+      mint: position.mint,
+      symbol: position.symbol,
+      entryTime: position.entryTime,
+      exitTime: snapshot.observedAt,
+      entryPrice: position.entryPrice,
+      exitPrice: fillPrice,
+      pnlUsd: Number(pnlUsd.toFixed(2)),
+      pnlPct: Number(pnlPct.toFixed(2)),
+      holdingHours: Number(Math.max(0, (snapshot.timestamp - position.entryTimestamp) / 3600000).toFixed(2)),
+      exitReason,
+      signalType: "momentum_breakout",
+    });
+  };
 
-        if (priceReturnPct >= config.takeProfitPct) {
-          shouldExit = true;
-          exitReason = "take_profit";
-        } else if (priceReturnPct <= config.stopLossPct) {
-          shouldExit = true;
-          exitReason = "stop_loss";
-        } else if (holdingHours >= config.maxHoldingHours) {
-          shouldExit = true;
-          exitReason = "time_expired";
-        } else if (i === list.length - 1) {
-          shouldExit = true;
-          exitReason = "signal_exit";
-        }
+  for (const snapshot of ordered) {
+    latestPrices.set(snapshot.mint, snapshot.priceUsd);
+    lastSnapshotByMint.set(snapshot.mint, snapshot);
+    const position = positions.get(snapshot.mint);
 
-        if (shouldExit) {
-          const effectiveSlippage = config.slippageBps / 10000;
-          const feeRate = config.feeBps / 10000;
-          const fillPrice = p * (1 - effectiveSlippage);
-          const grossProceeds = positionQty * fillPrice;
-          const netProceeds = grossProceeds * (1 - feeRate);
-          const pnlUsd = netProceeds - allocatedCapital;
-          const pnlPct = (pnlUsd / allocatedCapital) * 100;
-
-          cash += netProceeds;
-          trades.push({
-            id: `trade-${mint}-${trades.length}`,
-            mint,
-            symbol: mint.slice(0, 6).toUpperCase(),
-            entryTime,
-            exitTime: snap.observedAt,
-            entryPrice,
-            exitPrice: fillPrice,
-            pnlUsd: Number(pnlUsd.toFixed(2)),
-            pnlPct: Number(pnlPct.toFixed(2)),
-            holdingHours: Number(holdingHours.toFixed(1)),
-            exitReason,
-            signalType: "momentum_breakout",
-          });
-
-          if (cash > peakCapital) peakCapital = cash;
-          const drawdown = ((peakCapital - cash) / peakCapital) * 100;
-          if (drawdown > maxDrawdown) maxDrawdown = drawdown;
-
-          inPosition = false;
-        }
+    if (position) {
+      const holdingHours = (snapshot.timestamp - position.entryTimestamp) / 3600000;
+      const returnPct = ((snapshot.priceUsd - position.entryPrice) / position.entryPrice) * 100;
+      let exitReason: BacktestTradeResult["exitReason"] | null = null;
+      if (returnPct >= config.takeProfitPct) exitReason = "take_profit";
+      else if (returnPct <= config.stopLossPct) exitReason = "stop_loss";
+      else if (holdingHours >= config.maxHoldingHours) exitReason = "time_expired";
+      if (exitReason) closePosition(position, snapshot, exitReason);
+    } else {
+      const momentumKnown = snapshot.momentumScore != null && Number.isFinite(snapshot.momentumScore);
+      const riskKnown = snapshot.riskScore != null && Number.isFinite(snapshot.riskScore);
+      if (
+        momentumKnown && riskKnown &&
+        snapshot.momentumScore! >= config.minMomentum &&
+        snapshot.riskScore! <= config.maxRiskScore &&
+        cash >= config.tradeSizeUsd
+      ) {
+        const entryPrice = snapshot.priceUsd * (1 + slippageRate);
+        const quantity = (config.tradeSizeUsd * (1 - feeRate)) / entryPrice;
+        cash -= config.tradeSizeUsd;
+        positions.set(snapshot.mint, {
+          mint: snapshot.mint,
+          symbol: snapshot.symbol,
+          entryTime: snapshot.observedAt,
+          entryTimestamp: snapshot.timestamp,
+          entryPrice,
+          allocatedCapital: config.tradeSizeUsd,
+          quantity,
+        });
       }
     }
+    updateDrawdown();
+  }
 
-    // If still in position at the end of available snapshots, mark to market and close
-    if (inPosition && list.length > 0) {
-      const lastSnap = list[list.length - 1];
-      const p = lastSnap.priceUsd;
-      const holdingHours = Math.max(0.1, (Date.parse(lastSnap.observedAt) - Date.parse(entryTime)) / 3600000);
-      const effectiveSlippage = config.slippageBps / 10000;
-      const feeRate = config.feeBps / 10000;
-      const fillPrice = p * (1 - effectiveSlippage);
-      const grossProceeds = positionQty * fillPrice;
-      const netProceeds = grossProceeds * (1 - feeRate);
-      const pnlUsd = netProceeds - allocatedCapital;
-      const pnlPct = (pnlUsd / allocatedCapital) * 100;
-
-      cash += netProceeds;
-      trades.push({
-        id: `trade-${mint}-${trades.length}`,
-        mint,
-        symbol: mint.slice(0, 6).toUpperCase(),
-        entryTime,
-        exitTime: lastSnap.observedAt,
-        entryPrice,
-        exitPrice: fillPrice,
-        pnlUsd: Number(pnlUsd.toFixed(2)),
-        pnlPct: Number(pnlPct.toFixed(2)),
-        holdingHours: Number(holdingHours.toFixed(1)),
-        exitReason: "dataset_end",
-        signalType: "momentum_breakout",
-      });
-
-      if (cash > peakCapital) peakCapital = cash;
-      const drawdown = ((peakCapital - cash) / peakCapital) * 100;
-      if (drawdown > maxDrawdown) maxDrawdown = drawdown;
-      inPosition = false;
+  // Close each remaining position at its own last observed price, never at an invented future price.
+  for (const position of Array.from(positions.values())) {
+    const lastSnapshot = lastSnapshotByMint.get(position.mint);
+    if (lastSnapshot) {
+      closePosition(position, lastSnapshot, "dataset_end");
+      updateDrawdown();
     }
   }
 
-  const winningTrades = trades.filter(t => t.pnlUsd > 0);
-  const losingTrades = trades.filter(t => t.pnlUsd < 0);
-  const grossProfit = winningTrades.reduce((acc, curr) => acc + curr.pnlUsd, 0);
-  const grossLoss = Math.abs(losingTrades.reduce((acc, curr) => acc + curr.pnlUsd, 0));
+  const winningTrades = trades.filter(trade => trade.pnlUsd > 0);
+  const losingTrades = trades.filter(trade => trade.pnlUsd < 0);
+  const grossProfit = winningTrades.reduce((sum, trade) => sum + trade.pnlUsd, 0);
+  const grossLoss = Math.abs(losingTrades.reduce((sum, trade) => sum + trade.pnlUsd, 0));
   const profitFactor = grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(2)) : grossProfit > 0 ? 99 : 1;
-
   const totalReturnPct = Number((((cash - config.initialCapitalUsd) / config.initialCapitalUsd) * 100).toFixed(2));
-  const winRatePct = trades.length > 0 ? Number(((winningTrades.length / trades.length) * 100).toFixed(1)) : 0;
 
   return {
     id: runId,
@@ -1287,7 +1300,7 @@ export function runBacktestSimulation(
     totalTrades: trades.length,
     winningTrades: winningTrades.length,
     losingTrades: losingTrades.length,
-    winRatePct,
+    winRatePct: trades.length > 0 ? Number(((winningTrades.length / trades.length) * 100).toFixed(1)) : 0,
     initialCapitalUsd: config.initialCapitalUsd,
     endingCapitalUsd: Number(cash.toFixed(2)),
     totalReturnPct,
@@ -1295,11 +1308,11 @@ export function runBacktestSimulation(
     profitFactor,
     trades,
     summary: {
-      avgProfitPct: winningTrades.length > 0 ? Number((winningTrades.reduce((a, b) => a + b.pnlPct, 0) / winningTrades.length).toFixed(1)) : 0,
-      avgLossPct: losingTrades.length > 0 ? Number((losingTrades.reduce((a, b) => a + b.pnlPct, 0) / losingTrades.length).toFixed(1)) : 0,
-      bestTradePct: trades.length > 0 ? Math.max(...trades.map(t => t.pnlPct)) : 0,
-      worstTradePct: trades.length > 0 ? Math.min(...trades.map(t => t.pnlPct)) : 0,
-      avgHoldingHours: trades.length > 0 ? Number((trades.reduce((a, b) => a + b.holdingHours, 0) / trades.length).toFixed(1)) : 0,
+      avgProfitPct: winningTrades.length > 0 ? Number((winningTrades.reduce((sum, trade) => sum + trade.pnlPct, 0) / winningTrades.length).toFixed(1)) : 0,
+      avgLossPct: losingTrades.length > 0 ? Number((losingTrades.reduce((sum, trade) => sum + trade.pnlPct, 0) / losingTrades.length).toFixed(1)) : 0,
+      bestTradePct: trades.length > 0 ? Math.max(...trades.map(trade => trade.pnlPct)) : 0,
+      worstTradePct: trades.length > 0 ? Math.min(...trades.map(trade => trade.pnlPct)) : 0,
+      avgHoldingHours: trades.length > 0 ? Number((trades.reduce((sum, trade) => sum + trade.holdingHours, 0) / trades.length).toFixed(1)) : 0,
     },
   };
 }

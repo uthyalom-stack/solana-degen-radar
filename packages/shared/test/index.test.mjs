@@ -137,6 +137,39 @@ test("runBacktestSimulation executes deterministic strategy without look-ahead b
   assert.ok(result.trades.some(t => t.exitReason === "stop_loss"));
 });
 
+test("backtest skips entries when momentum or risk evidence is missing", () => {
+  const result = runBacktestSimulation([
+    { mint: "UnknownMomentum", observedAt: "2026-11-01T10:00:00Z", priceUsd: 1, riskScore: 10 },
+    { mint: "UnknownRisk", observedAt: "2026-11-01T10:00:00Z", priceUsd: 1, momentumScore: 99 },
+    { mint: "KnownSignals", observedAt: "2026-11-01T10:00:00Z", priceUsd: 1, momentumScore: 99, riskScore: 10 },
+    { mint: "KnownSignals", observedAt: "2026-11-01T11:00:00Z", priceUsd: 0.5, momentumScore: 10, riskScore: 90 },
+  ], {
+    name: "Missing signal test", minMomentum: 70, maxRiskScore: 40,
+    takeProfitPct: 50, stopLossPct: -20, maxHoldingHours: 12,
+    tradeSizeUsd: 100, initialCapitalUsd: 1000, slippageBps: 0, feeBps: 0,
+  });
+  assert.equal(result.totalTrades, 1);
+  assert.equal(result.trades[0].mint, "KnownSignals");
+  assert.equal(result.trades[0].exitReason, "stop_loss");
+});
+
+test("backtest capital allocation is chronological and shared across simultaneous token positions", () => {
+  const result = runBacktestSimulation([
+    { mint: "MintC", observedAt: "2026-11-01T10:00:00Z", priceUsd: 1, momentumScore: 90, riskScore: 10 },
+    { mint: "MintA", observedAt: "2026-11-01T10:00:00Z", priceUsd: 1, momentumScore: 90, riskScore: 10 },
+    { mint: "MintB", observedAt: "2026-11-01T10:00:00Z", priceUsd: 1, momentumScore: 90, riskScore: 10 },
+    { mint: "MintA", observedAt: "2026-11-01T11:00:00Z", priceUsd: 1, momentumScore: 20, riskScore: 90 },
+    { mint: "MintB", observedAt: "2026-11-01T11:00:00Z", priceUsd: 1, momentumScore: 20, riskScore: 90 },
+  ], {
+    name: "Concurrent allocation", minMomentum: 70, maxRiskScore: 40,
+    takeProfitPct: 50, stopLossPct: -20, maxHoldingHours: 12,
+    tradeSizeUsd: 100, initialCapitalUsd: 200, slippageBps: 0, feeBps: 0,
+  });
+  assert.equal(result.totalTrades, 2);
+  assert.deepEqual(result.trades.map(trade => trade.mint).sort(), ["MintA", "MintB"]);
+  assert.equal(result.endingCapitalUsd, 200);
+});
+
 test("extractSocialEntities identifies Solana mint addresses and $TICKERs", () => {
   const text = "Check out $BONK and $WIF! Also new launch DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263 on Raydium";
   const { mints, tickers } = extractSocialEntities(text);

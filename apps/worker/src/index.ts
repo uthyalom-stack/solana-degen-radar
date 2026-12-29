@@ -14,6 +14,7 @@ import { RssNewsAdapter } from "./adapters/rss.ts";
 import { TelegramAdapter } from "./adapters/telegram.ts";
 import { TikTokAdapter } from "./adapters/tiktok.ts";
 import { XAdapter } from "./adapters/x.ts";
+import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
 import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
@@ -2219,36 +2220,27 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       }
       const isConfigured = (v?: string) => Boolean(v && v.trim().length > 0);
 
+      const providerConfiguration = getProviderConfigurationStatus(env);
       const statusMatrix = {
         core: {
           appEnv: env.APP_ENV || "production",
           dashboardOrigin: env.DASHBOARD_ORIGIN || "Not set",
           workerActive: true,
+          workerStatusMeaning: "This authenticated diagnostic request reached the Worker; it does not prove scheduled-job health.",
           timestamp: now(),
         },
         cloudflare: {
-          d1Database: { name: "DB", configured: Boolean(env.DB), status: "available" },
-          durableObjects: { name: "PUMPPORTAL_STREAM", configured: Boolean(env.PUMPPORTAL_STREAM), status: env.PUMPPORTAL_STREAM ? "available" : "missing" },
-          cronTriggers: { schedule: "*/5 * * * *", configured: true, status: "active" },
+          d1Database: { name: "DB", configured: Boolean(env.DB), status: env.DB ? "binding_present_unverified" : "missing_binding" },
+          durableObjects: { name: "PUMPPORTAL_STREAM", configured: Boolean(env.PUMPPORTAL_STREAM), status: env.PUMPPORTAL_STREAM ? "binding_present_unverified" : "missing_binding" },
+          cronTriggers: { schedule: "*/5 * * * *", configured: true, status: "declared_execution_unverified" },
         },
         solanaRpc: {
           endpointType: env.HELIUS_API_KEY ? "Helius Dedicated RPC" : "Solana Public RPC",
           isCustomEndpoint: isConfigured(env.SOLANA_RPC_URL),
           hasHeliusKey: isConfigured(env.HELIUS_API_KEY),
-          status: "connected",
+          status: "configured_unverified",
         },
-        marketProviders: {
-          dexscreener: { configured: true, status: "available", baseUrl: env.DEXSCREENER_BASE_URL || "https://api.dexscreener.com" },
-          pumpPortal: { configured: isConfigured(env.PUMPPORTAL_API_KEY), status: isConfigured(env.PUMPPORTAL_API_KEY) ? "verified" : "public_stream_only" },
-          jupiterSwap: { configured: true, status: "available", endpoint: "https://api.jup.ag/swap/v1" },
-        },
-        socialProviders: {
-          reddit: { configured: isConfigured(env.REDDIT_USER_AGENT), status: "public_json_active" },
-          rss: { configured: isConfigured(env.SOCIAL_RSS_FEEDS), status: isConfigured(env.SOCIAL_RSS_FEEDS) ? "custom_feeds" : "default_crypto_news" },
-          telegram: { configured: isConfigured(env.TELEGRAM_BOT_TOKEN) && isConfigured(env.TELEGRAM_CHAT_ID), status: isConfigured(env.TELEGRAM_BOT_TOKEN) ? "configured" : "disabled" },
-          xTwitter: { configured: isConfigured(env.X_BEARER_TOKEN), status: isConfigured(env.X_BEARER_TOKEN) ? "bearer_configured" : "mock_or_unconfigured" },
-          tikTok: { configured: false, status: "disabled_unauthorized_api" },
-        },
+        ...providerConfiguration,
         securityCredentials: {
           hasAdminSecret: isConfigured(env.ADMIN_SECRET),
           hasSocialIngestSecret: isConfigured(env.SOCIAL_INGEST_SECRET),
