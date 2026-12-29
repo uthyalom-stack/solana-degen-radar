@@ -462,17 +462,13 @@ async function runMarketScan(env: Env) {
                     for (const sig of sigs) {
                       const parsedTx = await rpcClient.getParsedTransaction(sig.signature);
                       const fundingTransfer = parsedTx?.transfers.find(t => t.to === holder.address);
-                      await env.DB.prepare(
-                        `INSERT OR IGNORE INTO wallet_activities (id, wallet_address, mint, activity_type, signature, observed_at)
-                         VALUES (?, ?, ?, ?, ?, ?)`,
-                      ).bind(
-                        id(),
-                        holder.address,
+                      await WalletIntelligenceEngine.recordWalletActivity(env.DB, {
+                        walletAddress: holder.address,
                         mint,
-                        fundingTransfer ? `funded_by:${fundingTransfer.from}` : "transfer",
-                        sig.signature,
-                        sig.blockTime ? new Date(sig.blockTime * 1000).toISOString() : observed,
-                      ).run();
+                        activityType: fundingTransfer ? `funded_by:${fundingTransfer.from}` : "transfer",
+                        signature: sig.signature,
+                        observedAt: sig.blockTime ? new Date(sig.blockTime * 1000).toISOString() : observed,
+                      });
                     }
                   } catch {
                     // Supplemental history is allowed to remain unknown.
