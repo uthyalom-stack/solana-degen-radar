@@ -30,6 +30,7 @@ import { OutcomeService } from "./intelligence/outcome-service.ts";
 import { BreakoutEngine } from "./intelligence/breakout.ts";
 import { BacktestService } from "./intelligence/backtest-service.ts";
 import { PerformanceService } from "./intelligence/performance-service.ts";
+import { EvidenceLedger } from "./intelligence/evidence-ledger.ts";
 import { LiveSwapService } from "./trading/live-swap-service.ts";
 import type { Env, Pair, SocialAdapter } from "./types.ts";
 import { normalizeSessionId } from "./lib/session.ts";
@@ -604,6 +605,42 @@ async function runMarketScan(env: Env) {
             JSON.stringify(pair)
           )
           .run();
+
+        // Capture the provider-level market observation separately from the
+        // aggregate token snapshot so historical features can trace their source.
+        const marketProvider = pair.url?.includes("geckoterminal.com") ? "geckoterminal" : "dexscreener";
+        const marketSourceEventAt = Number.isFinite(Number(pair.pairCreatedAt))
+          ? new Date(Number(pair.pairCreatedAt)).toISOString()
+          : null;
+        await EvidenceLedger.record(env.DB, {
+          entityType: "token",
+          entityId: mint,
+          evidenceFamily: "market",
+          evidenceType: "token_market_snapshot",
+          provider: marketProvider,
+          sourceRecordId: pair.pairAddress || null,
+          sourceEventAt: marketSourceEventAt,
+          observedAt: observed,
+          payload: {
+            pairAddress: pair.pairAddress || null,
+            dexId: pair.dexId || null,
+            priceUsd: num(pair.priceUsd),
+            liquidityUsd: num(pair.liquidity?.usd),
+            volume5mUsd: num(pair.volume?.m5),
+            volume1hUsd: num(pair.volume?.h1),
+            marketCapUsd: num(pair.marketCap),
+            fdvUsd: num(pair.fdv),
+            priceChange: pair.priceChange || null,
+            transactions: pair.txns || null,
+            pairCreatedAt: marketSourceEventAt,
+          },
+          schemaVersion: "1",
+          parserVersion: marketProvider === "geckoterminal" ? "geckoterminal-pair-v1" : "dexscreener-pair-v1",
+          qualityStatus: "observed",
+          confidenceClass: "moderate",
+          confidenceReason: "Provider market-pair observation persisted by the scheduled market scanner; provider response is observed data, not independently verified execution liquidity.",
+          idempotencyKey: `market:${marketProvider}:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
+        });
 
         if (lpBurnedPercent != null || holderInfo.top10HolderPercent != null) {
           await env.DB.prepare(
