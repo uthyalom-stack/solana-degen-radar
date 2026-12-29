@@ -61,7 +61,8 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
 ### 6. Opportunity, Outcome and Calibration
 - **Scenario Assessment**: Produces strong-upside, moderate-upside, sideways, moderate-downside and severe-downside scenarios from observed liquidity, volatility, momentum, risk, creator evidence and social coverage. No fixed 2x/3x target and no guaranteed return.
 - **No-Trade Decisions**: Hard blockers (honeypot evidence, stale data, failed sell route, severe risk) produce an explicit `avoid` verdict.
-- **Probabilities Only When Calibrated**: Scenario probabilities stay `null` until a real labelled outcome sample is supplied. The forward-outcome service stores 1h, 6h and 24h observations and reports when calibration is not ready.
+- **Probabilities Only After Explicit Calibration Approval**: Scenario probabilities stay `null` until a chronological, leakage-checked calibration report with distinct-mint train/calibration/test cohorts is explicitly approved. Raw label counts do not enable probabilities.
+- **Point-in-Time Historical Features**: Reconstructs immutable, versioned feature vectors from market snapshots and canonical evidence using both source-event and system-observed time cutoffs. Each vector retains its exact evidence IDs, missingness and coverage.
 - **Position Sizing Inputs**: Suggested paper position, maximum loss and invalidation level are exposed as inputs, not instructions.
 
 ### 7. Historical Backtesting Engine
@@ -117,6 +118,9 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
   - `0004_wallet_intelligence_and_backtesting.sql`: Creators, wallets, relationships, breakout signals, backtest runs, backtest trades, live transactions.
   - `0005_paper_sessions_and_intel.sql` through `0009_x_early_intelligence.sql`: sessions, PnL, multi-source discovery, performance/journal/risk controls, X early intelligence.
   - `0010_foundation_evidence_graph.sql`: creator resolution, funding edges, launch outcomes, opportunity assessments, outcome labels and provider health history.
+  - `0011_token_market_evidence.sql`: market evidence extensions.
+  - `0012_canonical_evidence_ledger.sql`: append-only evidence events and point-in-time feature snapshots.
+  - `0013_outcome_research_integrity.sql`: durable launch cohorts, immutable outcome-label revisions and explicit calibration gates.
 
 ---
 
@@ -165,6 +169,8 @@ npm run dev
 - `GET /api/opportunities` — Latest opportunity assessment per token
 - `GET /api/outcomes?mint=...` — Forward outcome labels for a token
 - `GET /api/outcomes/summary` — Calibration readiness summary
+- `POST /api/research/features/reconstruct` — Reconstruct a bounded batch of historical point-in-time features (admin/internal auth required).
+- `GET /api/research/features/summary` — Historical feature-set coverage summary.
 - `GET /api/creators/:address` — Creator profile, dossier, launch outcomes and funding edges
 - `POST /api/creators/:address/trace` — Bounded funding trace (admin/internal)
 - `GET /api/wallets/:address` — Cross-token wallet involvement history and relationships
