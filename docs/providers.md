@@ -49,3 +49,14 @@ The trading terminal includes a client-side Spotify music player integration in 
 Provider observations that are actually collected are appended to the canonical `evidence_events` ledger. Market snapshots are reconstructed into the ledger for historical feature building; older snapshots may not preserve exact upstream aggregator attribution. Security/holder snapshots, Jupiter sellability probes, mint initialization, PumpPortal launch events, public social posts, exact-mint social observations and selected on-chain program interactions retain their source/provider labels and time semantics.
 
 A passing CI suite proves adapter and ledger behaviour against test fixtures; it does not prove that production credentials are configured or that a live Worker can reach a provider. Use the provider health endpoint in the intended runtime and record last-success time, response status, latency, and provider-specific coverage before marking a provider live.
+
+
+## Live smoke verification (2026-12-29)
+
+A GitHub Actions smoke test made real read-only requests from the Actions runner (not from a deployed Worker):
+- HTTP 200 and expected response shape: DEX Screener, GeckoTerminal, RugCheck, public Solana RPC, Jupiter quote API and Decrypt RSS.
+- Reddit public JSON returned HTTP 403 from that environment. Do not bypass the denial; use approved access or keep Reddit unavailable.
+- X, Telegram and PumpPortal credentials were absent from the smoke-test environment, so their authenticated paths were not tested.
+- TikTok remains disabled pending official approved access.
+
+The smoke workflow is `.github/workflows/provider-smoke.yml`. It deliberately does not make a billable X API request. Public endpoint reachability does not prove Cloudflare Worker secrets, D1 writes, scheduled collection or historical coverage. See [Project Status and Gaps](ai/PROJECT_STATUS_AND_GAPS.md).
