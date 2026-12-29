@@ -169,6 +169,23 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
       ).bind(makeId(), token.mint, token.launchpad || "pumpfun", event.event_type, event.observed_at, event.raw_json || "{}").run();
       await recordDiscoveryEvidence(db, token.mint, "launchpad", `pumpportal:${event.event_type}:${event.observed_at}`,
         "launchpad_event", "confirmed", { launchpad: token.launchpad || "pumpfun", eventType: event.event_type, raw: event.raw_json }, event.observed_at);
+      await EvidenceLedger.record(db, {
+        entityType: "token",
+        entityId: token.mint,
+        evidenceFamily: "launchpad",
+        evidenceType: "pumpportal_launch_event",
+        provider: "pumpportal",
+        sourceRecordId: `pumpportal:${token.mint}:${event.event_type}:${event.observed_at}`,
+        sourceEventAt: event.observed_at,
+        observedAt: isoNow(),
+        payload: { launchpad: token.launchpad || "pumpfun", eventType: event.event_type, raw: event.raw_json || "{}" },
+        schemaVersion: "1",
+        parserVersion: "pumpportal-event-v1",
+        qualityStatus: "observed",
+        confidenceClass: "strong",
+        confidenceReason: "A persisted PumpPortal event is linked to this mint; launchpad event data does not establish future tradability or project legitimacy.",
+        idempotencyKey: `pumpportal:${token.mint}:${event.event_type}:${event.observed_at}`,
+      });
       evidenceCount++;
     }
     if (token.launchpad) {
@@ -188,11 +205,25 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
     for (const activity of programTransactions) {
       const involved = rows.filter(token => activity.accountKeys.includes(token.mint));
       for (const token of involved) {
+        const programObservedAt = isoNow();
+        const programEventAt = activity.blockTime ? new Date(activity.blockTime * 1000).toISOString() : null;
+        const programPayload = {
+          programId: activity.programId, signature: activity.signature, slot: activity.slot,
+          blockTime: programEventAt,
+          caveat: "Program interaction is a discovery clue, not proof of pool initialization.",
+        };
         await recordDiscoveryEvidence(db,token.mint,"solana_program",`${activity.programId}:${activity.signature}`,
-          "launchpad_or_pool_program_interaction","weak",{
-            programId:activity.programId,signature:activity.signature,slot:activity.slot,
-            blockTime:activity.blockTime,caveat:"Program interaction is a discovery clue, not proof of pool initialization."
-          },activity.blockTime ? new Date(activity.blockTime*1000).toISOString() : isoNow());
+          "launchpad_or_pool_program_interaction","weak",programPayload,programEventAt || programObservedAt);
+        await EvidenceLedger.record(db, {
+          entityType: "token", entityId: token.mint, evidenceFamily: "onchain_activity",
+          evidenceType: "program_interaction", provider: "solana_rpc",
+          sourceRecordId: `${activity.programId}:${activity.signature}`,
+          sourceEventAt: programEventAt, observedAt: programObservedAt, payload: programPayload,
+          schemaVersion: "1", parserVersion: "solana-program-activity-v1",
+          qualityStatus: "observed", confidenceClass: "weak",
+          confidenceReason: "The transaction includes the mint and monitored program; program interaction alone does not prove pool creation, bundle membership or coordinated control.",
+          idempotencyKey: `program-activity:${activity.programId}:${activity.signature}:${token.mint}`,
+        });
         programActivityCount++;
       }
     }
@@ -234,10 +265,20 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
            VALUES (?,?,?,?,?,?,?,?,?)`
         ).bind(makeId(),activity.mint,signature,transaction.slot,"jito_tip_transfer_indicator",tip.lamports,
           JSON.stringify([activity.wallet_address]),activity.observed_at,JSON.stringify({tipAccount:tip.to,from:tip.from,classification:"tip_transfer_not_bundle_proof"})).run();
-        await recordDiscoveryEvidence(db,activity.mint,"jito","tip:"+signature,"jito_tip_transfer","weak",{
-          wallet:activity.wallet_address,signature,tipAccount:tip.to,tipLamports:tip.lamports,
-          caveat:"A tip transfer alone does not prove Jito bundle membership."
-        },activity.observed_at);
+        const tipPayload = {
+          wallet: activity.wallet_address, signature, tipAccount: tip.to, tipLamports: tip.lamports,
+          caveat: "A tip transfer alone does not prove Jito bundle membership.",
+        };
+        await recordDiscoveryEvidence(db,activity.mint,"jito","tip:"+signature,"jito_tip_transfer","weak",tipPayload,activity.observed_at);
+        await EvidenceLedger.record(db, {
+          entityType: "token", entityId: activity.mint, evidenceFamily: "execution",
+          evidenceType: "jito_tip_transfer_indicator", provider: "solana_rpc",
+          sourceRecordId: signature, sourceEventAt: transaction.blockTime ? new Date(transaction.blockTime * 1000).toISOString() : null,
+          observedAt: isoNow(), payload: tipPayload, schemaVersion: "1", parserVersion: "jito-tip-indicator-v1",
+          qualityStatus: "observed", confidenceClass: "weak",
+          confidenceReason: "A transfer to a configured Jito tip account was observed; this is not proof of bundle inclusion or coordinated trading.",
+          idempotencyKey: `jito-tip:${signature}:${activity.mint}`,
+        });
         jitoIndicators++;
       }
     }
@@ -249,10 +290,21 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
          VALUES (?,?,?,?,?,?,?,?)`
       ).bind(makeId(),activity.wallet_address,"unknown","solana",signature,activity.observed_at,"solana_rpc_bridge_program",
         JSON.stringify({programId:matchedBridgeProgram,slot:transaction.slot,classification:"bridge_program_interaction_only"})).run();
-      await recordDiscoveryEvidence(db,activity.mint,"cross_chain","bridge:"+signature,"bridge_program_interaction","weak",{
-        wallet:activity.wallet_address,signature,programId:matchedBridgeProgram,
-        sourceChain:"unknown",amountUsd:null,caveat:"Program interaction does not identify bridge direction or transferred value."
-      },activity.observed_at);
+      const bridgePayload = {
+        wallet: activity.wallet_address, signature, programId: matchedBridgeProgram,
+        sourceChain: "unknown", amountUsd: null,
+        caveat: "Program interaction does not identify bridge direction or transferred value.",
+      };
+      await recordDiscoveryEvidence(db,activity.mint,"cross_chain","bridge:"+signature,"bridge_program_interaction","weak",bridgePayload,activity.observed_at);
+      await EvidenceLedger.record(db, {
+        entityType: "token", entityId: activity.mint, evidenceFamily: "cross_chain",
+        evidenceType: "bridge_program_interaction", provider: "solana_rpc",
+        sourceRecordId: signature, sourceEventAt: transaction.blockTime ? new Date(transaction.blockTime * 1000).toISOString() : null,
+        observedAt: isoNow(), payload: bridgePayload, schemaVersion: "1", parserVersion: "bridge-program-interaction-v1",
+        qualityStatus: "observed", confidenceClass: "weak",
+        confidenceReason: "A tracked wallet transaction touched a configured bridge program; chain direction, asset amount and completed transfer are not established.",
+        idempotencyKey: `bridge-program:${signature}:${activity.mint}`,
+      });
       bridgeIndicators++;
     }
   }
