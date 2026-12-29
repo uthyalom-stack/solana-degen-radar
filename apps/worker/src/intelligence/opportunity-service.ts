@@ -266,9 +266,11 @@ export class OpportunityService {
       entityType: "token",
       entityId: mint,
       assessmentAt: assessment.generatedAt,
-      sourceCutoffAt: latest?.observed_at && Date.parse(latest.observed_at) <= Date.parse(assessment.generatedAt)
-        ? latest.observed_at
-        : assessment.generatedAt,
+      // This feature vector is assembled at assessment time from the records
+      // available to the engine. The internal normalized-input evidence event
+      // is observed at that same time; individual upstream observation times
+      // remain explicit in the feature payload and must be ledgered separately.
+      sourceCutoffAt: assessment.generatedAt,
       featureSetVersion: "opportunity-v1",
       featureValues,
       missingness,
