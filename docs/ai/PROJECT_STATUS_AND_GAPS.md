@@ -142,6 +142,8 @@ The current `BacktestService` selects at most 1,000 positive-price snapshots, jo
 ### F. Social coverage
 X requires a valid official API bearer token and is not an unlimited historical archive. Reddit was denied with HTTP 403 in the live smoke runner. Telegram is push/webhook-only for permitted channels; it is not broad Telegram search. TikTok is disabled pending official approval. RSS coverage depends on the actual feed list and each publisher's availability.
 
+The current social status matrix still labels Reddit `public_json_active` when a User-Agent is configured; that is configuration presence, not proof of a successful live fetch. The smoke test's 403 shows this should be renamed to a configured/unverified state and tied to last-success health data before the dashboard can claim the source is active. Narrative extraction can identify tickers, but reliable ticker/name-to-mint resolution with collision handling and match confidence remains incomplete.
+
 ### G. Model and analyst layer — not started
 No trained/calibrated model, approved probability output, walk-forward evaluation report or evidence-grounded LLM analyst is being shipped by this foundation. That is deliberate. Calibration gates remain closed until the dataset has enough distinct mints and a valid chronological split.
 
