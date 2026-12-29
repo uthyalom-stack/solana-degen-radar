@@ -183,13 +183,27 @@ export class OutcomeService {
           const mae = prices.length ? ((Math.min(...prices) - entryPrice) / entryPrice) * 100 : null;
           const entryLiquidity = entry.liquidity_usd == null ? null : Number(entry.liquidity_usd);
           const exitLiquidity = exit?.liquidity_usd == null ? null : Number(exit.liquidity_usd);
+          const exitRoute = exit ? await db.prepare(
+            `SELECT observed_at,route_available,input_amount_raw,output_amount_raw,price_impact_pct,error_code
+             FROM route_observations WHERE mint=? AND provider='jupiter' AND observed_at<=?
+               AND observed_at>=?
+             ORDER BY observed_at DESC LIMIT 1`,
+          ).bind(
+            mint,exit.observed_at,new Date(Date.parse(exit.observed_at)-15*60_000).toISOString(),
+          ).first<any>() : null;
+          const exitRouteStatus = !exitRoute
+            ? "not_observed"
+            : Number(exitRoute.route_available) === 1
+              ? "route_observed_for_test_size"
+              : exitRoute.error_code ? "provider_error_unknown" : "no_route_observed_for_test_size";
           const executionSweep = exitPrice != null
             ? this.simulateTwoSidedExit(entryPrice, exitPrice, entryLiquidity, exitLiquidity)
             : { scenarios: [], baseReturnPct: null, note: "No future exit price is available." };
           const liquidityAdjustedReturn = executionSweep.baseReturnPct;
 
           if (status === "computed" && (forwardReturn == null || entryLiquidity == null ||
-              exitLiquidity == null || entryLiquidity <= 0 || exitLiquidity <= 0)) {
+              exitLiquidity == null || entryLiquidity <= 0 || exitLiquidity <= 0 ||
+              exitRouteStatus === "no_route_observed_for_test_size")) {
             status = "untradeable";
           }
 
@@ -217,6 +231,16 @@ export class OutcomeService {
               actualElapsedMs: exit ? Date.parse(exit.observed_at) - entryTime : null,
               exitObservationLagMs: exit ? Date.parse(exit.observed_at) - target : null,
               windowObservations: windowRows.length,
+              exitRouteObservation: exitRoute ? {
+                observedAt: exitRoute.observed_at,
+                routeAvailable: Number(exitRoute.route_available) === 1,
+                inputAmountRaw: exitRoute.input_amount_raw,
+                outputAmountRaw: exitRoute.output_amount_raw,
+                priceImpactPct: exitRoute.price_impact_pct,
+                errorCode: exitRoute.error_code,
+                status: exitRouteStatus,
+                note: "A route observation is specific to its tested input size and time; it does not prove execution for another order size.",
+              } : { status: "not_observed" },
               executionSweep,
               executionAssumptions: {
                 model: "two_sided_pool_liquidity_impact_estimate",
