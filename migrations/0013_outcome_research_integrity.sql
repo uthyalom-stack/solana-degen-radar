@@ -67,8 +67,7 @@ CREATE TABLE IF NOT EXISTS outcome_label_revisions (
   evidence_json TEXT NOT NULL DEFAULT '{}',
   content_hash TEXT NOT NULL,
   supersedes_revision_id TEXT,
-  UNIQUE(mint, entry_observed_at, horizon, revision),
-  UNIQUE(mint, entry_observed_at, horizon, content_hash)
+  UNIQUE(mint, entry_observed_at, horizon, revision)
 );
 CREATE INDEX IF NOT EXISTS idx_outcome_revisions_latest
   ON outcome_label_revisions(mint, entry_observed_at DESC, horizon, revision DESC);
