@@ -98,9 +98,27 @@ export class EvidenceLedger {
     ).run();
 
     const existing = await db.prepare(
-      "SELECT id,payload_hash FROM evidence_events WHERE idempotency_key=?",
-    ).bind(idempotencyKey).first<{ id: string; payload_hash: string }>();
+      "SELECT id,payload_hash,entity_type,entity_id,evidence_family,evidence_type,provider,source_record_id,source_event_at,observed_at,payload_ref,schema_version,parser_version,quality_status,confidence_class,confidence_reason FROM evidence_events WHERE idempotency_key=?",
+    ).bind(idempotencyKey).first<any>();
     if (!existing) throw new Error("Evidence write did not produce a readable record");
+    const identityMatches =
+      existing.entity_type === entityType &&
+      existing.entity_id === entityId &&
+      existing.evidence_family === family &&
+      existing.evidence_type === type &&
+      existing.provider === provider &&
+      existing.source_record_id === sourceRecordId &&
+      existing.source_event_at === sourceEventAt &&
+      existing.observed_at === observedAt &&
+      existing.payload_ref === payloadRef &&
+      existing.schema_version === schemaVersion &&
+      existing.parser_version === parserVersion &&
+      existing.quality_status === input.qualityStatus &&
+      existing.confidence_class === input.confidenceClass &&
+      existing.confidence_reason === reason;
+    if (!identityMatches || existing.payload_hash !== payloadHash) {
+      throw new Error("Evidence idempotency conflict: key already exists with different evidence content or metadata");
+    }
     return {
       id: existing.id,
       inserted: Number(result.meta?.changes || 0) > 0,
@@ -120,6 +138,28 @@ export class EvidenceLedger {
     }
     const version = required(input.featureSetVersion, "featureSetVersion", 128);
     const evidenceIds = Array.from(new Set(input.evidenceIds.map(id => required(id, "evidenceId", 256))));
+    if (evidenceIds.length) {
+      const placeholders = evidenceIds.map(() => "?").join(",");
+      const linkedEvidence = await db.prepare(
+        `SELECT id,entity_type,entity_id,observed_at FROM evidence_events WHERE id IN (${placeholders})`,
+      ).bind(...evidenceIds).all<{ id: string; entity_type: string; entity_id: string; observed_at: string }>();
+      const rows = linkedEvidence.results || [];
+      if (rows.length !== evidenceIds.length) {
+        throw new Error("Feature snapshot references evidence that does not exist");
+      }
+      for (const row of rows) {
+        if (row.entity_type !== entityType || row.entity_id !== entityId) {
+          throw new Error("Feature snapshot evidence entity does not match snapshot entity");
+        }
+        if (Date.parse(row.observed_at) > Date.parse(sourceCutoffAt)) {
+          throw new Error("Feature snapshot cannot reference evidence observed after its source cutoff");
+        }
+      }
+    }
+    const featureValuesJson = stableJson(input.featureValues);
+    const missingnessJson = stableJson(input.missingness);
+    const coverageJson = stableJson(input.coverage);
+    const evidenceIdsJson = JSON.stringify(evidenceIds);
     const id = `fs_${crypto.randomUUID()}`;
     const createdAt = new Date().toISOString();
     const result = await db.prepare(
@@ -129,14 +169,23 @@ export class EvidenceLedger {
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     ).bind(
       id, entityType, entityId, assessmentAt, sourceCutoffAt, version,
-      stableJson(input.featureValues), stableJson(input.missingness), stableJson(input.coverage),
-      JSON.stringify(evidenceIds), createdAt,
+      featureValuesJson, missingnessJson, coverageJson, evidenceIdsJson, createdAt,
     ).run();
     const existing = await db.prepare(
-      `SELECT id FROM point_in_time_feature_snapshots
+      `SELECT id,source_cutoff_at,feature_values_json,missingness_json,coverage_json,evidence_ids_json
+       FROM point_in_time_feature_snapshots
        WHERE entity_type=? AND entity_id=? AND assessment_at=? AND feature_set_version=?`,
-    ).bind(entityType, entityId, assessmentAt, version).first<{ id: string }>();
+    ).bind(entityType, entityId, assessmentAt, version).first<any>();
     if (!existing) throw new Error("Feature snapshot write did not produce a readable record");
+    const sameSnapshot =
+      existing.source_cutoff_at === sourceCutoffAt &&
+      existing.feature_values_json === featureValuesJson &&
+      existing.missingness_json === missingnessJson &&
+      existing.coverage_json === coverageJson &&
+      existing.evidence_ids_json === evidenceIdsJson;
+    if (!sameSnapshot) {
+      throw new Error("Feature snapshot idempotency conflict: key already exists with different feature content or evidence");
+    }
     return { id: existing.id, inserted: Number(result.meta?.changes || 0) > 0 };
   }
 
