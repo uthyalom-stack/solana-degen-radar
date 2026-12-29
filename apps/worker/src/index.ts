@@ -175,7 +175,7 @@ async function runMarketScan(env: Env) {
         evidenceType: "mint_initialization_observation",
         provider: "solana_rpc",
         sourceRecordId: item.signature,
-        sourceEventAt: observedAt,
+        sourceEventAt: item.blockTime ? new Date(item.blockTime * 1000).toISOString() : null,
         observedAt: now(),
         payload: {
           signature: item.signature,
