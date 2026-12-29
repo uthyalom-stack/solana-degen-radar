@@ -427,6 +427,13 @@ test("outcome labels require observations at or after the horizon and preserve i
     /append-only/i,
   );
   const firstReturn = revision.forward_return_pct;
+  await db.prepare("UPDATE outcome_cohort_tokens SET next_evaluation_at=? WHERE mint=?")
+    .bind(new Date(Date.now() - 1000).toISOString(), MINT).run();
+  await OutcomeService.computeOutcomeLabels(db, { limitTokens: 10, entriesPerMint: 1, horizons: ["1h"] });
+  const unchangedRevisionCount = await db.prepare(
+    "SELECT COUNT(*) AS n FROM outcome_label_revisions WHERE mint=? AND horizon='1h'",
+  ).bind(MINT).first();
+  assert.equal(unchangedRevisionCount.n,1,"an identical re-evaluation must not create another revision");
   db.db.prepare("UPDATE token_snapshots SET price_usd=? WHERE id=?")
     .run(0.0018, revision.exit_snapshot_id);
   await db.prepare("UPDATE outcome_cohort_tokens SET next_evaluation_at=? WHERE mint=?")
