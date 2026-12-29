@@ -708,6 +708,26 @@ test("point-in-time feature snapshots reject future evidence and cannot be rewri
     () => EvidenceLedger.snapshotFeatures(db, { ...input, evidenceIds: [futureEvidence.id] }),
     /after its source cutoff/i,
   );
+  const futureSourceEvent = await EvidenceLedger.record(db, {
+    entityType: "token",
+    entityId: MINT,
+    evidenceFamily: "market",
+    evidenceType: "late_arriving_future_source_event",
+    provider: "test-provider",
+    sourceEventAt: "2026-12-29T10:01:00.000Z",
+    observedAt: "2026-12-29T09:59:00.000Z",
+    payload: { liquidityUsd: 18000 },
+    schemaVersion: "1",
+    parserVersion: "test-1",
+    qualityStatus: "observed",
+    confidenceClass: "moderate",
+    confidenceReason: "Future source event cutoff test evidence",
+    idempotencyKey: "snapshot-evidence-future-source-event",
+  });
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...input, evidenceIds: [futureSourceEvent.id] }),
+    /source event is after its source cutoff/i,
+  );
   await assert.rejects(
     () => EvidenceLedger.snapshotFeatures(db, { ...input, entityId: "DifferentToken1111111111111111111111111111111", evidenceIds: [evidence.id] }),
     /does not match snapshot entity/i,
