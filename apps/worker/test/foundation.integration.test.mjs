@@ -12,6 +12,7 @@ import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import { recordCreatorAttribution, buildCreatorDossier, parseMintCreationTransaction, resolveMintCreation, storeFundingEdges } from "../src/intelligence/creator-resolver.ts";
 import { OutcomeService } from "../src/intelligence/outcome-service.ts";
 import { OpportunityService } from "../src/intelligence/opportunity-service.ts";
+import { HistoricalFeatureReconstructionService } from "../src/intelligence/historical-feature-reconstruction.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -636,6 +637,90 @@ test("forward outcome labels use observed snapshots and mark missing future data
   assert.ok(summary.totalLabels >= 3);
   assert.equal(summary.calibrationReady, false);
   assert.match(summary.calibrationNotice, /Calibration is blocked/i);
+});
+
+test("historical feature reconstruction is point-in-time, immutable and idempotent", async () => {
+  const db = createDatabase();
+  const nowMs = Date.now();
+  const t0 = new Date(nowMs - 2 * 3600_000).toISOString();
+  const t1 = new Date(nowMs - 1 * 3600_000).toISOString();
+  const tLate = new Date(nowMs - 59 * 60_000).toISOString();
+  await insertToken(db, MINT, { firstSeenAt: t0 });
+  await insertSnapshot(db, MINT, t0, 0.001, 20000, {
+    raw: { pairCreatedAt: nowMs - 4 * 3600_000, priceChange: { h1: 4 }, txns: { h1: { buys: 8, sells: 3 } } },
+  });
+  await insertSnapshot(db, MINT, t1, 0.002, 30000, {
+    raw: { pairCreatedAt: nowMs - 4 * 3600_000, priceChange: { h1: 12 }, txns: { h1: { buys: 18, sells: 5 } } },
+  });
+
+  const securityObservedAt = new Date(nowMs - 90 * 60_000).toISOString();
+  await EvidenceLedger.record(db, {
+    entityType: "token", entityId: MINT, evidenceFamily: "security",
+    evidenceType: "token_security_holder_snapshot", provider: "rugcheck",
+    sourceRecordId: "rugcheck-point-in-time", sourceEventAt: new Date(nowMs - 95 * 60_000).toISOString(),
+    observedAt: securityObservedAt,
+    payload: {
+      mintSecurity: { mintAuthority: false, freezeAuthority: false },
+      holderCount: 120, top10HolderPercent: 18, lpLockedPercent: null, creatorHolderPercent: null,
+    },
+    schemaVersion: "1", parserVersion: "test-v1", qualityStatus: "observed",
+    confidenceClass: "moderate", confidenceReason: "Test point-in-time security observation.",
+    idempotencyKey: "feature-test:security:observed-between",
+  });
+  await EvidenceLedger.record(db, {
+    entityType: "token", entityId: MINT, evidenceFamily: "social",
+    evidenceType: "exact_mint_social_observation", provider: "x:recent_search",
+    sourceRecordId: "feature-test-social", sourceEventAt: new Date(nowMs - 70 * 60_000).toISOString(),
+    observedAt: new Date(nowMs - 65 * 60_000).toISOString(),
+    payload: { exactMintMatched: true }, schemaVersion: "1", parserVersion: "test-v1",
+    qualityStatus: "observed", confidenceClass: "moderate",
+    confidenceReason: "Test exact-mint social observation.", idempotencyKey: "feature-test:social:one",
+  });
+  await EvidenceLedger.record(db, {
+    entityType: "token", entityId: MINT, evidenceFamily: "security",
+    evidenceType: "token_security_holder_snapshot", provider: "rugcheck",
+    sourceRecordId: "late-arriving-security", sourceEventAt: new Date(nowMs - 80 * 60_000).toISOString(),
+    observedAt: tLate,
+    payload: { mintSecurity: { mintAuthority: true }, holderCount: 10, top10HolderPercent: 90 },
+    schemaVersion: "1", parserVersion: "test-v1", qualityStatus: "observed",
+    confidenceClass: "moderate", confidenceReason: "Late-arriving evidence must not leak into earlier snapshots.",
+    idempotencyKey: "feature-test:security:late",
+  });
+
+  const first = await HistoricalFeatureReconstructionService.reconstruct(db, { limit: 10 });
+  assert.equal(first.snapshotsProcessed, 2);
+  assert.equal(first.featuresInserted, 2);
+  assert.equal(first.marketEvidenceInserted, 2);
+
+  const features = await db.prepare(
+    "SELECT assessment_at,feature_values_json,missingness_json,evidence_ids_json FROM point_in_time_feature_snapshots WHERE entity_type='token' AND entity_id=? AND feature_set_version=? ORDER BY assessment_at",
+  ).bind(MINT, HistoricalFeatureReconstructionService.featureSetVersion).all();
+  assert.equal(features.results.length, 2);
+  const early = JSON.parse(features.results[0].feature_values_json);
+  const earlyMissing = JSON.parse(features.results[0].missingness_json);
+  const later = JSON.parse(features.results[1].feature_values_json);
+  assert.equal(early.market.priceUsd, 0.001);
+  assert.equal(early.security.mintAuthority, null);
+  assert.ok(earlyMissing["security.mintAuthority"]);
+  assert.equal(later.market.priceUsd, 0.002);
+  assert.equal(later.security.mintAuthority, false);
+  assert.equal(later.security.top10HolderPercent, 18);
+  assert.equal(later.social.exactMintMentions24h, 1);
+  assert.equal(later.social.distinctProviders24h, 1);
+
+  const earlyIds = JSON.parse(features.results[0].evidence_ids_json);
+  const lateEvidence = await db.prepare(
+    "SELECT id FROM evidence_events WHERE idempotency_key='feature-test:security:late'",
+  ).first();
+  assert.ok(!earlyIds.includes(lateEvidence.id));
+  const summary = await HistoricalFeatureReconstructionService.summary(db);
+  assert.equal(summary.featureSnapshots, 2);
+  assert.equal(summary.distinctMints, 1);
+  assert.equal(summary.probabilitiesEnabled, false);
+
+  const rerun = await HistoricalFeatureReconstructionService.reconstruct(db, { limit: 10 });
+  assert.equal(rerun.snapshotsProcessed, 0);
+  assert.equal(rerun.featuresInserted, 0);
 });
 
 test("opportunity assessments use evidence, scenario ranges, and omit uncalibrated probabilities", async () => {
