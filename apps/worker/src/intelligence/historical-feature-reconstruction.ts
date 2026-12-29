@@ -130,6 +130,7 @@ export class HistoricalFeatureReconstructionService {
         const security = latest(rows, "token_security_holder_snapshot");
         const sellability = latest(rows, "sellability_probe");
         const mintInit = latest(rows, "mint_initialization_observation");
+        const creatorResolution = latest(rows, "creator_attribution_resolution");
         const socialRows = rows.filter(row =>
           row.evidence_family === "social" &&
           row.evidence_type === "exact_mint_social_observation" &&
@@ -149,6 +150,19 @@ export class HistoricalFeatureReconstructionService {
         const mintSecurity = securityData.mintSecurity || {};
         const routeData = sellability?.payload || {};
         const mintInitData = mintInit?.payload || {};
+        const creatorData = creatorResolution?.payload || {};
+        const creatorAddress = typeof creatorData.creatorAddress === "string" ? creatorData.creatorAddress : null;
+        const fundingResult = creatorAddress
+          ? await db.prepare(
+              `SELECT id,provider,source_record_id,source_event_at,observed_at,payload_json
+               FROM evidence_events
+               WHERE entity_type='wallet' AND entity_id=? AND evidence_family='funding'
+                 AND observed_at<=? AND (source_event_at IS NULL OR source_event_at<=?)
+               ORDER BY observed_at DESC,id DESC LIMIT 100`,
+            ).bind(creatorAddress,snapshot.observed_at,snapshot.observed_at).all<any>()
+          : { results: [] as any[] };
+        const fundingRows = fundingResult.results || [];
+        const fundingPayloads = fundingRows.map(row => parseJson<Record<string, any>>(row.payload_json, {}));
         const social = {
           exactMintMentions24h: socialRows.length,
           distinctProviders24h: providers24h.length,
@@ -192,8 +206,17 @@ export class HistoricalFeatureReconstructionService {
             mintInitializationSignature: mintInit?.row.source_record_id || null,
             mintInitializationSlot: finite(mintInitData.slot),
             mintAuthorityAtInitialization: mintInitData.mintAuthority ?? null,
-            creatorFeePayer: null,
-            creatorResolutionStatus: "not_established_by_this_feature_set",
+            creatorAddress,
+            creatorFeePayer: creatorData.feePayer ?? creatorAddress,
+            resolutionMethod: creatorData.method ?? null,
+            resolutionConfidence: creatorData.confidence ?? null,
+            beneficialOwnershipEstablished: false,
+            fundingEdgeCount: fundingRows.length,
+            directFundingSources: unique(fundingPayloads.map(row => String(row.fromWallet || ""))),
+            fundingHistoryCompleteness: fundingPayloads.length
+              ? fundingPayloads.every(row => row.evidence?.historyComplete === true)
+              : null,
+            creatorResolutionStatus: creatorResolution ? "observed" : "not_resolved_by_cutoff",
           },
           social,
           launchpad: {
@@ -219,11 +242,14 @@ export class HistoricalFeatureReconstructionService {
         missing("security.top10HolderPercent", featureValues.security.top10HolderPercent, "No point-in-time holder concentration snapshot was available.");
         missing("execution.sellabilityStatus", featureValues.execution.sellabilityStatus, "No point-in-time Jupiter sellability probe was available.");
         if (!mintInit) missingness["creator.mintInitialization"] = "No eligible mint-initialization evidence was observed by this cutoff.";
+        if (!creatorResolution) missingness["creator.creatorAddress"] = "Creator attribution had not been resolved and observed by this cutoff.";
+        if (creatorResolution && !fundingRows.length) missingness["creator.fundingEdges"] = "No eligible funding-edge evidence was observed for the resolved creator by this cutoff.";
         if (!socialRows.length) missingness["social.exactMintMentions24h"] = "No exact-mint social observations were captured in the preceding 24 hours; this is not proof of no discussion.";
 
         const selectedIds = unique([
           ...rows.filter(row => row.evidence_type === "market_snapshot").map(row => row.id),
-          ...[security?.row.id, sellability?.row.id, mintInit?.row.id].filter((value): value is string => Boolean(value)),
+          ...[security?.row.id, sellability?.row.id, mintInit?.row.id, creatorResolution?.row.id].filter((value): value is string => Boolean(value)),
+          ...fundingRows.map(row => String(row.id)),
           ...socialRows.map(row => row.id),
           ...launchRows.map(row => row.id),
           ...programRows.map(row => row.id),
@@ -241,6 +267,8 @@ export class HistoricalFeatureReconstructionService {
           securitySnapshotAvailable: Boolean(security),
           sellabilityProbeAvailable: Boolean(sellability),
           mintInitializationAvailable: Boolean(mintInit),
+          creatorResolutionAvailable: Boolean(creatorResolution),
+          creatorFundingEvidenceCount: fundingRows.length,
           exactMintSocialObservationCount24h: socialRows.length,
           distinctExactMintSocialProviders24h: providers24h.length,
           launchpadEventCount24h: launchRows.length,
