@@ -602,7 +602,7 @@ export default function Home() {
       }
 
       const successfulTokenReads = [legacyResult, token2022Result].filter(result => result.status === "fulfilled");
-      const balances = new Map<string, { raw: bigint; decimals: number; tokenAccounts: number }>();
+      const balances = new Map<string, { raw: string; decimals: number; tokenAccounts: number }>();
       for (const result of successfulTokenReads) {
         if (result.status !== "fulfilled") continue;
         for (const account of result.value?.value || []) {
