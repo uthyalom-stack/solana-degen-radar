@@ -316,6 +316,32 @@ test("paper trading supports independent sessions, fees, partial exits and stale
   );
 });
 
+test("wallet activity persistence uses tx_signature and is idempotent", async () => {
+  const db = createDatabase();
+  await insertToken(db, MINT);
+  await db.prepare(
+    `INSERT INTO wallets (address,first_seen_at,last_active_at,reputation_category,reputation_score)
+     VALUES (?,?,?,'unknown',50)`,
+  ).bind(WALLET,new Date().toISOString(),new Date().toISOString()).run();
+  const activity = {
+    walletAddress: WALLET,
+    mint: MINT,
+    activityType: "transfer",
+    signature: "wallet-activity-signature",
+    observedAt: new Date().toISOString(),
+  };
+  assert.equal(await WalletIntelligenceEngine.recordWalletActivity(db,activity),true);
+  assert.equal(await WalletIntelligenceEngine.recordWalletActivity(db,activity),false);
+  const stored = await db.prepare(
+    "SELECT tx_signature,activity_type FROM wallet_activities WHERE wallet_address=? AND mint=?",
+  ).bind(WALLET,MINT).first();
+  assert.equal(stored.tx_signature,activity.signature);
+  assert.equal(stored.activity_type,"transfer");
+  const count = await db.prepare("SELECT COUNT(*) AS n FROM wallet_activities WHERE wallet_address=? AND mint=?")
+    .bind(WALLET,MINT).first();
+  assert.equal(count.n,1);
+});
+
 test("creator attribution, funding edges and observed launch outcomes are persisted without rug claims", async () => {
   const db = createDatabase();
   const testEnv = { ...env, DB: db };
@@ -348,6 +374,13 @@ test("creator attribution, funding edges and observed launch outcomes are persis
   await insertSnapshot(db, MINT, new Date(Date.now() - 60_000).toISOString(), 0.001, 90000, { momentum: 90 });
   const profile = await WalletIntelligenceEngine.getCreatorProfile(db, WALLET);
   assert.equal(profile.totalTokensCreated, 1);
+  await WalletIntelligenceEngine.recordCreatorLaunch(db,WALLET,MINT,95000,700000);
+  const repeatedProfile = await WalletIntelligenceEngine.getCreatorProfile(db,WALLET);
+  assert.equal(repeatedProfile.totalTokensCreated,1,"repeated scans of one mint must not inflate creator launch counts");
+  const associationCount = await db.prepare(
+    "SELECT COUNT(*) AS n FROM creator_tokens WHERE creator_address=? AND mint=?",
+  ).bind(WALLET,MINT).first();
+  assert.equal(associationCount.n,1);
   assert.equal(profile.rugCount, 0);
   assert.equal(profile.evidence.launchOutcomes[0].status, "active");
 
