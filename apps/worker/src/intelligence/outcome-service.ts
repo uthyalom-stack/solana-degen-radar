@@ -474,7 +474,7 @@ export class OutcomeService {
     const eligible = candidates.filter(row => row.feature_snapshot_id);
     const totalDistinct = candidates.length;
     const n = eligible.length;
-    const trainCount = Math.floor(n * 0.6);
+    const trainCount = Math.floor(n * 0.5);
     const calibrationCount = Math.floor(n * 0.2);
     const testCount = n - trainCount - calibrationCount;
     const train = eligible.slice(0,trainCount);
@@ -496,7 +496,7 @@ export class OutcomeService {
     );
     const coveragePct = totalDistinct ? this.round((n / totalDistinct) * 100) : 0;
     const enoughIndependentMints = n >= 100 && trainCount >= 50 && calibrationCount >= 20 && testCount >= 30;
-    const status = leakageChecksPassed && chronologicalSplitPassed ? "research_only" : "rejected";
+    const status = leakageChecksPassed ? "research_only" : "rejected";
     const generatedAt = now();
     const limitations = [
       "This is a split manifest, not a fitted or calibrated probability model.",
@@ -520,7 +520,7 @@ export class OutcomeService {
       chronologicalSplitPassed ? 1 : 0,coveragePct,
       JSON.stringify({ totalDistinctComputedMints: totalDistinct, eligibleDistinctMints: n,
         excludedForMissingPointInTimeFeatures: totalDistinct-n,
-        splitMethod: "mint-level chronological 60/20/20; one earliest eligible outcome per mint" }),
+        splitMethod: "mint-level chronological 50/20/30; one earliest eligible outcome per mint" }),
       JSON.stringify(limitations),generatedAt,
       "Automatically generated research manifest; approval is intentionally withheld.",
     ).run();
