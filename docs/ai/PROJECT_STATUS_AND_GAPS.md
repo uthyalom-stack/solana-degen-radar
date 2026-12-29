@@ -1,0 +1,152 @@
+# Solana Degen Radar — Project Status and Remaining Work
+
+**Audit date:** 2026-12-29  
+**Repository:** `uthyalom-stack/solana-degen-radar`  
+**Baseline:** `main` at `585071c72db62a46389fe6236d989b3d1b5ed7b9`, plus proposed PR #10 changes on `feat/historical-feature-reconstruction`.
+
+## Executive finding
+
+The project has moved beyond a schema-only foundation. The merged code now has an append-only evidence ledger, provider-attributed observations, immutable outcome-label revisions, a durable discovered-token outcome cohort, point-in-time feature snapshot storage and strict calibration gates.
+
+PR #10 adds the first historical feature reconstruction pipeline and fixes a real wallet-activity persistence bug. Until PR #10 passes CI and is merged, those additions are not part of `main`.
+
+**The biggest delay is no longer the architecture. It is the absence of a configured runtime and a sufficiently broad, continuously collected historical dataset.** The repository's Wrangler config still contains a placeholder D1 database ID, disables `workers.dev`, and sets the dashboard origin to localhost. There is therefore no verified production Worker/D1 environment in which to prove the scheduled ingestion, migrations, credentials or accumulated feature dataset.
+
+## 1. Repository delivery status
+
+| Work | Status | What is actually present |
+|---|---|---|
+| PR #6 — production-readiness foundation | Merged | Creator attribution, bounded funding traces, launch outcomes, opportunity assessment, provider health and paper-trading controls. |
+| PR #8 — research-integrity foundation | Merged | Append-only evidence ledger, immutable outcome-label revisions, durable token cohort, horizon safeguards, liquidity sensitivity and distinct-mint calibration gates. |
+| PR #9 — provider evidence ingestion | Merged | Canonical evidence writes for mint initialization, security/holder snapshots, Jupiter sellability probes, social posts/exact-mint mentions, PumpPortal events and selected on-chain interactions. |
+| PR #7 | Closed/superseded | Its evidence-ledger changes were incorporated into the combined PR #8 review surface. |
+| PR #10 — historical feature reconstruction | Open; CI verification in progress at audit time | Versioned point-in-time feature reconstruction, scheduled bounded batches, protected API endpoints, creator/funding feature links, wallet activity schema fix, provider smoke workflow and research documentation. |
+
+PR #10 must not be treated as merged until its current head passes all required checks and the merge is verified.
+
+## 2. Live provider smoke test
+
+A separate GitHub Actions runner executed real HTTP/WebSocket checks on 29 December 2026. It did not use a deployed Worker or D1.
+
+| Provider | Result | Interpretation |
+|---|---|---|
+| DEX Screener | Healthy, HTTP 200 | Latest Solana token profile endpoint returned the expected response shape. |
+| GeckoTerminal | Healthy, HTTP 200 | Solana new-pools endpoint returned pool data. |
+| RugCheck | Healthy, HTTP 200 | Token report returned the requested mint. |
+| Solana RPC | Healthy, HTTP 200 | Public RPC health request returned successfully. No Helius key was present in the smoke environment. |
+| Jupiter Quote | Healthy, HTTP 200 | A live SOL-to-USDC quote returned a positive output amount without a configured Jupiter key. This tests quote access, not an executable sell for a target token. |
+| Decrypt RSS | Healthy, HTTP 200 | RSS response was parseable. Other configured/default feeds were not individually certified by this probe. |
+| Reddit public JSON | Blocked, HTTP 403 | GitHub Actions egress was denied. Do not bypass Reddit access controls; use approved API access or leave the source unavailable. |
+| X API | Disabled | `X_BEARER_TOKEN` was absent from the smoke-test environment. No paid/restricted X request was made. |
+| Telegram bot | Disabled | `TELEGRAM_BOT_TOKEN` was absent. |
+| PumpPortal WebSocket | Disabled | `PUMPPORTAL_API_KEY` was absent. |
+| TikTok | Disabled by design | No approved official Research API integration is configured. |
+
+The workflow reports six healthy, one denied and three disabled/credential-absent checks. These results prove public endpoint reachability from GitHub Actions only. They do not prove Cloudflare Worker secret configuration, provider coverage inside the Worker, or production D1 writes.
+
+## 3. Deployment and runtime blockers
+
+The checked-in `apps/worker/wrangler.toml` currently has:
+
+- `database_id = "REPLACE_AFTER_CREATING_D1"` — deployment cannot bind to the intended D1 until a real database is created and this ID is set.
+- `workers_dev = false` and no configured Worker route/domain in this file — no default workers.dev endpoint is enabled.
+- `DASHBOARD_ORIGIN = "http://localhost:3000"` — production CORS origin is not configured.
+- A PumpPortal Durable Object binding exists, but the optional provider key is not present in the smoke-test environment.
+- `LIVE_TRADING_ENABLED = "false"` — keep this safeguard.
+
+The example environment file contains blank values for admin, internal-worker, social-ingest, Telegram, Helius, PumpPortal and X credentials. That is correct for a template, but actual secret values and validity must be verified in the intended runtime. The public provider smoke workflow did not have Helius, Jupiter, Telegram, PumpPortal or X secrets.
+
+**Required before live runtime verification:** choose/create the D1 database, apply migrations 0001–0013 in order, set the actual Worker route and dashboard origin, configure only the approved provider secrets, deploy the Worker, then call its protected environment diagnostic and provider health endpoints. Do not enable live swaps.
+
+## 4. What historical feature reconstruction now does
+
+PR #10 introduces `historical-token-v1`:
+
+- Selects one deterministic primary market pair per mint and timestamp (highest observed liquidity, then stable tie-break).
+- Appends stored market snapshots to the canonical ledger. Legacy rows are labelled `market_snapshot_pipeline` where the original upstream aggregator was not consistently retained.
+- Reconstructs features using only evidence with both `observed_at` and any non-null `source_event_at` at or before the assessment cutoff.
+- Stores market, security, route, mint-initialization, creator attribution, bounded creator funding, exact-mint social, launchpad and selected on-chain activity fields.
+- Stores explicit missingness, coverage, feature-set version and exact evidence IDs.
+- Runs a bounded batch on the five-minute Worker cron and exposes protected manual reconstruction and summary endpoints.
+- Includes tests for late-arriving evidence, creator/funding linkage, immutable snapshots and idempotent reruns.
+
+**Important:** this is reconstruction code, not yet a populated historical dataset. It can only build from observations already retained in D1. Since the Worker/D1 runtime is not configured, no real production feature-snapshot count or historical coverage window has been verified.
+
+## 5. Research PDF review
+
+The supplied `memecoin-trading-compilation.pdf` is 120 pages and contains nine source contributions: Kallias, Principia, RUGWAY, Arch, OKSI, OLEKSA, spyzer, Koop and Repeat.
+
+### What was extracted
+
+- **Kallias:** early token discovery, creator/deployer history, pre-launch social lead time, narrative acceleration, migration tracking and missed-runner review.
+- **Principia:** a learning and safety syllabus covering wallets, bonding curves, fees, liquidity, authority/holder checks, insider behaviour, execution, slippage, MEV, sizing and exits. It is educational coverage, not evidence of a predictive edge.
+- **RUGWAY:** attention and narrative catalysts, multi-role research, social confluence and stage-specific filters. The example thresholds are hypotheses, not universal rules.
+- **Arch:** all 20 annotated exit charts were visually reviewed and translated into testable policy families: staged exits/principal recovery, round-number liquidity, higher-low trails, percentage trails, support breaks, lower highs, failed breakouts, volume exhaustion, wick/climax reversals, time exits, prior-range exits, invalidation stops, breakeven logic, re-entry discipline and combined plans.
+- **OKSI:** holder concentration, linked-wallet hypotheses, wallet age, funding, trade-size diversity, volume/liquidity and copy-trading caveats.
+- **OLEKSA:** wallet reputation and PnL reconstruction, smart-wallet cohorts, narrative regimes and staged exits. Public wallet history is not automatically complete cost basis or realised PnL.
+- **spyzer:** the PDF contains a thread introduction and video reference, not the lesson transcript. A public chapter index was found for a 3.5-hour course, but lesson-level strategies, thresholds and win rates remain unreviewed. This is the outstanding source-material gap.
+- **Koop:** all 20 annotated scam-pattern charts were visually reviewed and translated into evidence hypotheses: honeypot/freeze restrictions, liquidity pulls, slow rugs, bundled launches, ticker clones, fake CTOs, re-mint authority, Token-2022 taxes, paid boosts, KOL/cabal exits, fake burns, migration dumps, copy-trade traps, recycled social accounts, dust-drainer links, fake verification bots, liquidity spoofing, mutable metadata, fake LP locks and insider supply despite locked LP.
+- **Repeat:** leveraged long/short product mechanics, not a token-discovery signal. Its collateral, liquidation, payout-solvency and counterparty risks are not evidence of an underlying trading edge.
+
+### Research principles retained
+
+- Do not hard-code author market-cap bands, fees, holder thresholds, win rates or terminal settings.
+- No 2x/3x ceiling or fixed return target. Test the full downside-to-upside distribution, including total loss and large right-tail outcomes only where evidence supports them.
+- Separate on-chain facts, inferences, hypotheses and unknowns.
+- Shared funder, same-slot timing, chart shape, social overlap or common narrative is not proof of common beneficial ownership or fraud.
+- Test entry/exit policies on point-in-time data and realistic executable costs, including failed/no-route exits.
+- Preserve rugs, failed launches, delisted tokens and untradeable histories; never train only on survivors.
+
+The detailed extraction is preserved in `docs/ai/STRATEGY_RESEARCH.md`.
+
+## 6. Confirmed remaining technical gaps
+
+### A. Runtime and data accumulation — blocking
+No verified production Worker/D1 environment exists in the checked configuration. Until deployed with a real D1 and secrets, the cron cannot continuously collect provider observations or populate historical features.
+
+### B. Historical coverage and survivorship — high priority
+The launch cohort now retains all tokens known to the repository, including those awaiting market observations. It cannot include tokens the discovery pipeline never found. Current discovery still uses a bounded candidate list, one primary pair per mint and on-chain security enrichment only for the top ten liquidity-ranked candidates. Historical feature reconstruction cannot invent missing past observations.
+
+### C. Wallet history — high priority
+The funding trace and wallet transaction paths remain bounded by page, wallet and transaction limits. Market-scan supplemental activity is sparse (top two holders and a small recent-signature sample). It is not complete wallet cost basis, unique trader history or a valid smart-wallet win rate.
+
+### D. Market and execution data — high priority
+The feature set currently uses persisted snapshots and bounded quote probes. It does not have complete multi-resolution OHLCV, pool reserve/depth history, transaction-level unique buyers, historical executable route/fill data, priority-fee outcomes or reliable failed-exit reconstruction. Legacy market snapshots also lack consistent upstream provider attribution.
+
+### E. Backtesting — not research-grade
+The current `BacktestService` selects at most 1,000 positive-price snapshots, joins risk only on exact timestamp matches and defaults missing momentum/risk values to 50. It is not a global chronological portfolio replay with full token cohort coverage and realistic pool-level entry/exit fills. Do not use its headline returns as evidence of a strategy edge.
+
+### F. Social coverage
+X requires a valid official API bearer token and is not an unlimited historical archive. Reddit was denied with HTTP 403 in the live smoke runner. Telegram is push/webhook-only for permitted channels; it is not broad Telegram search. TikTok is disabled pending official approval. RSS coverage depends on the actual feed list and each publisher's availability.
+
+### G. Model and analyst layer — not started
+No trained/calibrated model, approved probability output, walk-forward evaluation report or evidence-grounded LLM analyst is being shipped by this foundation. That is deliberate. Calibration gates remain closed until the dataset has enough distinct mints and a valid chronological split.
+
+### H. Dashboard research experience
+The current work exposes feature reconstruction endpoints and stored data contracts; a complete evidence explorer, feature timeline, source coverage dashboard and analyst interface still need to be built and validated against real D1 data.
+
+## 7. What is actually delaying the project
+
+1. **No real D1 ID / production Worker route.** This is the first hard blocker.
+2. **No confirmed provider credentials in the intended runtime.** Public market/security/RPC endpoints respond, but X, Telegram and PumpPortal credentials were absent in the smoke environment.
+3. **Reddit access denied.** Need approved access or mark it unavailable; do not work around the 403.
+4. **No populated, measured historical feature dataset yet.** PR #10 adds the pipeline; production observations must run before coverage can be quantified.
+5. **Insufficient wallet, social and execution history for strategy research.** This requires sustained collection and/or licensed/indexer data, not a larger model.
+6. **Backtest/outcome methodology still needs a full chronological execution replay.** Existing backtests are not research evidence.
+7. **spyzer lesson transcript remains missing.** This is a research-source gap, not a software blocker.
+
+## 8. Recommended next order
+
+1. Merge PR #10 only after its current CI passes.
+2. Configure a real D1 database and Worker route, apply migrations 0001–0013, and keep live trading disabled.
+3. Set the dashboard origin and verify the admin environment/provider health endpoints in the deployed Worker.
+4. Add approved secrets only for providers the operator actually wants to use; verify each credential without logging it. Keep Reddit unavailable until approved access works.
+5. Run market/social/multi-source ingestion and historical feature reconstruction; measure feature count, distinct mints, date range, missingness, provider coverage and source freshness.
+6. Improve wallet pagination/backfill and pool/transaction-level execution evidence.
+7. Replace the current backtest path with chronological, liquidity-aware entry/exit replay; then extend outcome horizons and evaluate MFE/MAE, survival, no-route and failed-exit states.
+8. Only after those gates, run interpretable baselines and walk-forward calibration. Keep probabilities hidden until an explicit approval report passes.
+9. Add the evidence explorer and analyst UI last, grounded in the verified evidence IDs.
+
+## Definition of “continuous learning”
+
+A scheduled ingestion loop plus a database is not yet a continuously learning system. The loop becomes research-grade only when new observations are collected reliably, features are reconstructed without leakage, future outcomes are labelled immutably, strategies/models are evaluated chronologically against frozen baselines, and model changes are promoted only after out-of-sample review.

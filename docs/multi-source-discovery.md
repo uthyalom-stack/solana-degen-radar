@@ -20,7 +20,7 @@ The discovery system stores source-attributed evidence in D1. A candidate's sour
 
 ## D1 migration
 
-Apply migrations/0007_multi_source_discovery.sql, migrations/0008_performance_streaks_journal_risk.sql, and migrations/0009_x_early_intelligence.sql in numeric order before deploying the Worker build.
+Apply migrations 0001–0013 in numeric order before deploying the Worker build. Migrations 0012 and 0013 add the append-only evidence ledger, point-in-time feature snapshots, durable outcome cohorts, immutable outcome-label revisions and calibration approval gates.
 
 ## Worker configuration
 
@@ -50,3 +50,9 @@ These values are intentionally empty by default. Do not populate them with guess
 - Every evidence record retains source, timestamp, evidence type, confidence and payload.
 - Do not infer unique beneficial ownership from a shared funder, shared bundle, or co-holding alone.
 - Do not use discovery score as a buy signal. Risk and trade viability remain separate assessments.
+
+## Canonical evidence and historical features
+
+Provider observations are also appended to `evidence_events` with provider/source identity, source-event time (when known), system-observed time, ingestion time, payload hash, parser/schema versions, quality and confidence. Token-level exact-mint social observations remain separate from general social-post records and narrative associations.
+
+The `historical-token-v1` feature set reconstructs immutable features from stored market snapshots and evidence that was both observed and source-dated no later than the historical assessment cutoff. It preserves missingness and exact evidence references. Legacy market snapshots are labelled as storage-pipeline observations when the original aggregator was not retained; they are not retroactively attributed to DexScreener or GeckoTerminal. See [Historical Feature Reconstruction](ai/HISTORICAL_FEATURE_RECONSTRUCTION.md).

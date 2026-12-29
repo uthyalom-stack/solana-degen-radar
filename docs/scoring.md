@@ -38,10 +38,10 @@ A high coverage percentage means more checks were available. It does not guarant
 
 - It always produces five scenarios: strong upside, moderate upside, sideways, moderate downside and severe downside.
 - Multipliers are derived from observed liquidity, volatility and risk. There is no fixed 2x/3x target.
-- `probabilityPct` stays `null` unless a calibration sample with enough observations and out-of-sample size is supplied. Calibrated probabilities are empirical bucket frequencies, not model confidence.
+- `probabilityPct` stays `null` unless an explicitly approved calibration report passes leakage and chronological split checks and contains the required distinct-mint train/calibration/test cohorts. A research-only report never enables probabilities. Approved values are empirical bucket frequencies, not model confidence.
 - Hard blockers produce `verdict: "avoid"` and `noTrade: true`.
 - Position sizing returns a recommended paper amount, maximum loss and invalidation level. It does not execute a trade.
 
 ## Forward outcomes and calibration
 
-`OutcomeService` stores forward returns at 1h, 6h and 24h from recorded snapshots. It marks missing future observations as `insufficient_future_data` and reports calibration readiness only after enough labels exist. Until then, opportunity probabilities remain hidden.
+`OutcomeService` stores forward returns at 1h, 6h and 24h from recorded snapshots. It marks missing future observations as `insufficient_future_data`, preserves immutable outcome-label revisions, and keeps calibration blocked until an explicitly approved, leakage-checked chronological report meets distinct-mint cohort gates. Until then, opportunity probabilities remain hidden.
