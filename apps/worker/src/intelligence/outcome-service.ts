@@ -69,7 +69,10 @@ export class OutcomeService {
       "SELECT last_mint FROM outcome_cohort_cursors WHERE cursor_id='forward-outcome-labels'",
     ).first<any>();
     const lastMint = cursor?.last_mint || "";
-    const eligible = `c.status NOT IN ('no_market_pair_confirmed','no_route_observed','never_tradable_confirmed','abandoned_observed')
+    // Point-in-time no-pair/no-route observations are not terminal: a token
+    // can list or become routable later. Only explicitly confirmed never-tradable
+    // or abandoned dispositions stop automatic re-evaluation.
+    const eligible = `c.status NOT IN ('never_tradable_confirmed','abandoned_observed')
       AND (c.next_evaluation_at IS NULL OR c.next_evaluation_at<=?)`;
     const afterCursor = await db.prepare(
       `SELECT c.mint,c.status,c.first_seen_at,c.last_evaluated_at
