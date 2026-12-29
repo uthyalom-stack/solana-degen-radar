@@ -609,7 +609,7 @@ async function runMarketScan(env: Env) {
         // Capture the provider-level market observation separately from the
         // aggregate token snapshot so historical features can trace their source.
         const marketProvider = pair.url?.includes("geckoterminal.com") ? "geckoterminal" : "dexscreener";
-        const marketSourceEventAt = Number.isFinite(Number(pair.pairCreatedAt))
+        const marketSourceEventAt = pair.pairCreatedAt != null && Number.isFinite(Number(pair.pairCreatedAt))
           ? new Date(Number(pair.pairCreatedAt)).toISOString()
           : null;
         await EvidenceLedger.record(env.DB, {
