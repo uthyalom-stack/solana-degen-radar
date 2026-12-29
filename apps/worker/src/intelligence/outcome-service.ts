@@ -65,14 +65,26 @@ export class OutcomeService {
        FROM tokens`,
     ).bind(stamp, stamp).run();
 
-    const cohort = await db.prepare(
+    const cursor = await db.prepare(
+      "SELECT last_mint FROM outcome_cohort_cursors WHERE cursor_id='forward-outcome-labels'",
+    ).first<any>();
+    const lastMint = cursor?.last_mint || "";
+    const eligible = `c.status NOT IN ('no_market_pair_confirmed','no_route_observed','never_tradable_confirmed','abandoned_observed')
+      AND (c.next_evaluation_at IS NULL OR c.next_evaluation_at<=?)`;
+    const afterCursor = await db.prepare(
       `SELECT c.mint,c.status,c.first_seen_at,c.last_evaluated_at
-       FROM outcome_cohort_tokens c
-       WHERE c.status NOT IN ('no_market_pair_confirmed','no_route_observed','never_tradable_confirmed','abandoned_observed')
-         AND (c.next_evaluation_at IS NULL OR c.next_evaluation_at<=?)
-       ORDER BY COALESCE(c.last_evaluated_at,''),c.enrolled_at,c.mint
-       LIMIT ?`,
-    ).bind(stamp, limitTokens).all<any>();
+       FROM outcome_cohort_tokens c WHERE ${eligible} AND c.mint>?
+       ORDER BY c.mint LIMIT ?`,
+    ).bind(stamp,lastMint,limitTokens).all<any>();
+    let cohortRows = afterCursor.results || [];
+    if (cohortRows.length < limitTokens) {
+      const wrapped = await db.prepare(
+        `SELECT c.mint,c.status,c.first_seen_at,c.last_evaluated_at
+         FROM outcome_cohort_tokens c WHERE ${eligible} AND c.mint<=?
+         ORDER BY c.mint LIMIT ?`,
+      ).bind(stamp,lastMint,limitTokens-cohortRows.length).all<any>();
+      cohortRows = [...cohortRows,...(wrapped.results || [])];
+    }
 
     let labels = 0;
     let computed = 0;
@@ -80,7 +92,7 @@ export class OutcomeService {
     let awaitingMarketObservation = 0;
     const cohortStatuses: Record<string, number> = {};
 
-    for (const cohortRow of cohort.results || []) {
+    for (const cohortRow of cohortRows) {
       const mint = String(cohortRow.mint);
       const snapshotResult = await db.prepare(
         `SELECT id,observed_at,price_usd,liquidity_usd,market_cap_usd
@@ -236,8 +248,15 @@ export class OutcomeService {
       cohortStatuses[nextStatus] = (cohortStatuses[nextStatus] || 0) + 1;
     }
 
+    if (cohortRows.length) {
+      await db.prepare(
+        `UPDATE outcome_cohort_cursors SET last_mint=?,last_advanced_at=?,
+         processed_batches=processed_batches+1 WHERE cursor_id='forward-outcome-labels'`,
+      ).bind(cohortRows[cohortRows.length - 1].mint, stamp).run();
+    }
+
     return {
-      tokens: cohort.results?.length || 0,
+      tokens: cohortRows.length,
       labels,
       computed,
       insufficient,
