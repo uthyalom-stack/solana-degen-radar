@@ -2,6 +2,7 @@ import type { Env } from "../types.ts";
 import { assessTokenRisk, assessTradeOpportunity, type OpportunityAssessment, type RiskAssessment } from "@radar/shared";
 import { WalletIntelligenceEngine } from "./wallet-intel.ts";
 import { getFundingEdgesForWallet } from "./creator-resolver.ts";
+import { EvidenceLedger } from "./evidence-ledger.ts";
 
 const now = () => new Date().toISOString();
 const uid = () => crypto.randomUUID();
@@ -206,12 +207,13 @@ export class OpportunityService {
     };
     const evidenceHash = await hashJson(evidence);
 
+    const assessmentId = uid();
     await db.prepare(
       `INSERT INTO opportunity_assessments
         (id,mint,generated_at,verdict,no_trade,risk_score,momentum_score,calibration_status,engine_version,assessment_json,evidence_json,evidence_hash)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).bind(
-      uid(),
+      assessmentId,
       mint,
       assessment.generatedAt,
       assessment.verdict,
@@ -224,6 +226,62 @@ export class OpportunityService {
       JSON.stringify(evidence),
       evidenceHash,
     ).run();
+
+    // Persist the exact normalized inputs consumed by this assessment. This is
+    // an internal assessment-input record, not a claim that all upstream raw
+    // provider observations have already been backfilled into the ledger.
+    const evidenceEvent = await EvidenceLedger.record(db, {
+      entityType: "token",
+      entityId: mint,
+      evidenceFamily: "opportunity_assessment_inputs",
+      evidenceType: "normalized_feature_input",
+      provider: "radar_assessment_engine",
+      sourceRecordId: assessmentId,
+      sourceEventAt: latest?.observed_at || null,
+      observedAt: assessment.generatedAt,
+      payload: evidencePayload,
+      schemaVersion: "1",
+      parserVersion: "opportunity-v1",
+      qualityStatus: latest ? "partial" : "unavailable",
+      confidenceClass: latest ? "moderate" : "unknown",
+      confidenceReason: latest
+        ? "Normalized assessment inputs derived from the latest available token snapshot and current database evidence; upstream source coverage remains partial."
+        : "No token market snapshot was available when this assessment was generated.",
+      idempotencyKey: `assessment:${assessmentId}:normalized-inputs`,
+    });
+    const featureValues = {
+      ...evidencePayload,
+      riskScore: risk.score,
+      momentumScore: latest?.momentum_score == null ? null : Number(latest.momentum_score),
+      verdict: assessment.verdict,
+      noTrade: assessment.noTrade,
+    };
+    const missingness = Object.fromEntries(
+      Object.entries(featureValues)
+        .filter(([, value]) => value == null)
+        .map(([key]) => [key, "not_available_at_assessment_time"]),
+    );
+    await EvidenceLedger.snapshotFeatures(db, {
+      entityType: "token",
+      entityId: mint,
+      assessmentAt: assessment.generatedAt,
+      sourceCutoffAt: latest?.observed_at && Date.parse(latest.observed_at) <= Date.parse(assessment.generatedAt)
+        ? latest.observed_at
+        : assessment.generatedAt,
+      featureSetVersion: "opportunity-v1",
+      featureValues,
+      missingness,
+      coverage: {
+        risk: risk.coverage,
+        marketSnapshotAvailable: Boolean(latest),
+        creatorResolutionAvailable: Boolean(token.creator_address),
+        socialAuthorsObserved: xAuthors,
+        narrativeRecordsObserved: socialRows.results?.length || 0,
+        upstreamEvidenceLedgerCoverage: "partial",
+      },
+      evidenceIds: [evidenceEvent.id],
+    });
+    await EvidenceLedger.linkAssessmentEvidence(db, assessmentId, [evidenceEvent.id]);
 
     return assessment;
   }
