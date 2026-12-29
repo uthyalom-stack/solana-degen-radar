@@ -417,8 +417,27 @@ test("opportunity assessments use evidence, scenario ranges, and omit uncalibrat
   assert.ok(assessment.positionSizing.recommendedUsd > 0);
   assert.ok(assessment.positionSizing.maxLossUsd > 0);
   assert.match(assessment.limitations.join(" "), /not forecasts|guaranteed multipliers/i);
-  const stored = await db.prepare("SELECT COUNT(*) AS n FROM opportunity_assessments").first();
+  const stored = await db.prepare("SELECT id,COUNT(*) OVER () AS n FROM opportunity_assessments").first();
   assert.equal(stored.n, 1);
+  const normalizedEvidence = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE evidence_family='opportunity_assessment_inputs' AND entity_id=?",
+  ).bind(MINT).first();
+  assert.equal(normalizedEvidence.n, 1);
+  const featureSnapshots = await db.prepare(
+    "SELECT COUNT(*) AS n FROM point_in_time_feature_snapshots WHERE entity_type='token' AND entity_id=? AND feature_set_version='opportunity-v1'",
+  ).bind(MINT).first();
+  assert.equal(featureSnapshots.n, 1);
+  const linkedEvidence = await db.prepare(
+    "SELECT COUNT(*) AS n FROM assessment_evidence WHERE assessment_id=?",
+  ).bind(stored.id).first();
+  assert.equal(linkedEvidence.n, 1);
+  const featureSnapshot = await db.prepare(
+    "SELECT source_cutoff_at,assessment_at,evidence_ids_json FROM point_in_time_feature_snapshots WHERE entity_id=?",
+  ).bind(MINT).first();
+  assert.ok(Date.parse(featureSnapshot.source_cutoff_at) <= Date.parse(featureSnapshot.assessment_at));
+  assert.deepEqual(JSON.parse(featureSnapshot.evidence_ids_json), [
+    (await db.prepare("SELECT id FROM evidence_events WHERE evidence_family='opportunity_assessment_inputs' AND entity_id=?").bind(MINT).first()).id,
+  ]);
 });
 
 test("calibration probabilities appear only with a sufficient supplied sample", () => {
@@ -558,11 +577,19 @@ test("canonical evidence ledger is idempotent, timestamped and append-only", asy
     idempotencyKey: "test-provider:pool:123:2026-12-29T10:00:05Z",
   };
   const first = await EvidenceLedger.record(db, input);
-  const duplicate = await EvidenceLedger.record(db, { ...input, payload: { liquidityUsd: 99999 } });
+  const duplicate = await EvidenceLedger.record(db, input);
   assert.equal(first.inserted, true);
   assert.equal(duplicate.inserted, false);
   assert.equal(duplicate.id, first.id);
   assert.equal(duplicate.payloadHash, first.payloadHash);
+  await assert.rejects(
+    () => EvidenceLedger.record(db, { ...input, payload: { liquidityUsd: 99999 } }),
+    /idempotency conflict/i,
+  );
+  await assert.rejects(
+    () => EvidenceLedger.record(db, { ...input, confidenceReason: "Changed metadata" }),
+    /idempotency conflict/i,
+  );
 
   const stored = await db.prepare("SELECT * FROM evidence_events WHERE id=?").bind(first.id).first();
   assert.equal(stored.source_event_at, "2026-12-29T10:00:00.000Z");
@@ -585,11 +612,58 @@ test("point-in-time feature snapshots reject future evidence and cannot be rewri
     coverage: { market: "partial", wallet: "unknown" },
     evidenceIds: [],
   };
-  const first = await EvidenceLedger.snapshotFeatures(db, input);
-  const duplicate = await EvidenceLedger.snapshotFeatures(db, { ...input, featureValues: { liquidityUsd: 1 } });
+  const evidence = await EvidenceLedger.record(db, {
+    entityType: "token",
+    entityId: MINT,
+    evidenceFamily: "market",
+    evidenceType: "pool_observation",
+    provider: "test-provider",
+    observedAt: "2026-12-29T10:00:00.000Z",
+    payload: { liquidityUsd: 12000 },
+    schemaVersion: "1",
+    parserVersion: "test-1",
+    qualityStatus: "observed",
+    confidenceClass: "moderate",
+    confidenceReason: "Point-in-time test evidence",
+    idempotencyKey: "snapshot-evidence-1",
+  });
+  const withEvidence = { ...input, evidenceIds: [evidence.id] };
+  const first = await EvidenceLedger.snapshotFeatures(db, withEvidence);
+  const duplicate = await EvidenceLedger.snapshotFeatures(db, withEvidence);
   assert.equal(first.inserted, true);
   assert.equal(duplicate.inserted, false);
   assert.equal(duplicate.id, first.id);
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...withEvidence, featureValues: { liquidityUsd: 1 } }),
+    /idempotency conflict/i,
+  );
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...input, evidenceIds: ["missing-evidence-id"] }),
+    /does not exist/i,
+  );
+  const futureEvidence = await EvidenceLedger.record(db, {
+    entityType: "token",
+    entityId: MINT,
+    evidenceFamily: "market",
+    evidenceType: "future_pool_observation",
+    provider: "test-provider",
+    observedAt: "2026-12-29T10:01:00.000Z",
+    payload: { liquidityUsd: 15000 },
+    schemaVersion: "1",
+    parserVersion: "test-1",
+    qualityStatus: "observed",
+    confidenceClass: "moderate",
+    confidenceReason: "Future cutoff test evidence",
+    idempotencyKey: "snapshot-evidence-future",
+  });
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...input, evidenceIds: [futureEvidence.id] }),
+    /after its source cutoff/i,
+  );
+  await assert.rejects(
+    () => EvidenceLedger.snapshotFeatures(db, { ...input, entityId: "DifferentToken1111111111111111111111111111111", evidenceIds: [evidence.id] }),
+    /does not match snapshot entity/i,
+  );
   await assert.rejects(
     () => EvidenceLedger.snapshotFeatures(db, { ...input, sourceCutoffAt: "2026-12-29T10:06:00.000Z", assessmentAt: "2026-12-29T10:05:00.000Z" }),
     /cannot be later/,
