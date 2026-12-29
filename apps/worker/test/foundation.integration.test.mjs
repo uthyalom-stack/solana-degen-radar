@@ -404,9 +404,9 @@ test("outcome labels require observations at or after the horizon and preserve i
   const base = nowMs - 3 * 3600_000;
   const iso = ms => new Date(ms).toISOString();
   await insertToken(db, MINT, { firstSeenAt: iso(base) });
-  await insertSnapshot(db, MINT, iso(base), 0.001, 100000);
-  await insertSnapshot(db, MINT, iso(base + 3_600_000 - 30_000), 0.0012, 100000);
-  await insertSnapshot(db, MINT, iso(base + 3_600_000 + 90_000), 0.0015, 80000);
+  await insertSnapshot(db, MINT, iso(base), 0.001, 10000);
+  await insertSnapshot(db, MINT, iso(base + 3_600_000 - 30_000), 0.0012, 10000);
+  await insertSnapshot(db, MINT, iso(base + 3_600_000 + 90_000), 0.0015, 8000);
   await OutcomeService.computeOutcomeLabels(db, { limitTokens: 10, entriesPerMint: 1, horizons: ["1h"] });
   const revision = await db.prepare(
     "SELECT * FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
