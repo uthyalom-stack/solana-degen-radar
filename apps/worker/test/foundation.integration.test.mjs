@@ -9,7 +9,7 @@ import {
 } from "@radar/shared";
 import { PaperTradingEngine } from "../src/paper-trading.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
-import { recordCreatorAttribution, buildCreatorDossier, parseMintCreationTransaction, resolveMintCreation } from "../src/intelligence/creator-resolver.ts";
+import { recordCreatorAttribution, buildCreatorDossier, parseMintCreationTransaction, resolveMintCreation, storeFundingEdges } from "../src/intelligence/creator-resolver.ts";
 import { OutcomeService } from "../src/intelligence/outcome-service.ts";
 import { OpportunityService } from "../src/intelligence/opportunity-service.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
@@ -354,10 +354,24 @@ test("creator attribution, funding edges and observed launch outcomes are persis
   assert.equal(collapsed.evidence.launchOutcomes[0].status, "collapsed");
   assert.equal(collapsed.rugCount, 0, "collapsed liquidity is not automatically labelled a rug");
 
-  await db.prepare(
-    `INSERT INTO wallet_funding_edges (id,from_wallet,to_wallet,signature,slot,block_time,lamports,sol_amount,relationship,confidence,evidence_json,observed_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-  ).bind("edge-1", "FunderWallet111111111111111111111111111111111", WALLET, "funding-sig", 100, new Date(Date.now() - 7200000).toISOString(), 500000000, 0.5, "direct_funding", "confirmed", "{}", new Date().toISOString()).run();
+  await storeFundingEdges(db, [{
+    id: "edge-1",
+    fromWallet: "FunderWallet111111111111111111111111111111111",
+    toWallet: WALLET,
+    signature: "funding-sig",
+    slot: 100,
+    blockTime: new Date(Date.now() - 7200000).toISOString(),
+    lamports: 500000000,
+    solAmount: 0.5,
+    relationship: "direct_funding",
+    confidence: "confirmed",
+    evidence: { source: "test_fixture", historyComplete: true },
+    observedAt: new Date().toISOString(),
+  }]);
+  const fundingEvidence = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='wallet' AND entity_id=? AND evidence_family='funding'",
+  ).bind(WALLET).first();
+  assert.equal(fundingEvidence.n, 1);
 
   const dossier = await buildCreatorDossier(db, WALLET);
   assert.equal(dossier.launches[0].status, "collapsed");
