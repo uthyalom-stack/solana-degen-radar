@@ -215,7 +215,7 @@ export class OutcomeService {
             entrySnapshotId: entry.id,
             exitSnapshotId: exit?.id || null,
             entryLiquidityUsd: entryLiquidity,
-            sourceCutoffAt: exit?.observed_at || stamp,
+            sourceCutoffAt: exit?.observed_at || windowRows[windowRows.length - 1]?.observed_at || entry.observed_at,
           });
           if (revision.inserted) labels++;
           if (status === "computed") computed++;
