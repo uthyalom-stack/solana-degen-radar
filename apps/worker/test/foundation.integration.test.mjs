@@ -521,7 +521,7 @@ test("hard risk evidence can force a no-trade assessment", () => {
 
 test("worker API exposes health, token, session and creator routes", async () => {
   const db = createDatabase();
-  const testEnv = { ...env, DB: db, ADMIN_SECRET: "test-admin-secret", DASHBOARD_ORIGIN: "*" };
+  const testEnv = { ...env, DB: db, ADMIN_SECRET: "test-admin-secret", SOCIAL_INGEST_SECRET: "test-social-secret", DASHBOARD_ORIGIN: "*" };
   await insertToken(db, MINT, { creatorAddress: WALLET, creatorConfidence: "strong", top10HolderPercent: 15 });
   await insertSnapshot(db, MINT, new Date().toISOString(), 0.001, 50000);
   await WalletIntelligenceEngine.recordCreatorLaunch(db, WALLET, MINT, 50000, 500000);
@@ -530,6 +530,29 @@ test("worker API exposes health, token, session and creator routes", async () =>
   const worker = (await import("../src/index.ts")).default;
   const health = await worker.fetch(new Request("https://radar.test/health"), testEnv, { waitUntil() {}, passThroughOnException() {} });
   assert.equal(health.status, 200);
+
+  const socialEvent = {
+    source: "x:test",
+    sourceId: "tweet-ledger-test",
+    text: `Watching this token ${MINT} closely`,
+    observedAt: new Date(Date.now() - 60_000).toISOString(),
+    metrics: { authorId: "author-ledger-test", username: "ledger_test", likes: 10, retweets: 2, engagement: 12 },
+  };
+  const socialIngest = () => worker.fetch(new Request("https://radar.test/api/social/ingest", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-radar-secret": "test-social-secret" },
+    body: JSON.stringify({ events: [socialEvent] }),
+  }), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal((await socialIngest()).status, 201);
+  const socialEvidenceFirst = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='token' AND entity_id=? AND evidence_family='social'",
+  ).bind(MINT).first();
+  assert.equal(socialEvidenceFirst.n, 1);
+  assert.equal((await socialIngest()).status, 201);
+  const socialEvidenceRepeated = await db.prepare(
+    "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='token' AND entity_id=? AND evidence_family='social'",
+  ).bind(MINT).first();
+  assert.equal(socialEvidenceRepeated.n, 2, "repeated polls preserve a second time-stamped social observation");
 
   const tokens = await worker.fetch(new Request("https://radar.test/api/tokens"), testEnv, { waitUntil() {}, passThroughOnException() {} });
   assert.equal(tokens.status, 200);
