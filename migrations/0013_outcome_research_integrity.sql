@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS outcome_cohort_tokens (
   next_evaluation_at TEXT,
   last_snapshot_at TEXT,
   evaluated_snapshot_count INTEGER NOT NULL DEFAULT 0,
+  selected_entry_snapshot_ids_json TEXT NOT NULL DEFAULT '[]',
   completed_horizons_json TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT NOT NULL
 );
