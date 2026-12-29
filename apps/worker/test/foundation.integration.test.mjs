@@ -479,6 +479,51 @@ test("outcome cohort cursor advances across the full token registry without star
   assert.equal(cursor.processed_batches,3);
 });
 
+test("calibration research split counts independent mints once and keeps approval withheld", async () => {
+  const db = createDatabase();
+  const base = Date.parse("2026-01-01T00:00:00.000Z");
+  for (let index = 0; index < 100; index++) {
+    const mint = `CalibrationMint${String(index).padStart(3,"0")}`;
+    const entryAt = new Date(base + index * 86_400_000).toISOString();
+    const featureAt = new Date(Date.parse(entryAt) - 3_600_000).toISOString();
+    await insertToken(db,mint,{firstSeenAt:entryAt,symbol:"CAL"});
+    await db.prepare(
+      `INSERT INTO point_in_time_feature_snapshots
+       (id,entity_type,entity_id,assessment_at,source_cutoff_at,feature_set_version,
+        feature_values_json,missingness_json,coverage_json,evidence_ids_json,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(`feature-${mint}`,"token",mint,featureAt,featureAt,"opportunity-v1",
+      "{}", "{}", "{}", "[]", featureAt).run();
+    for (let sample = 0; sample < 2; sample++) {
+      const sampleAt = new Date(Date.parse(entryAt) + sample * 60_000).toISOString();
+      await db.prepare(
+        `INSERT INTO outcome_label_revisions
+         (id,mint,entry_observed_at,horizon,revision,entry_snapshot_id,exit_snapshot_id,
+          entry_price_usd,exit_price_usd,forward_return_pct,mfe_pct,mae_pct,entry_liquidity_usd,
+          exit_liquidity_usd,liquidity_adjusted_return_pct,status,source_cutoff_at,computed_at,
+          evidence_json,content_hash,supersedes_revision_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).bind(`label-${index}-${sample}`,mint,sampleAt,"1h",1,`entry-${index}-${sample}`,
+        `exit-${index}-${sample}`,1,1.1,10,15,-5,10000,9000,8,"computed",
+        new Date(Date.parse(sampleAt)+3_600_000).toISOString(),new Date().toISOString(),
+        "{}",`hash-${index}-${sample}`,null).run();
+    }
+  }
+  const report = await OutcomeService.createCalibrationResearchReport(db,{horizon:"1h"});
+  assert.equal(report.totalDistinctComputedMints,100);
+  assert.equal(report.eligibleDistinctMints,100);
+  assert.equal(report.trainMintCount,50);
+  assert.equal(report.calibrationMintCount,20);
+  assert.equal(report.testMintCount,30);
+  assert.equal(report.leakageChecksPassed,true);
+  assert.equal(report.chronologicalSplitPassed,true);
+  assert.equal(report.meetsMinimumIndependentMintGate,true);
+  assert.equal(report.status,"research_only");
+  assert.equal(report.probabilitiesEnabled,false);
+  const summary = await OutcomeService.getSummary(db);
+  assert.equal(summary.calibrationReady,false,"a research split is not an approved calibration report");
+});
+
 test("explicit cohort terminal dispositions require sourced evidence", async () => {
   const db = createDatabase();
   await insertToken(db, MINT);
