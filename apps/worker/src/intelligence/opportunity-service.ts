@@ -1,0 +1,259 @@
+import type { Env } from "../types.ts";
+import { assessTokenRisk, assessTradeOpportunity, type OpportunityAssessment, type RiskAssessment } from "@radar/shared";
+import { WalletIntelligenceEngine } from "./wallet-intel.ts";
+import { getFundingEdgesForWallet } from "./creator-resolver.ts";
+
+const now = () => new Date().toISOString();
+const uid = () => crypto.randomUUID();
+
+function parseJson<T>(value: unknown, fallback: T): T {
+  if (typeof value !== "string" || !value) return fallback;
+  try { return JSON.parse(value) as T; } catch { return fallback; }
+}
+
+async function hashJson(value: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest)).map(item => item.toString(16).padStart(2, "0")).join("");
+}
+
+export class OpportunityService {
+  static async buildAssessment(
+    db: D1Database,
+    env: Env,
+    mint: string,
+    options: { bankrollUsd?: number | null } = {},
+  ): Promise<OpportunityAssessment | null> {
+    const token = await db.prepare("SELECT * FROM tokens WHERE mint=?").bind(mint).first<any>();
+    if (!token) return null;
+
+    const snapshots = await db.prepare(
+      "SELECT * FROM token_snapshots WHERE mint=? ORDER BY observed_at DESC LIMIT 2",
+    ).bind(mint).all<any>();
+    const latest = snapshots.results?.[0] || null;
+    const previous = snapshots.results?.[1] || null;
+    const raw = latest ? parseJson<Record<string, any>>(latest.raw_json, {}) : {};
+    const riskRow = await db.prepare(
+      "SELECT * FROM risk_assessments WHERE mint=? ORDER BY assessed_at DESC LIMIT 1",
+    ).bind(mint).first<any>();
+
+    const observationAgeMinutes = latest?.observed_at
+      ? Math.max(0, (Date.now() - Date.parse(latest.observed_at)) / 60_000)
+      : null;
+    const liquidity = latest?.liquidity_usd == null ? null : Number(latest.liquidity_usd);
+    const previousLiquidity = previous?.liquidity_usd == null ? null : Number(previous.liquidity_usd);
+    const liquidityChangePct = liquidity != null && previousLiquidity != null && previousLiquidity > 0
+      ? ((liquidity - previousLiquidity) / previousLiquidity) * 100
+      : null;
+
+    const evidencePayload = {
+      liquidityUsd: liquidity,
+      fdvUsd: latest?.fdv_usd == null ? null : Number(latest.fdv_usd),
+      pairAgeHours: raw?.pairCreatedAt ? (Date.now() - Number(raw.pairCreatedAt)) / 3_600_000 : null,
+      volume1hUsd: latest?.volume_1h_usd == null ? null : Number(latest.volume_1h_usd),
+      buys1h: raw?.txns?.h1?.buys ?? null,
+      sells1h: raw?.txns?.h1?.sells ?? null,
+      priceAgeMinutes: observationAgeMinutes,
+      top10HolderPercent: token.top10_holder_percent == null ? null : Number(token.top10_holder_percent),
+      lpBurnedPercent: token.lp_burned_percent == null ? null : Number(token.lp_burned_percent),
+      creatorAddress: token.creator_address || null,
+      liquidityChangePct,
+    };
+
+    let risk: RiskAssessment;
+    if (riskRow) {
+      const savedEvidence = parseJson<Record<string, any>>(riskRow.evidence_json, {});
+      risk = assessTokenRisk(
+        mint,
+        { ...savedEvidence, ...evidencePayload, creatorAddress: token.creator_address || savedEvidence.creatorAddress || null },
+        riskRow.assessed_at,
+      );
+    } else {
+      risk = assessTokenRisk(mint, evidencePayload, latest?.observed_at || now());
+    }
+
+    const holder = await db.prepare(
+      "SELECT top_holders_json FROM holder_snapshots WHERE mint=? ORDER BY observed_at DESC LIMIT 1",
+    ).bind(mint).first<any>();
+    let creatorHolderPercent: number | null = null;
+    if (token.creator_address && holder?.top_holders_json) {
+      const holders = parseJson<Array<{ address: string; pct: number }>>(holder.top_holders_json, []);
+      const creatorRow = holders.find(item => item.address === token.creator_address);
+      creatorHolderPercent = creatorRow?.pct ?? null;
+    }
+    if (creatorHolderPercent != null) {
+      risk = assessTokenRisk(
+        mint,
+        { ...risk.evidence, creatorHolderPercent },
+        risk.assessedAt,
+      );
+    }
+
+    const creator = token.creator_address
+      ? await WalletIntelligenceEngine.getCreatorProfile(db, token.creator_address)
+      : null;
+    const fundingEdges = token.creator_address
+      ? await getFundingEdgesForWallet(db, token.creator_address, 10)
+      : [];
+
+    const socialRows = await db.prepare(
+      `SELECT n.narrative_score,n.title,
+        (SELECT COUNT(*) FROM narrative_signals ns WHERE ns.narrative_id=n.id AND julianday(ns.captured_at)>=julianday('now','-24 hours')) AS mentions_24h,
+        (SELECT COUNT(DISTINCT ns.source) FROM narrative_signals ns WHERE ns.narrative_id=n.id AND julianday(ns.captured_at)>=julianday('now','-24 hours')) AS sources_24h
+       FROM token_narratives tn JOIN narratives n ON n.id=tn.narrative_id WHERE tn.mint=?`,
+    ).bind(mint).all<any>();
+    const xMentions = await db.prepare(
+      `SELECT COUNT(*) AS mentions, COUNT(DISTINCT author_id) AS authors
+       FROM x_mint_mentions WHERE mint=? AND julianday(observed_at)>=julianday('now','-24 hours')`,
+    ).bind(mint).first<any>();
+    const narrativeMentions = (socialRows.results || []).reduce((sum, row) => sum + Number(row.mentions_24h || 0), 0);
+    const narrativeSources = (socialRows.results || []).reduce((sum, row) => sum + Number(row.sources_24h || 0), 0);
+    const narrativeScore = socialRows.results?.length
+      ? Math.max(...socialRows.results.map(row => Number(row.narrative_score) || 0))
+      : null;
+    const xAuthors = Number(xMentions?.authors || 0);
+
+    const bankroll = options.bankrollUsd != null
+      ? Number(options.bankrollUsd)
+      : Number(env.PAPER_STARTING_BALANCE) || 100;
+
+    const assessment = assessTradeOpportunity({
+      mint,
+      risk,
+      momentumScore: latest?.momentum_score == null ? null : Number(latest.momentum_score),
+      priceUsd: latest?.price_usd == null ? null : Number(latest.price_usd),
+      liquidityUsd: liquidity,
+      fdvUsd: latest?.fdv_usd == null ? null : Number(latest.fdv_usd),
+      volume1hUsd: latest?.volume_1h_usd == null ? null : Number(latest.volume_1h_usd),
+      priceChange1h: raw?.priceChange?.h1 ?? null,
+      priceChange24h: raw?.priceChange?.h24 ?? null,
+      buys1h: raw?.txns?.h1?.buys ?? null,
+      sells1h: raw?.txns?.h1?.sells ?? null,
+      uniqueTraders1h: null,
+      top10HolderPercent: risk.evidence.top10HolderPercent,
+      observationAgeMinutes,
+      creator: token.creator_address
+        ? {
+            resolved: Boolean(creator),
+            address: token.creator_address,
+            confidence: token.creator_confidence || "strong",
+            tokensLaunched: creator?.totalTokensCreated ?? 0,
+            rugRatePct: creator && creator.totalTokensCreated > 0
+              ? (creator.rugCount / creator.totalTokensCreated) * 100
+              : null,
+            reputationScore: creator?.reputationScore ?? null,
+            fundingTraceComplete: fundingEdges.length > 0 ? null : false,
+            fundingDepth: fundingEdges.length,
+            observedLaunchOutcomes: (creator?.evidence.launchOutcomes || []).map(outcome => ({
+              mint: outcome.mint,
+              status: outcome.status === "collapsed" || outcome.status === "abandoned" || outcome.status === "suspicious" ? "collapsed" : outcome.status === "unknown" ? "unknown" : "active",
+            })),
+          }
+        : null,
+      social: {
+        narrativeScore,
+        independentSources: Math.max(narrativeSources, xAuthors),
+        mentionVelocity: narrativeMentions,
+        exactMintMatched: xAuthors > 0 || (socialRows.results || []).length > 0,
+      },
+      bankrollUsd: bankroll,
+      maxPositionPct: Number(env.MAX_PAPER_POSITION_PCT) || 10,
+      riskPerTradePct: Number(env.RISK_PER_TRADE_PCT) || 1.5,
+      minLiquidityUsd: Number(env.MIN_OPPORTUNITY_LIQUIDITY_USD) || 10_000,
+      maxObservationAgeMinutes: Number(env.MAX_OPPORTUNITY_OBSERVATION_AGE_MINUTES) || 60,
+      liveTradingAuthorized: env.LIVE_TRADING_ENABLED === "true",
+      calibration: null,
+    });
+
+    const evidence = {
+      token: {
+        mint,
+        name: token.name,
+        symbol: token.symbol,
+        creatorAddress: token.creator_address,
+        creatorConfidence: token.creator_confidence,
+        launchpad: token.launchpad,
+      },
+      latestSnapshot: latest,
+      previousLiquidity,
+      risk: {
+        score: risk.score,
+        status: risk.status,
+        coverage: risk.coverage,
+        flags: risk.flags,
+        unknowns: risk.unknowns,
+        factors: risk.factors,
+        evidence: risk.evidence,
+        assessedAt: risk.assessedAt,
+      },
+      creator: creator
+        ? {
+            address: creator.address,
+            reputationScore: creator.reputationScore,
+            reputationStatus: creator.reputationStatus,
+            totalTokensCreated: creator.totalTokensCreated,
+            rugCount: creator.rugCount,
+            launchOutcomes: creator.evidence.launchOutcomes,
+            fundingEdges,
+          }
+        : null,
+      social: {
+        narratives: socialRows.results || [],
+        xAuthors,
+        xMentions: Number(xMentions?.mentions || 0),
+      },
+      calibration: "none_supplied",
+    };
+    const evidenceHash = await hashJson(evidence);
+
+    await db.prepare(
+      `INSERT INTO opportunity_assessments
+        (id,mint,generated_at,verdict,no_trade,risk_score,momentum_score,calibration_status,engine_version,assessment_json,evidence_json,evidence_hash)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(
+      uid(),
+      mint,
+      assessment.generatedAt,
+      assessment.verdict,
+      assessment.noTrade ? 1 : 0,
+      assessment.scores.risk,
+      assessment.scores.momentum,
+      assessment.calibrationStatus,
+      "opportunity-v1",
+      JSON.stringify(assessment),
+      JSON.stringify(evidence),
+      evidenceHash,
+    ).run();
+
+    return assessment;
+  }
+
+  static async getLatest(db: D1Database, mint: string): Promise<OpportunityAssessment | null> {
+    const row = await db.prepare(
+      "SELECT assessment_json FROM opportunity_assessments WHERE mint=? ORDER BY generated_at DESC LIMIT 1",
+    ).bind(mint).first<any>();
+    if (!row) return null;
+    return parseJson<OpportunityAssessment | null>(row.assessment_json, null);
+  }
+
+  static async runOpportunityScan(db: D1Database, env: Env, limit = 5): Promise<{ examined: number; stored: number; errors: string[] }> {
+    const rows = await db.prepare(
+      `SELECT t.mint FROM tokens t
+       JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots x WHERE x.mint=t.mint ORDER BY observed_at DESC LIMIT 1)
+       WHERE s.price_usd>0
+       ORDER BY COALESCE(s.momentum_score,0) DESC, s.volume_1h_usd DESC LIMIT ?`,
+    ).bind(Math.max(1, Math.min(20, limit))).all<any>();
+
+    let stored = 0;
+    const errors: string[] = [];
+    for (const row of rows.results || []) {
+      try {
+        const assessment = await this.buildAssessment(db, env, row.mint);
+        if (assessment) stored++;
+      } catch (error) {
+        errors.push(`${row.mint}: ${String(error)}`);
+      }
+    }
+    return { examined: rows.results?.length || 0, stored, errors };
+  }
+}

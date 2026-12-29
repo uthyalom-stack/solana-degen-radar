@@ -1,0 +1,536 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import {
+  assessTokenRisk,
+  assessTradeOpportunity,
+  detectBreakoutSignals,
+} from "@radar/shared";
+import { PaperTradingEngine } from "../src/paper-trading.ts";
+import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
+import { recordCreatorAttribution, buildCreatorDossier, parseMintCreationTransaction, resolveMintCreation } from "../src/intelligence/creator-resolver.ts";
+import { OutcomeService } from "../src/intelligence/outcome-service.ts";
+import { OpportunityService } from "../src/intelligence/opportunity-service.ts";
+import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
+
+const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
+
+function normalizeParams(params) {
+  return params.map(value => {
+    if (value === undefined || value === null) return null;
+    if (typeof value === "boolean") return value ? 1 : 0;
+    if (typeof value === "number" && !Number.isFinite(value)) return null;
+    return value;
+  });
+}
+
+class Statement {
+  constructor(db, sql, params = []) {
+    this.db = db;
+    this.sql = sql;
+    this.params = params;
+  }
+  bind(...params) {
+    return new Statement(this.db, this.sql, params);
+  }
+  async first() {
+    const row = this.db.prepare(this.sql).get(...normalizeParams(this.params));
+    return row ? { ...row } : null;
+  }
+  async all() {
+    const rows = this.db.prepare(this.sql).all(...normalizeParams(this.params));
+    return { results: rows.map(row => ({ ...row })), success: true, meta: {} };
+  }
+  async run() {
+    const result = this.db.prepare(this.sql).run(...normalizeParams(this.params));
+    return { success: true, meta: { changes: Number(result.changes || 0), last_row_id: Number(result.lastInsertRowid || 0) } };
+  }
+}
+
+class TestD1 {
+  constructor(db) { this.db = db; }
+  prepare(sql) { return new Statement(this.db, sql); }
+  async batch(statements) {
+    const results = [];
+    for (const statement of statements) results.push(await statement.run());
+    return results;
+  }
+  async exec(sql) { this.db.exec(sql); }
+}
+
+function createDatabase() {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  const files = readdirSync(MIGRATIONS_DIR).filter(file => file.endsWith(".sql")).sort();
+  for (const file of files) {
+    db.exec(readFileSync(new URL(file, MIGRATIONS_DIR), "utf8"));
+  }
+  return new TestD1(db);
+}
+
+const env = {
+  DB: null,
+  PAPER_STARTING_BALANCE: "1000",
+  PAPER_MAX_PRICE_AGE_MINUTES: "30",
+  PAPER_FEE_BPS: "10",
+  LIVE_TRADING_ENABLED: "false",
+  MAX_PAPER_POSITION_PCT: "10",
+  RISK_PER_TRADE_PCT: "1.5",
+  MIN_OPPORTUNITY_LIQUIDITY_USD: "10000",
+};
+
+const MINT = "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr";
+const WALLET = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+
+async function insertToken(db, mint, overrides = {}) {
+  await db.prepare(
+    `INSERT INTO tokens (mint,name,symbol,decimals,first_seen_at,source,launchpad,creator_address,creator_confidence,top10_holder_percent,lp_burned_percent)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+  ).bind(
+    mint,
+    overrides.name || "Test Token",
+    overrides.symbol || "TEST",
+    6,
+    overrides.firstSeenAt || new Date(Date.now() - 2 * 3600_000).toISOString(),
+    overrides.source || "test",
+    overrides.launchpad || "raydium",
+    overrides.creatorAddress ?? null,
+    overrides.creatorConfidence ?? null,
+    overrides.top10HolderPercent ?? null,
+    overrides.lpBurnedPercent ?? null,
+  ).run();
+}
+
+async function insertSnapshot(db, mint, observedAt, priceUsd, liquidityUsd, extra = {}) {
+  await db.prepare(
+    `INSERT INTO token_snapshots (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,fdv_usd,momentum_score,txns_5m_json,raw_json)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  ).bind(
+    `snap:${mint}:${observedAt}`,
+    mint,
+    extra.pairAddress || "pair-test",
+    observedAt,
+    priceUsd,
+    liquidityUsd,
+    extra.volume5m ?? 5000,
+    extra.volume1h ?? 50000,
+    extra.marketCap ?? 500000,
+    extra.fdv ?? 500000,
+    extra.momentum ?? 80,
+    JSON.stringify(extra.txns || { buys: 40, sells: 20 }),
+    JSON.stringify(extra.raw || {
+      pairCreatedAt: Date.now() - 2 * 3600_000,
+      txns: { h1: { buys: 40, sells: 20 } },
+      priceChange: { h1: 20, h24: 40 },
+    }),
+  ).run();
+}
+
+test("all migrations apply in order and create the foundation evidence schema", async () => {
+  const db = createDatabase();
+  const tables = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();
+  const names = tables.results.map(row => row.name);
+  for (const table of [
+    "address_labels", "wallet_funding_edges", "creator_launch_outcomes",
+    "opportunity_assessments", "outcome_labels", "provider_health_history",
+    "paper_sessions", "paper_positions", "paper_trades", "risk_assessments",
+  ]) {
+    assert.ok(names.includes(table), `missing table ${table}`);
+  }
+  const riskColumns = await db.prepare("PRAGMA table_info(risk_assessments)").all();
+  assert.ok(riskColumns.results.some(row => row.name === "factors_json"));
+  assert.ok(riskColumns.results.some(row => row.name === "coverage_json"));
+  const tradeColumns = await db.prepare("PRAGMA table_info(paper_trades)").all();
+  assert.ok(tradeColumns.results.some(row => row.name === "operation_id"));
+});
+
+test("risk score exposes contributing factors and verified coverage", () => {
+  const risk = assessTokenRisk(MINT, {
+    liquidityUsd: 120000,
+    fdvUsd: 400000,
+    pairAgeHours: 12,
+    volume1hUsd: 60000,
+    buys1h: 80,
+    sells1h: 30,
+    mintAuthority: false,
+    freezeAuthority: false,
+    initialized: true,
+    lpBurnedPercent: 100,
+    top10HolderPercent: 20,
+    creatorAddress: WALLET,
+    sellabilityStatus: "route_available",
+    priceAgeMinutes: 1,
+  });
+  assert.ok(risk.factors.length > 0);
+  assert.ok(risk.factors.some(factor => factor.category === "security"));
+  assert.ok(risk.coverage.pct >= 80);
+  assert.equal(risk.coverage.confidence, "confirmed");
+  assert.match(risk.heuristicNotice, /not a calibrated probability/i);
+});
+
+test("breakout detection never fabricates a previous-volume baseline", () => {
+  const signals = detectBreakoutSignals({
+    mint: MINT,
+    momentumScore: 82,
+    priceChange1h: 30,
+    volume1h: 150000,
+    liquidityUsd: 45000,
+    socialMentions1h: 0,
+  });
+  assert.equal(signals.some(signal => signal.signalType === "confirmed_breakout"), false);
+  assert.equal(signals.some(signal => signal.signalType === "momentum_surge"), false);
+});
+
+test("mint transaction parser only attributes a creator from a successful initialization", () => {
+  const baseTx = {
+    slot: 123,
+    blockTime: 1767000000,
+    transaction: {
+      message: {
+        accountKeys: [{ pubkey: WALLET, signer: true }, { pubkey: MINT, signer: false }],
+        instructions: [{
+          program: "spl-token",
+          parsed: { type: "initializeMint2", info: { mint: MINT, mintAuthority: WALLET, decimals: 6 } },
+        }],
+      },
+    },
+    meta: { err: null },
+  };
+  const resolution = parseMintCreationTransaction(MINT, baseTx, "sig-create");
+  assert.equal(resolution.creatorAddress, WALLET);
+  assert.equal(resolution.confidence, "strong");
+  assert.match(resolution.limitations.join(" "), /does not prove beneficial ownership/i);
+
+  const failed = parseMintCreationTransaction(MINT, { ...baseTx, meta: { err: { InstructionError: [0, "Custom"] } } }, "sig-failed");
+  assert.equal(failed.creatorAddress, null);
+  assert.equal(failed.confidence, "unknown");
+
+  const unrelated = parseMintCreationTransaction(MINT, {
+    ...baseTx,
+    transaction: { message: { ...baseTx.transaction.message, instructions: [] } },
+  }, "sig-transfer");
+  assert.equal(unrelated.creatorAddress, null);
+});
+
+test("RPC rate limits open a circuit breaker instead of retrying every call", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32005, message: "Rate limit exceeded" } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const rpc = new SolanaRpcClient({ SOLANA_RPC_URL: "https://rpc.test.invalid" });
+    const first = await rpc.rpcCallRaw("getSlot", []);
+    assert.equal(first.status, 200);
+    assert.equal(calls, 1);
+    const second = await rpc.rpcCallRaw("getSlot", []);
+    assert.equal(second.status, 429);
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("creator resolver reads the full parsed transaction instead of a summary", async () => {
+  const db = createDatabase();
+  const tx = {
+    slot: 456,
+    blockTime: 1767000000,
+    transaction: {
+      message: {
+        accountKeys: [{ pubkey: WALLET, signer: true }, { pubkey: MINT, signer: false }],
+        instructions: [{
+          program: "spl-token",
+          parsed: { type: "initializeMint2", info: { mint: MINT, mintAuthority: WALLET, decimals: 6 } },
+        }],
+      },
+    },
+    meta: { err: null, innerInstructions: [] },
+  };
+  const signature = { signature: "sig-create", slot: 456, blockTime: 1767000000, err: null };
+  const fakeRpc = {
+    getAddressSignaturesWithStatus: async () => ({ signatures: [signature], error: null, status: 200 }),
+    getAddressSignatures: async () => [signature],
+    getRawParsedTransaction: async () => tx,
+    getParsedTransaction: async () => {
+      throw new Error("resolver must not use the summarized transaction helper");
+    },
+  };
+  const resolution = await resolveMintCreation({ ...env, DB: db }, MINT, { rpcClient: fakeRpc });
+  assert.equal(resolution.creatorAddress, WALLET);
+  assert.equal(resolution.confidence, "strong");
+  assert.equal(resolution.evidence.feePayer, WALLET);
+});
+
+test("paper trading supports independent sessions, fees, partial exits and stale-price rejection", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db };
+  const session = await PaperTradingEngine.createSession(db, testEnv, "session-test-01", 1000, "Test Session");
+  assert.equal(session.session.id, "session-test-01");
+  assert.equal(session.cash_balance, 1000);
+
+  const nowIso = new Date().toISOString();
+  await insertToken(db, MINT, { creatorAddress: WALLET, creatorConfidence: "strong" });
+  await insertSnapshot(db, MINT, nowIso, 0.001, 60000);
+
+  const buy = await PaperTradingEngine.buy(db, testEnv, MINT, 100, 50, "session-test-01", "integration-test");
+  assert.ok(buy.quantity > 0);
+  assert.ok(buy.feeUsd > 0);
+  assert.equal(buy.portfolioId, undefined);
+
+  await insertSnapshot(db, MINT, new Date(Date.now() + 1000).toISOString(), 0.002, 80000);
+  const portfolio = await PaperTradingEngine.getPortfolio(db, testEnv, "session-test-01");
+  assert.equal(portfolio.positions.length, 1);
+  assert.ok(portfolio.positions[0].unrealized_pnl_usd > 90);
+  assert.equal(portfolio.positions[0].price_status, "fresh");
+
+  const partial = await PaperTradingEngine.sell(db, testEnv, buy.positionId, 50, "session-test-01", 0.5);
+  assert.ok(partial.realizedPnlUsd > 0);
+  assert.ok(partial.remainingQuantity > 0);
+
+  const afterPartial = await PaperTradingEngine.getPortfolio(db, testEnv, "session-test-01");
+  assert.equal(afterPartial.positions[0].status, "open");
+  assert.ok(afterPartial.realized_pnl_usd >= partial.realizedPnlUsd - 0.01);
+
+  const full = await PaperTradingEngine.sell(db, testEnv, buy.positionId, 50, "session-test-01", 1);
+  assert.ok(full.realizedPnlUsd > 0);
+
+  const otherSession = await PaperTradingEngine.createSession(db, testEnv, "session-test-02", 250, "Second");
+  assert.equal(otherSession.cash_balance, 250);
+  const sessions = await PaperTradingEngine.listSessions(db);
+  assert.equal(sessions.length, 2);
+
+  const staleMint = "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R";
+  await insertToken(db, staleMint, { symbol: "STALE" });
+  await insertSnapshot(db, staleMint, new Date(Date.now() - 3 * 3600_000).toISOString(), 0.01, 40000);
+  await assert.rejects(
+    () => PaperTradingEngine.buy(db, testEnv, staleMint, 10, 50, "session-test-01"),
+    /stale|Latest market observation/i,
+  );
+});
+
+test("creator attribution, funding edges and observed launch outcomes are persisted without rug claims", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db };
+  await insertToken(db, MINT, { name: "Creator Token", symbol: "CT" });
+
+  await recordCreatorAttribution(db, MINT, {
+    mint: MINT,
+    creatorAddress: WALLET,
+    method: "mint_initialization_fee_payer",
+    confidence: "strong",
+    signature: "sig-create",
+    slot: 123,
+    blockTime: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    feePayer: WALLET,
+    mintAuthority: WALLET,
+    metadata: { name: "Creator Token", symbol: "CT", uri: "https://example.invalid/meta.json", updateAuthority: WALLET },
+    evidence: { historyComplete: true },
+    resolvedAt: new Date().toISOString(),
+    limitations: ["Fee payer is not proof of beneficial ownership."],
+  });
+
+  const token = await db.prepare("SELECT creator_address,creator_confidence FROM tokens WHERE mint=?").bind(MINT).first();
+  assert.equal(token.creator_address, WALLET);
+  assert.equal(token.creator_confidence, "strong");
+
+  await insertSnapshot(db, MINT, new Date(Date.now() - 60_000).toISOString(), 0.001, 90000, { momentum: 90 });
+  const profile = await WalletIntelligenceEngine.getCreatorProfile(db, WALLET);
+  assert.equal(profile.totalTokensCreated, 1);
+  assert.equal(profile.rugCount, 0);
+  assert.equal(profile.evidence.launchOutcomes[0].status, "active");
+
+  await insertSnapshot(db, MINT, new Date().toISOString(), 0.00001, 1000, { momentum: 5 });
+  const collapsed = await WalletIntelligenceEngine.getCreatorProfile(db, WALLET);
+  assert.equal(collapsed.evidence.launchOutcomes[0].status, "collapsed");
+  assert.equal(collapsed.rugCount, 0, "collapsed liquidity is not automatically labelled a rug");
+
+  await db.prepare(
+    `INSERT INTO wallet_funding_edges (id,from_wallet,to_wallet,signature,slot,block_time,lamports,sol_amount,relationship,confidence,evidence_json,observed_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+  ).bind("edge-1", "FunderWallet111111111111111111111111111111111", WALLET, "funding-sig", 100, new Date(Date.now() - 7200000).toISOString(), 500000000, 0.5, "direct_funding", "confirmed", "{}", new Date().toISOString()).run();
+
+  const dossier = await buildCreatorDossier(db, WALLET);
+  assert.equal(dossier.launches[0].status, "collapsed");
+  assert.match(dossier.limitations.join(" "), /not proof of common control/i);
+});
+
+test("forward outcome labels use observed snapshots and mark missing future data", async () => {
+  const db = createDatabase();
+  const nowMs = Date.now();
+  const iso = ms => new Date(ms).toISOString();
+  await insertToken(db, MINT, { firstSeenAt: iso(nowMs - 30 * 3600_000) });
+  await insertSnapshot(db, MINT, iso(nowMs - 30 * 3600_000), 0.001, 20000);
+  await insertSnapshot(db, MINT, iso(nowMs - 29 * 3600_000), 0.0015, 25000);
+  await insertSnapshot(db, MINT, iso(nowMs - 24 * 3600_000), 0.0012, 22000);
+  await insertSnapshot(db, MINT, iso(nowMs - 6 * 3600_000), 0.002, 30000);
+  await OutcomeService.computeOutcomeLabels(db, { limitTokens: 5, entriesPerMint: 2, horizons: ["1h", "6h", "24h"] });
+  const labels = await OutcomeService.getLabels(db, MINT);
+  assert.ok(labels.length >= 3);
+  assert.ok(labels.some(label => label.status === "computed"));
+  assert.ok(labels.some(label => label.status === "insufficient_future_data"));
+  assert.ok(labels.filter(label => label.status === "computed").every(label => label.forwardReturnPct != null));
+  const summary = await OutcomeService.getSummary(db);
+  assert.ok(summary.totalLabels >= 3);
+  assert.equal(summary.calibrationReady, false);
+  assert.match(summary.calibrationNotice, /Not enough/i);
+});
+
+test("opportunity assessments use evidence, scenario ranges, and omit uncalibrated probabilities", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db };
+  await insertToken(db, MINT, {
+    creatorAddress: WALLET,
+    creatorConfidence: "strong",
+    top10HolderPercent: 12,
+    lpBurnedPercent: 100,
+  });
+  await insertSnapshot(db, MINT, new Date(Date.now() - 60_000).toISOString(), 0.001, 120000, { momentum: 85 });
+  await WalletIntelligenceEngine.recordCreatorLaunch(db, WALLET, MINT, 120000, 500000);
+  await db.prepare(
+    `INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json,factors_json,coverage_json)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+  ).bind(
+    "risk-test", MINT, new Date().toISOString(), 20, "available", "[]", "[]",
+    JSON.stringify({
+      liquidityUsd: 120000, fdvUsd: 500000, pairAgeHours: 12, volume1hUsd: 50000,
+      buys1h: 40, sells1h: 20, mintAuthority: false, freezeAuthority: false,
+      initialized: true, lpBurnedPercent: 100, top10HolderPercent: 12,
+      creatorAddress: WALLET, sellabilityStatus: "route_available", priceAgeMinutes: 1,
+    }),
+    "[]", JSON.stringify({ knownChecks: 12, totalChecks: 12, pct: 100, confidence: "confirmed" }),
+  ).run();
+
+  const assessment = await OpportunityService.buildAssessment(db, testEnv, MINT, { bankrollUsd: 1000 });
+  assert.ok(assessment);
+  assert.equal(assessment.verdict, "paper_entry_candidate");
+  assert.equal(assessment.noTrade, false);
+  assert.equal(assessment.calibrationStatus, "uncalibrated");
+  assert.equal(assessment.scenarios.length, 5);
+  assert.ok(assessment.scenarios.every(scenario => scenario.probabilityPct === null));
+  assert.ok(assessment.scenarios.some(scenario => scenario.id === "severe_downside"));
+  assert.ok(assessment.positionSizing.recommendedUsd > 0);
+  assert.ok(assessment.positionSizing.maxLossUsd > 0);
+  assert.match(assessment.limitations.join(" "), /not forecasts|guaranteed multipliers/i);
+  const stored = await db.prepare("SELECT COUNT(*) AS n FROM opportunity_assessments").first();
+  assert.equal(stored.n, 1);
+});
+
+test("calibration probabilities appear only with a sufficient supplied sample", () => {
+  const risk = assessTokenRisk(MINT, {
+    liquidityUsd: 120000, fdvUsd: 500000, pairAgeHours: 12, volume1hUsd: 50000,
+    buys1h: 40, sells1h: 20, mintAuthority: false, freezeAuthority: false,
+    initialized: true, lpBurnedPercent: 100, top10HolderPercent: 12,
+    creatorAddress: WALLET, sellabilityStatus: "route_available", priceAgeMinutes: 1,
+  });
+  const input = {
+    mint: MINT,
+    risk,
+    momentumScore: 85,
+    priceUsd: 0.001,
+    liquidityUsd: 120000,
+    priceChange1h: 20,
+    observationAgeMinutes: 1,
+    creator: { resolved: true, address: WALLET, confidence: "strong", fundingTraceComplete: true },
+    social: { narrativeScore: 70, independentSources: 3, exactMintMatched: true },
+    bankrollUsd: 1000,
+    liveTradingAuthorized: false,
+  };
+  const uncalibrated = assessTradeOpportunity(input);
+  assert.ok(uncalibrated.scenarios.every(scenario => scenario.probabilityPct === null));
+
+  const observedReturnsPct = Array.from({ length: 100 }, (_, index) => (index - 50) * 2);
+  const calibrated = assessTradeOpportunity({
+    ...input,
+    calibration: {
+      sampleSize: 100,
+      outOfSampleSampleSize: 40,
+      generatedAt: new Date().toISOString(),
+      observedReturnsPct,
+      notes: "Synthetic test fixture only.",
+    },
+  });
+  assert.equal(calibrated.calibrationStatus, "calibrated");
+  assert.ok(calibrated.scenarios.every(scenario => scenario.probabilityPct != null));
+  assert.match(calibrated.limitations.join(" "), /historical frequencies/i);
+});
+
+test("hard risk evidence can force a no-trade assessment", () => {
+  const risk = assessTokenRisk(MINT, {
+    liquidityUsd: 5000,
+    fdvUsd: 900000,
+    pairAgeHours: 0.2,
+    mintAuthority: true,
+    freezeAuthority: true,
+    sellabilityStatus: "confirmed_honeypot",
+    top10HolderPercent: 90,
+  });
+  const assessment = assessTradeOpportunity({
+    mint: MINT,
+    risk,
+    priceUsd: 0.001,
+    liquidityUsd: 5000,
+    observationAgeMinutes: 5,
+  });
+  assert.equal(assessment.noTrade, true);
+  assert.equal(assessment.verdict, "avoid");
+  assert.ok(assessment.blockers.length > 0);
+});
+
+test("worker API exposes health, token, session and creator routes", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db, ADMIN_SECRET: "test-admin-secret", DASHBOARD_ORIGIN: "*" };
+  await insertToken(db, MINT, { creatorAddress: WALLET, creatorConfidence: "strong", top10HolderPercent: 15 });
+  await insertSnapshot(db, MINT, new Date().toISOString(), 0.001, 50000);
+  await WalletIntelligenceEngine.recordCreatorLaunch(db, WALLET, MINT, 50000, 500000);
+  await PaperTradingEngine.createSession(db, testEnv, "api-session-01", 500);
+
+  const worker = (await import("../src/index.ts")).default;
+  const health = await worker.fetch(new Request("https://radar.test/health"), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(health.status, 200);
+
+  const tokens = await worker.fetch(new Request("https://radar.test/api/tokens"), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(tokens.status, 200);
+  const tokenRows = await tokens.json();
+  assert.equal(tokenRows.length, 1);
+
+  const detail = await worker.fetch(new Request(`https://radar.test/api/tokens/${MINT}`), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(detail.status, 200);
+
+  const narratives = await worker.fetch(new Request(`https://radar.test/api/tokens/${MINT}/narratives`), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(narratives.status, 200);
+  assert.ok(Array.isArray(await narratives.json()));
+
+  const outcomes = await worker.fetch(new Request(`https://radar.test/api/tokens/${MINT}/outcomes`), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(outcomes.status, 200);
+  assert.ok(Array.isArray(await outcomes.json()));
+
+  const sessions = await worker.fetch(new Request("https://radar.test/api/paper/sessions"), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(sessions.status, 200);
+  assert.equal((await sessions.json()).length, 1);
+
+  const createSession = await worker.fetch(new Request("https://radar.test/api/paper/sessions", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-radar-secret": "test-admin-secret" },
+    body: JSON.stringify({ sessionId: "api-session-02", startingBalance: 300 }),
+  }), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(createSession.status, 201);
+
+  const creator = await worker.fetch(new Request(`https://radar.test/api/creators/${WALLET}`), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(creator.status, 200);
+  const creatorBody = await creator.json();
+  assert.equal(creatorBody.address, WALLET);
+  assert.ok(Array.isArray(creatorBody.fundingEdges));
+
+  const creatorList = await worker.fetch(new Request("https://radar.test/api/creators?limit=10"), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(creatorList.status, 200);
+  const creatorRows = await creatorList.json();
+  assert.equal(creatorRows.length, 1);
+  assert.equal(creatorRows[0].address, WALLET);
+  assert.equal(Number(creatorRows[0].observed_tokens), 1);
+});

@@ -21,7 +21,13 @@ type StreamStatus = {
 export class PumpPortalStream {
   private socket?: WebSocket;
 
-  constructor(private readonly state: DurableObjectState, private readonly env: PumpPortalEnv) {}
+  private readonly state: DurableObjectState;
+  private readonly env: PumpPortalEnv;
+
+  constructor(state: DurableObjectState, env: PumpPortalEnv) {
+    this.state = state;
+    this.env = env;
+  }
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;

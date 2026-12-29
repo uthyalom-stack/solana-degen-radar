@@ -105,6 +105,25 @@ type Portfolio = {
   }>;
 };
 
+type OpportunityRecord = {
+  id: string;
+  mint: string;
+  generatedAt: string;
+  verdict: string;
+  noTrade: boolean;
+  riskScore?: number | null;
+  momentumScore?: number | null;
+  calibrationStatus?: string | null;
+  assessment?: {
+    scenarios?: Array<{ id: string; label: string; priceMultiple: number; note: string }>;
+    positionSizing?: { recommendedUsd: number; maxLossUsd: number };
+    blockers?: string[];
+    warnings?: string[];
+    limitations?: string[];
+    dataQuality?: { observationAgeMinutes?: number | null; confidence?: string };
+  } | null;
+};
+
 type ProviderHealth = {
   providerId: string;
   name: string;
@@ -169,12 +188,26 @@ const API = process.env.NEXT_PUBLIC_RADAR_API_URL?.replace(/\/$/, "") || "";
 const money = (n?: number | null) => {
   if (n == null || !Number.isFinite(Number(n))) return "—";
   const num = Number(n);
-  if (num >= 1_000_000_000) return `$${(num / 1_000_000_000).toFixed(2)}B`;
-  if (num >= 1_000_000) return `$${(num / 1_000_000).toFixed(2)}M`;
-  if (num >= 10_000) return `$${num.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
-  if (num >= 1) return `$${num.toFixed(2)}`;
-  if (num >= 0.0001) return `$${num.toFixed(4)}`;
-  return `$${num.toFixed(8)}`;
+  if (num === 0) return "$0.00";
+  const sign = num < 0 ? "-" : "";
+  const abs = Math.abs(num);
+  if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 10_000) return `${sign}$${abs.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+  if (abs >= 1) return `${sign}$${abs.toFixed(2)}`;
+  if (abs >= 0.0001) return `${sign}$${abs.toFixed(4)}`;
+  return `${sign}$${abs.toFixed(8)}`;
+};
+
+const usd = (n?: number | null) => {
+  if (n == null || !Number.isFinite(Number(n))) return "—";
+  const num = Number(n);
+  const sign = num < 0 ? "-" : "";
+  const abs = Math.abs(num);
+  if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 10_000) return `${sign}$${abs.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+  return `${sign}$${abs.toFixed(2)}`;
 };
 
 const compact = (n?: number | null) => {
@@ -204,9 +237,8 @@ function getStoredAuthSecret(): string {
 }
 
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  if (!API) {
-    throw new Error("Radar API is not configured. Set NEXT_PUBLIC_RADAR_API_URL to the deployed Cloudflare Worker API URL, then rebuild the web app.");
-  }
+  // An empty base uses the Next.js same-origin rewrite, which proxies /api to
+  // RADAR_API_URL. A configured base talks to the Worker directly.
   const url = `${API}${path}`;
   const secret = getStoredAuthSecret();
   const headers: Record<string, string> = {
@@ -249,6 +281,8 @@ export default function Home() {
     | "discovery"
     | "launches"
     | "trending"
+    | "opportunities"
+    | "creators"
     | "wallets"
     | "narratives"
     | "risk"
@@ -287,13 +321,20 @@ export default function Home() {
   const [riskFilter, setRiskFilter] = useState<string>("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [apiConnected, setApiConnected] = useState(false);
   const [message, setMessage] = useState("");
 
   // Token Inspector Modal
   const [inspectedToken, setInspectedToken] = useState<Token | null>(null);
   const [tokenDetail, setTokenDetail] = useState<{
     history?: Array<{ observed_at: string; price_usd: number }>;
-    risk?: { flags: string[]; unknowns: string[]; evidence: Record<string, unknown> };
+    risk?: {
+      flags: string[];
+      unknowns: string[];
+      factors?: Array<{ id?: string; label?: string; impact?: number; category?: string; direction?: string }>;
+      coverage?: { knownChecks?: number; totalChecks?: number; pct?: number; confidence?: string } | null;
+      evidence: Record<string, unknown>;
+    };
     narratives?: Array<{ title: string; match_score: number }>;
   } | null>(null);
   const [tokenHolders, setTokenHolders] = useState<any[]>([]);
@@ -306,11 +347,22 @@ export default function Home() {
     relationships?: any[];
   } | null>(null);
   const [walletSearchBusy, setWalletSearchBusy] = useState(false);
+  const [creatorAddressQuery, setCreatorAddressQuery] = useState("");
+  const [creatorDirectory, setCreatorDirectory] = useState<any[]>([]);
+  const [creatorTraceBusy, setCreatorTraceBusy] = useState(false);
+  const [creatorData, setCreatorData] = useState<any>(null);
+  const [creatorBusy, setCreatorBusy] = useState(false);
+  const [tokenCreator, setTokenCreator] = useState<any>(null);
+  const [tokenOpportunity, setTokenOpportunity] = useState<any>(null);
+  const [opportunities, setOpportunities] = useState<OpportunityRecord[]>([]);
 
   // Paper Trade Form
   const [buyMint, setBuyMint] = useState("");
   const [buyUsd, setBuyUsd] = useState("10");
   const [resetAmount, setResetAmount] = useState("100");
+  const [paperSessions, setPaperSessions] = useState<any[]>([]);
+  const [activeSession, setActiveSession] = useState("default");
+  const [newSessionName, setNewSessionName] = useState("");
   const [showResetModal, setShowResetModal] = useState(false);
 
   // Live Phantom & Jupiter Swap State
@@ -337,7 +389,8 @@ export default function Home() {
   const [btBusy, setBtBusy] = useState(false);
 
   // Settings & Responsive Sidebar State
-  const [customRpcUrl, setCustomRpcUrl] = useState("https://api.mainnet-beta.solana.com");
+  const [customRpcUrl, setCustomRpcUrl] = useState("https://solana-rpc.publicnode.com");
+  const [authSecretInput, setAuthSecretInput] = useState("");
   const [slippageToleranceBps, setSlippageToleranceBps] = useState(50);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -346,17 +399,13 @@ export default function Home() {
   const [envStatusData, setEnvStatusData] = useState<any>(null);
 
   const refresh = useCallback(async () => {
-    if (!API) {
-      setError("Radar API is not connected. The Vercel frontend needs NEXT_PUBLIC_RADAR_API_URL pointing to the deployed Cloudflare Worker API. No scan or live data requests can work until it is configured.");
-      return;
-    }
     try {
-      const [o, t, a, n, p, f, pr, bks, bts, dc, ds, en, performanceData] = await Promise.all([
+      const [o, t, a, n, p, f, pr, bks, bts, dc, ds, en, performanceData, opportunityData, creatorsData, sessionsData] = await Promise.all([
         apiRequest<Overview>("/api/status").catch(() => null),
         apiRequest<Token[]>("/api/tokens").catch(() => []),
         apiRequest<Alert[]>("/api/alerts").catch(() => []),
         apiRequest<Narrative[]>("/api/narratives").catch(() => []),
-        apiRequest<Portfolio>("/api/portfolio").catch(() => null),
+        apiRequest<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(activeSession)}`).catch(() => null),
         apiRequest<SocialEvent[]>("/api/social/feed").catch(() => []),
         apiRequest<ProviderHealth[]>("/api/providers").catch(() => []),
         apiRequest<BreakoutSignal[]>("/api/breakouts").catch(() => []),
@@ -365,6 +414,9 @@ export default function Home() {
         apiRequest<any[]>("/api/discovery/sources").catch(() => []),
         apiRequest<any[]>("/api/discovery/narratives").catch(() => []),
         apiRequest<any>("/api/performance").catch(() => null),
+        apiRequest<OpportunityRecord[]>("/api/opportunities?limit=25").catch(() => []),
+        apiRequest<any[]>("/api/creators?limit=25").catch(() => []),
+        apiRequest<any[]>("/api/paper/sessions").catch(() => []),
       ]);
       if (o) setOverview(o);
       setTokens(t);
@@ -379,11 +431,16 @@ export default function Home() {
       setDiscoverySources(ds);
       setEmergingNarratives(en);
       if (performanceData) setStreakSummary(performanceData);
+      setOpportunities(opportunityData);
+      setCreatorDirectory(creatorsData);
+      setPaperSessions(sessionsData);
+      setApiConnected(true);
       setError("");
     } catch (e) {
+      setApiConnected(false);
       setError(e instanceof Error ? e.message : "Unable to reach Radar API");
     }
-  }, []);
+  }, [activeSession]);
 
   useEffect(() => {
     const savedSpotifyClientId = window.localStorage.getItem("radar_spotify_client_id");
@@ -436,7 +493,7 @@ export default function Home() {
 
   async function fetchSolBalance(addr: string) {
     try {
-      const rpcRes = await fetch(customRpcUrl || "https://api.mainnet-beta.solana.com", {
+      const rpcRes = await fetch(customRpcUrl || "https://solana-rpc.publicnode.com", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -507,25 +564,43 @@ export default function Home() {
     await action("Paper buy order executed", () =>
       apiRequest("/api/paper/buy", {
         method: "POST",
-        body: JSON.stringify({ mint: buyMint.trim(), usd: Number(buyUsd), slippageBps: slippageToleranceBps }),
+        body: JSON.stringify({ mint: buyMint.trim(), usd: Number(buyUsd), slippageBps: slippageToleranceBps, sessionId: activeSession }),
       })
     );
   }
 
-  async function paperSell(positionId: string) {
-    await action("Paper sell order executed", () =>
+  async function paperSell(positionId: string, portion = 1) {
+    await action(portion < 1 ? `Paper partial exit (${Math.round(portion * 100)}%) executed` : "Paper sell order executed", () =>
       apiRequest("/api/paper/sell", {
         method: "POST",
-        body: JSON.stringify({ positionId, slippageBps: slippageToleranceBps }),
+        body: JSON.stringify({ positionId, slippageBps: slippageToleranceBps, portion, sessionId: activeSession }),
       })
     );
+  }
+
+  async function createPaperSession() {
+    const id = newSessionName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+    if (id.length < 8) {
+      setError("Session ID must be at least 8 characters using letters, digits, hyphens or underscores.");
+      return;
+    }
+    const created = await action("Independent paper session created", () =>
+      apiRequest<any>("/api/paper/sessions", {
+        method: "POST",
+        body: JSON.stringify({ sessionId: id, name: newSessionName.trim(), startingBalance: Number(resetAmount) || 100 }),
+      })
+    );
+    if (created) {
+      setNewSessionName("");
+      setActiveSession(id);
+    }
   }
 
   async function resetBankroll() {
     await action(`Portfolio reset to $${resetAmount}`, () =>
       apiRequest("/api/portfolio/reset", {
         method: "POST",
-        body: JSON.stringify({ startingBalance: Number(resetAmount) }),
+        body: JSON.stringify({ startingBalance: Number(resetAmount), sessionId: activeSession }),
       })
     );
     setShowResetModal(false);
@@ -535,13 +610,33 @@ export default function Home() {
     setInspectedToken(t);
     setTokenDetail(null);
     setTokenHolders([]);
+    setTokenCreator(null);
+    setTokenOpportunity(null);
     try {
-      const [detail, holdersRes] = await Promise.all([
+      const [detail, holdersRes, creatorRes, opportunityRes] = await Promise.all([
         apiRequest<any>(`/api/tokens/${t.mint}`),
         apiRequest<any>(`/api/tokens/${t.mint}/holders`).catch(() => ({ topHolders: [] })),
+        apiRequest<any>(`/api/tokens/${t.mint}/creator`).catch(() => null),
+        apiRequest<any>(`/api/tokens/${t.mint}/opportunity`).catch(() => null),
       ]);
       setTokenDetail(detail);
+      const snapshot = detail.latestSnapshot || {};
+      setInspectedToken(prev => ({
+        ...(prev || t),
+        ...(detail.token || {}),
+        price_usd: snapshot.price_usd ?? prev?.price_usd,
+        liquidity_usd: snapshot.liquidity_usd ?? prev?.liquidity_usd,
+        volume_1h_usd: snapshot.volume_1h_usd ?? prev?.volume_1h_usd,
+        volume_5m_usd: snapshot.volume_5m_usd ?? prev?.volume_5m_usd,
+        market_cap_usd: snapshot.market_cap_usd ?? prev?.market_cap_usd,
+        fdv_usd: snapshot.fdv_usd ?? prev?.fdv_usd,
+        momentum_score: snapshot.momentum_score ?? prev?.momentum_score,
+        risk_score: detail.risk?.risk_score ?? prev?.risk_score,
+        risk_status: detail.risk?.status ?? prev?.risk_status,
+      }));
       setTokenHolders(holdersRes.topHolders || []);
+      setTokenCreator(creatorRes);
+      setTokenOpportunity(opportunityRes);
     } catch {
       setTokenDetail({
         risk: {
@@ -563,6 +658,46 @@ export default function Home() {
       setError(e instanceof Error ? e.message : "Failed to fetch wallet intelligence");
     } finally {
       setWalletSearchBusy(false);
+    }
+  }
+
+  async function searchCreator(addressOverride?: string) {
+    const target = (addressOverride || creatorAddressQuery).trim();
+    if (!target) return;
+    setCreatorAddressQuery(target);
+    setCreatorBusy(true);
+    setError("");
+    try {
+      const data = await apiRequest<any>(`/api/creators/${target}`);
+      setCreatorData(data);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Creator not found in radar records");
+      setCreatorData(null);
+    } finally {
+      setCreatorBusy(false);
+    }
+  }
+
+  async function traceCreatorFunding() {
+    const target = creatorAddressQuery.trim();
+    if (!target) return;
+    setCreatorTraceBusy(true);
+    setError("");
+    try {
+      const data = await apiRequest<any>(`/api/creators/${target}/trace`, {
+        method: "POST",
+        body: JSON.stringify({ maxDepth: 1, maxWallets: 6 }),
+      });
+      setCreatorData((prev: any) => ({
+        ...(prev || {}),
+        ...data,
+        fundingEdges: data.funding?.edges || [],
+      }));
+      setMessage(`Funding trace complete: ${data.funding?.edges?.length || 0} confirmed inbound transfer(s)`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Funding trace failed");
+    } finally {
+      setCreatorTraceBusy(false);
     }
   }
 
@@ -728,7 +863,7 @@ export default function Home() {
       { label: "Tracked assets", value: String(tokens.length), detail: "Observed token mints" },
       { label: "Active narratives", value: String(narratives.length), detail: "Tracked social themes" },
       { label: "Open signals", value: String(breakoutSignals.length), detail: "Breakout detections" },
-      { label: "Portfolio equity", value: money(equity), detail: "Current selected mode" },
+      { label: "Portfolio equity", value: usd(equity), detail: "Current selected mode" },
     ] },
     discovery: { eyebrow: "DISCOVERY / MULTI-SOURCE INTELLIGENCE", title: "Unconventional discovery", description: "Find early candidates through raw chain activity, wallet relationships, liquidity changes, social narratives, launchpad migration and trading-route evidence.", metrics: [
       { label: "Evidence-backed candidates", value: String(discoveryCandidates.length), detail: "Stored in the discovery registry" },
@@ -755,6 +890,16 @@ export default function Home() {
       { label: "Social observations", value: String(socialEvents.length), detail: "Events returned by API" },
       { label: "Sources represented", value: String(new Set(socialEvents.map(e => e.source)).size), detail: "Distinct source labels" },
     ] },
+    opportunities: { eyebrow: "INTELLIGENCE / OPPORTUNITY", title: "Opportunity assessment desk", description: "Review evidence-based scenarios, invalidation levels and no-trade decisions. Probabilities appear only when a calibration sample is supplied.", metrics: [
+      { label: "Assessments", value: String(opportunities.length), detail: "Latest stored per token" },
+      { label: "No-trade calls", value: String(opportunities.filter(o => o.noTrade).length), detail: "Explicit risk blockers" },
+      { label: "Calibrated", value: String(opportunities.filter(o => o.calibrationStatus === "calibrated").length), detail: "With a real sample" },
+    ] },
+    creators: { eyebrow: "INTELLIGENCE / CREATOR GRAPH", title: "Creator intelligence desk", description: "Inspect creator attribution confidence, observed launch outcomes, funding edges and relationship limitations.", metrics: [
+      { label: "Creator loaded", value: creatorData ? "Yes" : "—", detail: "Current dossier" },
+      { label: "Observed launches", value: String(creatorData?.dossier?.launches?.length || 0), detail: "Tracked outcomes" },
+      { label: "Funding edges", value: String(creatorData?.fundingEdges?.length || 0), detail: "Stored on-chain transfers" },
+    ] },
     wallets: { eyebrow: "INTELLIGENCE / WALLET GRAPH", title: "Wallet investigation desk", description: "Investigate public addresses and inspect historical token involvement. Shared activity is an indicator, not proof of coordination.", metrics: [
       { label: "Wallet queried", value: walletHistoryData?.wallet ? "Loaded" : "—", detail: "Current investigation" },
       { label: "Tokens involved", value: String(walletHistoryData?.tokensInvolved?.length || 0), detail: "Returned history" },
@@ -766,7 +911,7 @@ export default function Home() {
       { label: "Tokens reviewed", value: String(tokens.length), detail: "Current token set" },
     ] },
     paper: { eyebrow: "EXECUTION / SIMULATION", title: "Paper trading terminal", description: "Practice with virtual funds and observed market prices. Simulation results are not live trading performance.", metrics: [
-      { label: "Virtual equity", value: money(equity), detail: "Current simulation value" },
+      { label: "Virtual equity", value: usd(equity), detail: "Current simulation value" },
       { label: "Open positions", value: String(portfolio?.positions?.filter(p => p.status === "open").length || 0), detail: "Current paper positions" },
       { label: "Recorded trades", value: String(portfolio?.total_trades || 0), detail: "Current portfolio history" },
     ] },
@@ -776,8 +921,8 @@ export default function Home() {
       { label: "Quote", value: liveQuote ? "Available" : "Not requested", detail: "Current quote state" },
     ] },
     portfolio: { eyebrow: "ANALYTICS / PERFORMANCE", title: "Portfolio analytics", description: "Review portfolio equity, realised and unrealised performance, positions and execution history.", metrics: [
-      { label: "Equity", value: money(equity), detail: "Current portfolio value" },
-      { label: "Realised PnL", value: money(portfolio?.realized_pnl_usd), detail: "Closed trade result" },
+      { label: "Equity", value: usd(equity), detail: "Current portfolio value" },
+      { label: "Realised PnL", value: usd(portfolio?.realized_pnl_usd), detail: "Closed trade result" },
       { label: "Win rate", value: portfolio ? `${Number(portfolio.win_rate_pct).toFixed(1)}%` : "—", detail: "Recorded outcomes" },
     ] },
     alerts: { eyebrow: "INTELLIGENCE / ALERTS", title: "Security alert centre", description: "Review risk and system alerts with severity, timestamps and delivery status.", metrics: [
@@ -796,18 +941,26 @@ export default function Home() {
       { label: "Degraded / down", value: String(providersHealth.filter(p => p.status !== "healthy").length), detail: "Needs attention" },
     ] },
     settings: { eyebrow: "SYSTEM / CONFIGURATION", title: "Terminal administration", description: "Review runtime configuration and integration diagnostics. Secret values must never be displayed in the browser.", metrics: [
-      { label: "API endpoint", value: API ? "Configured" : "Missing", detail: "Frontend build setting" },
+      { label: "API endpoint", value: API ? "Direct Worker URL" : apiConnected ? "Same-origin rewrite" : "Missing", detail: API ? "NEXT_PUBLIC_RADAR_API_URL is set" : "Proxied through the web server /api rewrite" },
       { label: "Diagnostics", value: envStatusData ? "Loaded" : "Not checked", detail: "Worker environment status" },
       { label: "Spotify", value: spotifyClientId ? "Client ID set" : "Not configured", detail: "Browser playback setup" },
     ] },
   };
   const activeWorkspace = workspaceMeta[tab] || workspaceMeta.overview;
+  const opportunityAssessment = tokenOpportunity?.assessment || tokenOpportunity || null;
   const tokenRiskFlags = tokenDetail?.risk?.flags || [];
   const tokenRiskUnknowns = tokenDetail?.risk?.unknowns || [];
-  const mintAuthorityActive = tokenRiskFlags.some(flag => /mint authority/i.test(flag));
-  const mintAuthorityUnknown = tokenRiskUnknowns.some(item => /mint authority/i.test(item));
-  const freezeAuthorityActive = tokenRiskFlags.some(flag => /freeze authority/i.test(flag));
-  const freezeAuthorityUnknown = tokenRiskUnknowns.some(item => /freeze authority/i.test(item));
+  const tokenRiskFactors = tokenDetail?.risk?.factors || [];
+  const authorityFactor = (name: string) =>
+    tokenRiskFactors.find((factor: any) => new RegExp(`${name} authority`, "i").test(factor.label || ""));
+  const mintAuthorityFactor = authorityFactor("mint");
+  const freezeAuthorityFactor = authorityFactor("freeze");
+  const mintAuthorityActive = tokenRiskFlags.some(flag => /mint authority/i.test(flag)) || mintAuthorityFactor?.direction === "increases_risk";
+  const mintAuthorityRenounced = mintAuthorityFactor?.direction === "reduces_risk";
+  const mintAuthorityUnknown = mintAuthorityFactor?.direction === "unknown" || (!mintAuthorityFactor && tokenRiskUnknowns.some(item => /mint authority/i.test(item)));
+  const freezeAuthorityActive = tokenRiskFlags.some(flag => /freeze authority/i.test(flag)) || freezeAuthorityFactor?.direction === "increases_risk";
+  const freezeAuthorityRenounced = freezeAuthorityFactor?.direction === "reduces_risk";
+  const freezeAuthorityUnknown = freezeAuthorityFactor?.direction === "unknown" || (!freezeAuthorityFactor && tokenRiskUnknowns.some(item => /freeze authority/i.test(item)));
   const whaleConcentrationKnown = inspectedToken?.top10_holder_percent != null;
   const whaleConcentrationHigh = whaleConcentrationKnown && Number(inspectedToken?.top10_holder_percent) > 40;
 
@@ -827,7 +980,9 @@ export default function Home() {
         { id: "breakouts", label: "Breakout Radar", icon: "⚡", count: breakoutSignals.length },
         { id: "narratives", label: "Social & Narratives", icon: "🧠" },
         { id: "x_intel", label: "Free Social Search", icon: "𝕏" },
+        { id: "opportunities", label: "Opportunity Desk", icon: "🎯" },
         { id: "wallets", label: "Wallet Investigator", icon: "👥" },
+        { id: "creators", label: "Creator Intelligence", icon: "🧬" },
         { id: "risk", label: "Risk & Honeypots", icon: "🛡️" },
         { id: "alerts", label: "Security Alerts", icon: "🚨", count: alerts.length },
       ],
@@ -900,7 +1055,7 @@ export default function Home() {
           <div className="sidebar-footer">
             <div className="status-indicator">
               <span className="radar-dot" />
-              <span>{API ? "Radar API: configured" : "Radar API: offline"}</span>
+              <span>{apiConnected ? "Radar API: connected" : "Radar API: offline"}</span>
             </div>
           </div>
         )}
@@ -948,7 +1103,7 @@ export default function Home() {
 
             {/* Wallet / Bankroll Indicator */}
             {tradingMode === "simulation" ? (
-              <span className="pill">BANKROLL: {money(cash)}</span>
+              <span className="pill">BANKROLL: {usd(cash)}</span>
             ) : phantomAddress ? (
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <span className="pill live">
@@ -982,10 +1137,10 @@ export default function Home() {
               <p>{tab === "overview" ? "A live intelligence workspace for discovering early launches, measuring momentum, tracing wallet behaviour and managing risk across Solana." : `Focused workspace for ${navSections.flatMap(group => group.items).find(item => item.id === tab)?.label?.toLowerCase() || "market intelligence"}. Review evidence, inspect signals and take action with clear risk context.`}</p>
               <div className="hero-capabilities"><span>ON-CHAIN SIGNALS</span><i/><span>WALLET INTELLIGENCE</span><i/><span>RISK-FIRST EXECUTION</span></div>
             </div>
-            <div className="hero-radar-visual" aria-hidden="true"><div className="radar-ring ring-one"/><div className="radar-ring ring-two"/><div className="radar-ring ring-three"/><div className="radar-crosshair"/><div className="radar-sweep"/><span className="radar-center-dot"/><span className="radar-point point-a"/><span className="radar-point point-b"/><span className="radar-point point-c"/><div className="radar-readout"><b>{API ? "API CONFIGURED" : "LOCAL / OFFLINE"}</b><small>RADAR CORE · SOLANA</small></div></div>
+            <div className="hero-radar-visual" aria-hidden="true"><div className="radar-ring ring-one"/><div className="radar-ring ring-two"/><div className="radar-ring ring-three"/><div className="radar-crosshair"/><div className="radar-sweep"/><span className="radar-center-dot"/><span className="radar-point point-a"/><span className="radar-point point-b"/><span className="radar-point point-c"/><div className="radar-readout"><b>{apiConnected ? "API CONNECTED" : "LOCAL / OFFLINE"}</b><small>RADAR CORE · SOLANA</small></div></div>
             <div className="page-intro-status">
               <span className="status-pulse" />
-              <div><strong>{API ? "API endpoint configured" : "API connection required"}</strong><small>{API ? "Waiting for live service response" : "Connect the Cloudflare Worker to load live data"}</small></div>
+              <div><strong>{apiConnected ? "API connected" : "API connection required"}</strong><small>{apiConnected ? "Live Worker responses are loading into this terminal" : "Connect the Cloudflare Worker to load live data"}</small></div>
             </div>
           </section>
           {/* Notices */}
@@ -1022,14 +1177,14 @@ export default function Home() {
               </div>
               <div className="metric">
                 {tradingMode === "simulation"
-                  ? money(equity)
+                  ? usd(equity)
                   : solBalance != null
                   ? `${solBalance.toFixed(3)} SOL`
                   : "Not Connected"}
               </div>
               <div className="muted small">
                 {tradingMode === "simulation"
-                  ? `Win Rate: ${portfolio?.win_rate_pct ?? 0}% · Realized: ${money(portfolio?.realized_pnl_usd || 0)}`
+                  ? `Win Rate: ${portfolio?.win_rate_pct ?? 0}% · Realized: ${usd(portfolio?.realized_pnl_usd || 0)}`
                   : "Mainnet-Beta Non-Custodial"}
               </div>
             </article>
@@ -1049,7 +1204,7 @@ export default function Home() {
 
           {/* Main Terminal Workspace */}
           <section className={`panel section terminal-workspace tab-${tab}`}>
-        <div className="workspace-topline"><div><span className="workspace-kicker">{activeWorkspace.eyebrow}</span><h2>{activeWorkspace.title}</h2><p className="workspace-description">{activeWorkspace.description}</p></div><div className="workspace-meta"><span className="workspace-live-dot"/>{API ? "API CONFIGURED" : "API OFFLINE"}</div></div>
+        <div className="workspace-topline"><div><span className="workspace-kicker">{activeWorkspace.eyebrow}</span><h2>{activeWorkspace.title}</h2><p className="workspace-description">{activeWorkspace.description}</p></div><div className="workspace-meta"><span className="workspace-live-dot"/>{apiConnected ? "API CONNECTED" : "API OFFLINE"}</div></div>
         {tab !== "overview" && <div className="workspace-metrics">{activeWorkspace.metrics.map((metric, index) => <article className="workspace-metric-card" key={metric.label}><span>{metric.label}</span><strong>{metric.value}</strong><small>{metric.detail}</small><i className={`metric-accent metric-accent-${index % 3}`}/></article>)}</div>}
 
         {tab === "discovery" && (
@@ -1240,6 +1395,225 @@ export default function Home() {
         )}
 
         {/* SECTION 4: WALLET INTELLIGENCE */}
+        {tab === "opportunities" && (
+          <div>
+            <h3>Evidence-Based Opportunity Assessments</h3>
+            <p className="muted small">
+              Scenarios are conditional ranges, not forecasts. Probabilities remain hidden unless the model has a real calibration sample.
+              A no-trade decision is a valid outcome.
+            </p>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Token</th>
+                    <th>Verdict</th>
+                    <th>Risk</th>
+                    <th>Momentum</th>
+                    <th>Scenario range</th>
+                    <th>Position</th>
+                    <th>Calibration</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {opportunities.map(record => {
+                    const scenarios = record.assessment?.scenarios || [];
+                    const multiples = scenarios.map(item => Number(item.priceMultiple)).filter(Number.isFinite);
+                    const range = multiples.length ? `${Math.min(...multiples).toFixed(2)}x – ${Math.max(...multiples).toFixed(2)}x` : "—";
+                    return (
+                      <tr key={record.id}>
+                        <td className="font-mono tiny">{record.mint}</td>
+                        <td>
+                          <span className={`risk ${record.noTrade ? "high" : record.verdict === "paper_entry_candidate" ? "low" : "mid"}`}>
+                            {record.verdict.replace(/_/g, " ")}
+                          </span>
+                          {record.noTrade && <div className="muted tiny">No trade</div>}
+                        </td>
+                        <td>{record.riskScore ?? "—"}</td>
+                        <td>{record.momentumScore ?? "—"}</td>
+                        <td>{range}</td>
+                        <td>{record.assessment?.positionSizing ? usd(record.assessment.positionSizing.recommendedUsd) : "—"}</td>
+                        <td><span className="tag">{record.calibrationStatus || "unknown"}</span></td>
+                        <td>
+                          <button className="button outline" style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => inspectToken({ mint: record.mint } as Token)}>
+                            Inspect
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {opportunities.length === 0 && <div className="empty">No opportunity assessments stored yet. They are generated after market scans.</div>}
+            </div>
+            {opportunities[0]?.assessment?.limitations?.length ? (
+              <div className="callout" style={{ marginTop: 16 }}>
+                <strong>Model limitations</strong>
+                <ul>
+                  {opportunities[0].assessment!.limitations!.map((item, index) => <li key={index}>{item}</li>)}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {tab === "creators" && (
+          <div>
+            <h3>Creator & Deployer Intelligence</h3>
+            <p className="muted small">
+              Attribution proves which fee payer initialized the mint, not who controls it. Funding links and co-holding patterns are evidence,
+              not proof of common ownership.
+            </p>
+            <div className="trade-form">
+              <label>
+                Creator or Deployer Public Address
+                <input
+                  placeholder="Paste Solana creator address..."
+                  value={creatorAddressQuery}
+                  onChange={e => setCreatorAddressQuery(e.target.value)}
+                />
+              </label>
+              <button className="button primary" disabled={creatorBusy || !creatorAddressQuery.trim()} onClick={() => searchCreator()}>
+                {creatorBusy ? "Loading dossier..." : "Load Creator Dossier"}
+              </button>
+              <button className="button outline" disabled={creatorTraceBusy || !creatorAddressQuery.trim()} onClick={traceCreatorFunding}>
+                {creatorTraceBusy ? "Tracing funding..." : "Trace Funding"}
+              </button>
+            </div>
+
+            <h4>Tracked Creators</h4>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Address</th>
+                    <th>Observed Launches</th>
+                    <th>Reputation</th>
+                    <th title="Launches with observed suspicious or collapsed outcomes; zero does not prove safe history">Flagged outcomes</th>
+                    <th>Status</th>
+                    <th>Updated</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {creatorDirectory.map((creator: any) => (
+                    <tr key={creator.address}>
+                      <td className="font-mono tiny">{creator.address}</td>
+                      <td>{creator.observed_tokens ?? creator.total_tokens_created ?? 0}</td>
+                      <td>{creator.reputation_score ?? 50}/100</td>
+                      <td>{creator.flagged_launch_count ?? creator.rug_count ?? "—"}</td>
+                      <td style={{ textTransform: "capitalize" }}>{creator.reputation_status || "unknown"}</td>
+                      <td className="muted small">{creator.updated_at ? new Date(creator.updated_at).toLocaleString() : "—"}</td>
+                      <td>
+                        <button className="button outline" onClick={() => searchCreator(creator.address)}>
+                          Load
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {creatorDirectory.length === 0 && (
+                <div className="empty">No creators recorded yet. Run a market scan with a working Solana RPC to attribute mint deployers.</div>
+              )}
+            </div>
+
+            {creatorData && (
+              <div>
+                <div className="portfolio-stats">
+                  <div>
+                    <span className="muted small">Confidence</span>
+                    <strong style={{ textTransform: "capitalize" }}>{creatorData.dossier?.confidence || creatorData.creator_confidence || "unknown"}</strong>
+                  </div>
+                  <div>
+                    <span className="muted small">Observed Launches</span>
+                    <strong>{creatorData.dossier?.launches?.length || 0}</strong>
+                  </div>
+                  <div>
+                    <span className="muted small">Reputation</span>
+                    <strong style={{ textTransform: "capitalize" }}>{creatorData.reputationStatus || creatorData.dossier?.reputationStatus || "unknown"}</strong>
+                  </div>
+                  <div>
+                    <span className="muted small">Funding Edges</span>
+                    <strong>{creatorData.fundingEdges?.length || 0}</strong>
+                  </div>
+                </div>
+
+                <h4>Observed Launch Outcomes</h4>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Token</th>
+                        <th>Status</th>
+                        <th>Liquidity</th>
+                        <th>Peak Liquidity</th>
+                        <th>Basis</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(creatorData.dossier?.launches || []).map((launch: any, index: number) => (
+                        <tr key={`${launch.mint}-${index}`}>
+                          <td>
+                            <strong>{launch.symbol || "UNKNOWN"}</strong>
+                            <div className="muted tiny font-mono">{launch.mint}</div>
+                          </td>
+                          <td><span className={`risk ${launch.status === "collapsed" || launch.status === "suspicious" ? "high" : launch.status === "exceptional" ? "low" : "mid"}`}>{launch.status}</span></td>
+                          <td>{launch.currentLiquidityUsd == null ? "Unknown" : money(launch.currentLiquidityUsd)}</td>
+                          <td>{launch.peakLiquidityUsd == null ? "Unknown" : money(launch.peakLiquidityUsd)}</td>
+                          <td className="muted tiny">{launch.statusBasis}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {(!creatorData.dossier?.launches || creatorData.dossier.launches.length === 0) && (
+                    <div className="empty">No launch outcomes recorded for this creator yet.</div>
+                  )}
+                </div>
+
+                <h4 style={{ marginTop: 20 }}>Stored Funding Edges</h4>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>From</th>
+                        <th>To</th>
+                        <th>SOL</th>
+                        <th>Confidence</th>
+                        <th>Observed</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(creatorData.fundingEdges || []).map((edge: any, index: number) => (
+                        <tr key={`${edge.signature || index}-${index}`}>
+                          <td className="font-mono tiny">{edge.from_wallet}</td>
+                          <td className="font-mono tiny">{edge.to_wallet}</td>
+                          <td>{edge.sol_amount ?? "—"}</td>
+                          <td><span className="tag">{edge.confidence}</span></td>
+                          <td>{edge.observed_at ? new Date(edge.observed_at).toLocaleString() : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {(!creatorData.fundingEdges || creatorData.fundingEdges.length === 0) && (
+                    <div className="empty">No bounded funding trace stored yet. The scanner records traces for top resolved creators when enabled.</div>
+                  )}
+                </div>
+
+                {creatorData.dossier?.limitations?.length ? (
+                  <div className="callout" style={{ marginTop: 16 }}>
+                    <strong>Evidence limits</strong>
+                    <ul>
+                      {creatorData.dossier.limitations.map((item: string, index: number) => <li key={index}>{item}</li>)}
+                    </ul>
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </div>
+        )}
+
         {tab === "wallets" && (
           <div>
             <h3>Advanced Wallet Intelligence & Cross-Token History</h3>
@@ -1311,11 +1685,17 @@ export default function Home() {
                               {t.riskScore ?? "—"}
                             </span>
                           </td>
-                          <td>
-                            {t.isRuggedOrCollapsed ? (
-                              <span className="risk high">⚠️ Collapsed / Rugged (&lt;$2k liq)</span>
+                          <td title={t.outcomeBasis || undefined}>
+                            {t.launchOutcome && t.launchOutcome !== "unknown" ? (
+                              <span className={`risk ${["suspicious", "collapsed", "abandoned"].includes(t.launchOutcome) ? "high" : t.launchOutcome === "exceptional" ? "low" : "mid"}`}>
+                                {String(t.launchOutcome).replace(/_/g, " ")}
+                              </span>
+                            ) : t.isRuggedOrCollapsed ? (
+                              <span className="risk high">Collapsed liquidity (&lt;$2k observed)</span>
+                            ) : t.liquidityUsd != null ? (
+                              <span className="risk low">Active / liquid at observation</span>
                             ) : (
-                              <span className="risk low">Active / Liquid</span>
+                              <span className="risk mid">Unknown — no post-launch market observation</span>
                             )}
                           </td>
                         </tr>
@@ -1417,8 +1797,13 @@ export default function Home() {
                 <tbody>
                   {tokens.map(t => {
                     const flags = parseList(t.flags_json);
-                    const isMintRenounced = !flags.some(f => f.includes("Mint authority enabled"));
-                    const isFreezeRenounced = !flags.some(f => f.includes("Freeze authority enabled"));
+                    const unknowns = parseList(t.unknowns_json);
+                    const mintEnabled = flags.some(f => /mint authority enabled/i.test(f));
+                    const mintUnknown = !mintEnabled && unknowns.some(f => /mint authority/i.test(f));
+                    const freezeEnabled = flags.some(f => /freeze authority enabled/i.test(f));
+                    const freezeUnknown = !freezeEnabled && unknowns.some(f => /freeze authority/i.test(f));
+                    const lpUnknown = unknowns.some(f => /lp burn|lp lock|lp.*verif/i.test(f));
+                    const lpVerified = t.lp_burned_percent != null && t.lp_burned_percent > 95 && !lpUnknown;
                     return (
                       <tr key={t.mint}>
                         <td>
@@ -1430,13 +1815,19 @@ export default function Home() {
                             {t.risk_score ?? "—"}/100
                           </span>
                         </td>
-                        <td>{isMintRenounced ? "✅ Renounced" : "❌ Enabled"}</td>
-                        <td>{isFreezeRenounced ? "✅ Renounced" : "❌ Enabled"}</td>
-                        <td>{t.lp_burned_percent != null && t.lp_burned_percent > 95 ? "🔥 Verified Burned" : "⚠️ Unverified / Unlocked"}</td>
+                        <td title={mintUnknown ? "Mint authority could not be verified in the latest assessment" : undefined}>
+                          {mintEnabled ? "❌ Enabled" : mintUnknown ? "⚠️ Not verified" : "✅ Renounced / disabled"}
+                        </td>
+                        <td title={freezeUnknown ? "Freeze authority could not be verified in the latest assessment" : undefined}>
+                          {freezeEnabled ? "❌ Enabled" : freezeUnknown ? "⚠️ Not verified" : "✅ Renounced / disabled"}
+                        </td>
+                        <td title={lpUnknown ? "LP burn or lock is not verified for this token" : undefined}>
+                          {lpVerified ? "🔥 Burned / locked (reported)" : "⚠️ Not verified"}
+                        </td>
                         <td>{t.top10_holder_percent != null ? `${t.top10_holder_percent.toFixed(1)}%` : "—"}</td>
                         <td>
                           <div className="muted tiny" style={{ maxWidth: 300, overflow: "hidden", textOverflow: "ellipsis" }}>
-                            {flags.join(" · ") || "Standard checks passed"}
+                            {flags.join(" · ") || "No adverse flags in available checks; unverified checks remain"}
                           </div>
                         </td>
                       </tr>
@@ -1536,19 +1927,44 @@ export default function Home() {
               </button>
             </div>
 
+            <div className="trade-form" style={{ marginBottom: 14 }}>
+              <label>
+                Paper Session
+                <select value={activeSession} onChange={e => setActiveSession(e.target.value)}>
+                  {paperSessions.length === 0 && <option value="default">default</option>}
+                  {paperSessions.map(session => (
+                    <option key={session.id} value={session.id}>
+                      {session.name || session.id} · {session.status} · {usd(session.cashBalance ?? session.cash_balance)} cash
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                New Session ID
+                <input
+                  placeholder="e.g. momentum-test-01"
+                  value={newSessionName}
+                  onChange={e => setNewSessionName(e.target.value)}
+                />
+              </label>
+              <button className="button outline" disabled={busy || !newSessionName.trim()} onClick={createPaperSession}>
+                Create Independent Session
+              </button>
+            </div>
+
             <div className="portfolio-stats">
               <div>
                 <span className="muted small">Total Virtual Equity</span>
-                <strong>{money(portfolio?.total_equity_usd)}</strong>
+                <strong>{usd(portfolio?.total_equity_usd)}</strong>
               </div>
               <div>
                 <span className="muted small">Available Cash</span>
-                <strong>{money(portfolio?.cash_balance)}</strong>
+                <strong>{usd(portfolio?.cash_balance)}</strong>
               </div>
               <div>
                 <span className="muted small">Realized P&L / Win Rate</span>
                 <strong style={{ color: (portfolio?.realized_pnl_usd || 0) >= 0 ? "#86efac" : "#fca5a5" }}>
-                  {money(portfolio?.realized_pnl_usd)} ({portfolio?.win_rate_pct || 0}% wins)
+                  {usd(portfolio?.realized_pnl_usd)} ({portfolio?.win_rate_pct || 0}% wins)
                 </strong>
               </div>
             </div>
@@ -1583,14 +1999,20 @@ export default function Home() {
                 <div>
                   <strong>{p.symbol || p.mint.slice(0, 8)}</strong>
                   <div className="muted small">
-                    {p.quantity.toFixed(4)} tokens · Entry: {money(p.entry_value_usd)} · Current: {money(p.quantity * (p.current_price_usd || p.entry_price_usd))}
+                    {p.quantity.toFixed(4)} tokens · Entry: {usd(p.entry_value_usd)} · Current: {money(p.quantity * (p.current_price_usd || p.entry_price_usd))}
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
                   <span style={{ fontWeight: 700, color: (p.unrealized_pnl_usd || 0) >= 0 ? "#86efac" : "#fca5a5" }}>
-                    {money(p.unrealized_pnl_usd)} ({(p.unrealized_pnl_pct || 0) > 0 ? "+" : ""}{p.unrealized_pnl_pct || 0}%)
+                    {usd(p.unrealized_pnl_usd)} ({(p.unrealized_pnl_pct || 0) > 0 ? "+" : ""}{p.unrealized_pnl_pct || 0}%)
                   </span>
-                  <button className="button danger" style={{ padding: "5px 12px", fontSize: 11 }} disabled={busy} onClick={() => paperSell(p.id)}>
+                  <button className="button outline" style={{ padding: "5px 10px", fontSize: 11 }} disabled={busy} onClick={() => paperSell(p.id, 0.25)}>
+                    Sell 25%
+                  </button>
+                  <button className="button outline" style={{ padding: "5px 10px", fontSize: 11 }} disabled={busy} onClick={() => paperSell(p.id, 0.5)}>
+                    Sell 50%
+                  </button>
+                  <button className="button danger" style={{ padding: "5px 12px", fontSize: 11 }} disabled={busy} onClick={() => paperSell(p.id, 1)}>
                     Simulate Sell
                   </button>
                 </div>
@@ -1734,11 +2156,11 @@ export default function Home() {
             <div className="portfolio-stats">
               <div>
                 <span className="muted small">Simulation Cash</span>
-                <strong>{money(portfolio?.cash_balance)}</strong>
+                <strong>{usd(portfolio?.cash_balance)}</strong>
               </div>
               <div>
                 <span className="muted small">Total Simulation Equity</span>
-                <strong>{money(portfolio?.total_equity_usd)}</strong>
+                <strong>{usd(portfolio?.total_equity_usd)}</strong>
               </div>
               <div>
                 <span className="muted small">Live Phantom SOL</span>
@@ -1771,8 +2193,8 @@ export default function Home() {
                       </td>
                       <td>{new Date(t.executed_at).toLocaleString()}</td>
                       <td>{money(t.simulated_price_usd)}</td>
-                      <td>{money(t.notional_usd)}</td>
-                      <td>{money(t.fees_usd)}</td>
+                      <td>{usd(t.notional_usd)}</td>
+                      <td>{usd(t.fees_usd)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1938,7 +2360,7 @@ export default function Home() {
                 <div className="panel" key={p.providerId} style={{ padding: 14 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <strong>{p.name}</strong>
-                    <span className={`risk ${p.status === "healthy" ? "low" : p.status === "degraded" ? "mid" : "high"}`}>
+                    <span className={`risk ${p.status === "healthy" ? "low" : p.status === "degraded" || p.status === "rate_limited" ? "mid" : "high"}`}>
                       {p.status}
                     </span>
                   </div>
@@ -1965,11 +2387,15 @@ export default function Home() {
                 style={{ fontSize: 11 }}
                 onClick={async () => {
                   try {
-                    const status = await apiRequest<any>("/api/admin/env-status");
-                    setEnvStatusData(status);
-                    setMessage("Environment diagnostics updated from Cloudflare Worker");
-                  } catch (e) {
-                    setError("Unable to retrieve environment diagnostics from backend");
+                    const [status, providers] = await Promise.all([
+                      apiRequest<any>("/api/status"),
+                      apiRequest<any[]>("/api/providers").catch(() => []),
+                    ]);
+                    setEnvStatusData({ status, providers });
+                    setProvidersHealth(providers);
+                    setMessage("Public runtime diagnostics refreshed. Secret values are never exposed.");
+                  } catch {
+                    setError("Unable to retrieve public runtime diagnostics from the backend");
                   }
                 }}
               >
@@ -1986,20 +2412,20 @@ export default function Home() {
               <div className="panel" style={{ padding: 16 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <strong>Cloudflare Infrastructure</strong>
-                  <span className="risk low">Operational</span>
+                  <span className={`risk ${overview ? "low" : "high"}`}>{overview ? "API responding" : "Not verified"}</span>
                 </div>
                 <div style={{ marginTop: 12, fontSize: 12 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}>
                     <span className="muted">D1 Database (SQLite):</span>
-                    <strong style={{ color: "#86efac" }}>Available (DB)</strong>
+                    <strong style={{ color: overview ? "#86efac" : "#fca5a5" }}>{overview ? "Available (DB)" : "Not verified"}</strong>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}>
                     <span className="muted">Durable Objects:</span>
-                    <strong style={{ color: "#86efac" }}>Configured (PUMPPORTAL_STREAM)</strong>
+                    <strong>{overview?.providers?.pumpPortal === "configured" ? "Configured (PUMPPORTAL_STREAM)" : "Optional / not verified"}</strong>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}>
-                    <span className="muted">Cron Scanner:</span>
-                    <strong style={{ color: "#86efac" }}>Active (*/5 * * * *)</strong>
+                    <span className="muted">Last scheduled run:</span>
+                    <strong>{overview?.recentRuns?.[0] ? `${overview.recentRuns[0].job_name} · ${overview.recentRuns[0].status}` : "No run observed"}</strong>
                   </div>
                 </div>
               </div>
@@ -2007,7 +2433,9 @@ export default function Home() {
               <div className="panel" style={{ padding: 16 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <strong>Solana Infrastructure</strong>
-                  <span className="risk low">Connected</span>
+                  <span className={`risk ${providersHealth.some(p => p.providerId === "solana-rpc" && p.status === "healthy") ? "low" : "mid"}`}>
+                    {providersHealth.some(p => p.providerId === "solana-rpc" && p.status === "healthy") ? "Checked healthy" : "Check pending"}
+                  </span>
                 </div>
                 <div style={{ marginTop: 12, fontSize: 12 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}>
@@ -2016,11 +2444,11 @@ export default function Home() {
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}>
                     <span className="muted">RPC Provider:</span>
-                    <strong>Public / Helius Key Optional</strong>
+                    <strong>{overview?.providers?.solanaRpc || "Unknown"}</strong>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}>
                     <span className="muted">DexScreener API:</span>
-                    <strong style={{ color: "#86efac" }}>Connected & Verified</strong>
+                    <strong>{providersHealth.find(p => p.providerId === "dexscreener")?.status || "Not checked"}</strong>
                   </div>
                 </div>
               </div>
@@ -2068,6 +2496,48 @@ export default function Home() {
                     />
                   </label>
                 </div>
+              </div>
+            </div>
+
+            <h4>Operator Access</h4>
+            <div className="panel" style={{ padding: 18, marginBottom: 18 }}>
+              <p className="muted small" style={{ marginTop: 0 }}>
+                Paper trades, scans, creator traces and other state-changing actions require the Worker's operator secret.
+                It is kept in this browser's local storage and sent only to the configured Radar API origin. It is never compiled into the public bundle.
+              </p>
+              <label style={{ fontSize: 13, color: "#8b99ac", display: "block", marginBottom: 10 }}>
+                Operator access token (`ADMIN_SECRET`)
+                <input
+                  type="password"
+                  autoComplete="off"
+                  placeholder="Enter the Worker ADMIN_SECRET"
+                  value={authSecretInput}
+                  onChange={e => setAuthSecretInput(e.target.value)}
+                  style={{ width: "100%", background: "#111924", border: "1px solid #283749", color: "#fff", padding: 8, borderRadius: 6, marginTop: 4 }}
+                />
+              </label>
+              <div className="row" style={{ justifyContent: "flex-start", gap: 8 }}>
+                <button
+                  className="button primary"
+                  onClick={() => {
+                    if (typeof window === "undefined") return;
+                    if (authSecretInput.trim()) localStorage.setItem("radar_auth_secret", authSecretInput.trim());
+                    else localStorage.removeItem("radar_auth_secret");
+                    setMessage(authSecretInput.trim() ? "Operator token stored in this browser" : "Operator token cleared");
+                  }}
+                >
+                  Save Token
+                </button>
+                <button
+                  className="button outline"
+                  onClick={() => {
+                    if (typeof window !== "undefined") localStorage.removeItem("radar_auth_secret");
+                    setAuthSecretInput("");
+                    setMessage("Operator token cleared");
+                  }}
+                >
+                  Clear Token
+                </button>
               </div>
             </div>
 
@@ -2146,20 +2616,32 @@ export default function Home() {
             <h3>Evidence-Based Security Audit</h3>
             <div className="audit-grid">
               <div
-                className={`audit-card ${mintAuthorityActive ? "flag" : mintAuthorityUnknown || !tokenDetail ? "unknown" : "pass"}`}
+                className={`audit-card ${mintAuthorityActive ? "flag" : mintAuthorityRenounced ? "pass" : "unknown"}`}
               >
                 <strong>Mint Authority</strong>
                 <div>
-                  {mintAuthorityActive ? "Active — mint authority risk detected" : mintAuthorityUnknown || !tokenDetail ? "Not verified — evidence unavailable" : "No active mint-authority flag reported"}
+                  {mintAuthorityActive
+                    ? "Active — mint authority risk detected"
+                    : mintAuthorityRenounced
+                      ? "Renounced / disabled — confirmed by latest risk evidence"
+                      : mintAuthorityUnknown || !tokenDetail
+                        ? "Not verified — evidence unavailable"
+                        : "No authority evidence in the available checks"}
                 </div>
               </div>
 
               <div
-                className={`audit-card ${freezeAuthorityActive ? "flag" : freezeAuthorityUnknown || !tokenDetail ? "unknown" : "pass"}`}
+                className={`audit-card ${freezeAuthorityActive ? "flag" : freezeAuthorityRenounced ? "pass" : "unknown"}`}
               >
                 <strong>Freeze Authority</strong>
                 <div>
-                  {freezeAuthorityActive ? "Active — freeze authority risk detected" : freezeAuthorityUnknown || !tokenDetail ? "Not verified — evidence unavailable" : "No active freeze-authority flag reported"}
+                  {freezeAuthorityActive
+                    ? "Active — freeze authority risk detected"
+                    : freezeAuthorityRenounced
+                      ? "Renounced / disabled — confirmed by latest risk evidence"
+                      : freezeAuthorityUnknown || !tokenDetail
+                        ? "Not verified — evidence unavailable"
+                        : "No authority evidence in the available checks"}
                 </div>
               </div>
 
@@ -2177,6 +2659,81 @@ export default function Home() {
                 </div>
               </div>
             </div>
+
+            {(tokenCreator || tokenOpportunity) && (
+              <div style={{ marginTop: 18 }}>
+                <h4>Creator Evidence & Opportunity Assessment</h4>
+                {tokenCreator && (
+                  <div className="audit-grid">
+                    <div className={`audit-card ${tokenCreator.creatorAddress ? "pass" : "unknown"}`}>
+                      <strong>Creator Attribution</strong>
+                      <div>
+                        {tokenCreator.creatorAddress ? (
+                          <>
+                            <span className="font-mono tiny">{tokenCreator.creatorAddress}</span>
+                            <div>Confidence: {tokenCreator.confidence || "unknown"}</div>
+                          </>
+                        ) : "Not proven from mint initialization evidence"}
+                      </div>
+                    </div>
+                    <div className="audit-card unknown">
+                      <strong>Observed Launches</strong>
+                      <div>{tokenCreator.dossier?.launches?.length ?? 0} tracked launch outcomes</div>
+                    </div>
+                    <div className="audit-card unknown">
+                      <strong>Funding Edges</strong>
+                      <div>{tokenCreator.fundingEdges?.length ?? 0} stored direct funding observations</div>
+                    </div>
+                  </div>
+                )}
+                {opportunityAssessment && (
+                  <div style={{ marginTop: 12 }}>
+                    <div className="row">
+                      <div>
+                        <strong style={{ textTransform: "capitalize" }}>{String(opportunityAssessment.verdict || tokenOpportunity.verdict || "unknown").replace(/_/g, " ")}</strong>
+                        <div className="muted small">
+                          {opportunityAssessment.noTrade || tokenOpportunity.noTrade
+                            ? "No-trade decision based on recorded evidence."
+                            : "Conditional paper-trade candidate; not a recommendation or guarantee."}
+                        </div>
+                      </div>
+                      <span className={`risk ${opportunityAssessment.noTrade || tokenOpportunity.noTrade ? "high" : "mid"}`}>
+                        {opportunityAssessment.calibrationStatus || tokenOpportunity.calibrationStatus || "uncalibrated"}
+                      </span>
+                    </div>
+                    {(opportunityAssessment.blockers || []).length > 0 && (
+                      <div className="callout" style={{ marginTop: 10 }}>
+                        <strong>Blockers</strong>
+                        <ul>{opportunityAssessment.blockers.map((item: string, index: number) => <li key={index}>{item}</li>)}</ul>
+                      </div>
+                    )}
+                    {(opportunityAssessment.warnings || []).length > 0 && (
+                      <div className="callout" style={{ marginTop: 10 }}>
+                        <strong>Warnings</strong>
+                        <ul>{opportunityAssessment.warnings.map((item: string, index: number) => <li key={index}>{item}</li>)}</ul>
+                      </div>
+                    )}
+                    {(opportunityAssessment.scenarios || []).length > 0 && (
+                      <div className="table-wrap" style={{ marginTop: 10 }}>
+                        <table>
+                          <thead><tr><th>Scenario</th><th>Price multiple</th><th>Probability</th><th>Basis</th></tr></thead>
+                          <tbody>
+                            {opportunityAssessment.scenarios.map((scenario: any) => (
+                              <tr key={scenario.id}>
+                                <td>{scenario.label}</td>
+                                <td>{Number(scenario.priceMultiple).toFixed(2)}x</td>
+                                <td>{scenario.probabilityPct == null ? "Not calibrated" : `${scenario.probabilityPct}%`}</td>
+                                <td className="muted tiny">{scenario.note}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Top Holders Breakdown */}
             {tokenHolders.length > 0 && (

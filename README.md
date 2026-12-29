@@ -7,9 +7,10 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
 ## Core Features
 
 ### 1. Token Discovery Engine
-- **Multi-Source Discovery**: Continuously discovers fresh and trending tokens from DEX Screener (latest token profiles, latest boosts, top boosts), Pump.fun / PumpPortal launch streams, and Raydium/Meteora pool creations.
-- **On-Chain & Market Tracking**: Captures mint address, pair address, token name, symbol, creation timestamp, creator/deployer address, liquidity, market cap, FDV, volume (5m, 1h, 24h), buy/sell transaction flow, and price changes.
-- **Deduplication & History**: Deduplicates candidates using Solana mint addresses and retains price snapshots to track token development over time.
+- **Multi-Source Discovery**: Discovers candidates from DEX Screener (latest profiles and boosts), GeckoTerminal (new and trending Solana pools), Pump.fun / PumpPortal launches, configured Solana program IDs, and raw Tokenkeg / Token-2022 mint-initialization history.
+- **On-Chain & Market Tracking**: Stores mint address, pair address, name, symbol, decimals, launch venue, liquidity, market cap, FDV, volume, transaction flow, holder concentration and price snapshots. Every observation carries `observed_at` and a source.
+- **Deduplication & History**: Uses deterministic snapshot and evidence keys, provider retries with timeouts, provider health history, and stale-data reporting in `/api/status`.
+- **Creator Attribution**: Creator identity is only recorded when the mint-initialization transaction proves the fee payer. DEX metadata is never treated as a creator proof.
 
 ### 2. Social & Viral Intelligence Engine
 - **Replaceable Provider Adapters**:
@@ -23,9 +24,10 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
 
 ### 3. Advanced Wallet Intelligence Engine
 - **Creator & Deployer Profiling**:
-  - Resolves deployer public addresses and aggregates historical launches.
-  - Calculates creator reputation score (0–100) based on launch survival rates, past rug pulls, and token longevity.
-  - Answers: *"This creator made token X. What other tokens did they create and what happened to them?"*
+  - Resolves the mint-initialization fee payer from parsed on-chain transactions and records the resolution method, confidence and limitations.
+  - Aggregates observed launches and labels outcomes (active, collapsed, abandoned, suspicious, exceptional, unknown) from stored market and risk evidence.
+  - Traces bounded direct funding edges from RPC history and stores them separately from inferred relationships.
+  - Answers: *"This creator made token X. What other tokens did they create and what happened to them?"* without claiming beneficial ownership.
 - **Large-Holder Tracking & Concentration**:
   - Tracks top 10 and top 20 holders using `getTokenLargestAccounts`.
   - Excludes known burn addresses (`11111111111111111111111111111111`) and DEX AMM authority vaults (`5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1`) to reflect true beneficial owner centralization.
@@ -45,7 +47,7 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
   - Identifies abnormally high volume turnover vs liquidity (e.g. 1h volume >10x pool liquidity).
   - Detects heavy sell-side dumping (>75% sells in 1h window).
   - Identifies honeypot risk patterns and deployer dump signatures.
-- **Explainable Risk Scoring (0–100)**: Transparent scorecard of observed red flags, passing safety checks, and unverified unknowns.
+- **Explainable Risk Scoring (0–100)**: Each assessment stores contributing factors, pass/fail/unknown checks and a coverage percentage. Missing checks remain explicit unknowns, not clean results.
 
 ### 5. Breakout Signals Engine
 - Scans price, volume acceleration, liquidity growth, and social attention.
@@ -56,12 +58,18 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
   - `overextended`: Extreme short-term runup (>150% in 1h) alerting to imminent pullback.
   - `distribution_warning`: High volume with declining price and whale exits.
 
-### 6. Historical Backtesting Engine
+### 6. Opportunity, Outcome and Calibration
+- **Scenario Assessment**: Produces strong-upside, moderate-upside, sideways, moderate-downside and severe-downside scenarios from observed liquidity, volatility, momentum, risk, creator evidence and social coverage. No fixed 2x/3x target and no guaranteed return.
+- **No-Trade Decisions**: Hard blockers (honeypot evidence, stale data, failed sell route, severe risk) produce an explicit `avoid` verdict.
+- **Probabilities Only When Calibrated**: Scenario probabilities stay `null` until a real labelled outcome sample is supplied. The forward-outcome service stores 1h, 6h and 24h observations and reports when calibration is not ready.
+- **Position Sizing Inputs**: Suggested paper position, maximum loss and invalidation level are exposed as inputs, not instructions.
+
+### 7. Historical Backtesting Engine
 - **Deterministic Backtesting**: Evaluates user-defined trading strategies against historical snapshot records stored in Cloudflare D1 without look-ahead bias.
 - **Configurable Parameters**: Entry momentum threshold, maximum risk score, take-profit %, stop-loss %, maximum holding period, trade size, bankroll, fee rate, and slippage.
 - **Performance Analytics**: Win rate %, net return %, profit factor, maximum drawdown %, and trade-by-trade audit logs with mark-to-market dataset exit handling.
 
-### 7. Dual-Mode Trading Terminal
+### 8. Dual-Mode Trading Terminal
 - **Simulation Mode (Default)**:
   - Configurable virtual bankroll ($10 to $10,000, or custom).
   - Session-based paper trading support with atomic buy and sell execution.
@@ -77,11 +85,13 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
     5. Swap reconciliation recorded in D1 (`live_transactions`).
   - 1-click external swap fallbacks: Jupiter Swap, Raydium, DEX Screener, Photon, and BullX.
 
-### 8. Mobile-First Responsive Terminal UI (15 Navigation Views)
+### 9. Mobile-First Responsive Terminal UI (21 Navigation Views)
 - **Overview**: Terminal summary, market counts, active signals, top tokens.
 - **Launches**: Fresh launchpad streams with filterable launchpads (Pump.fun, Raydium, Meteora).
 - **Trending**: Tokens sorted by 1h volume, price momentum, and market cap.
-- **Wallets**: Wallet & Creator Intelligence Investigator (cross-token history and reputation).
+- **Opportunity Desk**: Latest evidence-based scenarios, no-trade calls and calibration status.
+- **Wallets**: Wallet Intelligence Investigator (cross-token history and reputation).
+- **Creators**: Creator attribution, launch outcomes, funding edges and limitations.
 - **Narratives**: Emerging meme themes, novelty, persistence, and cross-platform spread.
 - **Risk**: Contract audit scorecard, honeypot detection, LP burns, and whale concentration.
 - **Breakouts**: Real-time breakout scanner and active signal feed.
@@ -105,6 +115,8 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
   - `0002_atomic_paper_trades.sql`: Atomic positions and portfolios.
   - `0003_enhanced_radar.sql`: Launchpads, LP burns, holders, provider health.
   - `0004_wallet_intelligence_and_backtesting.sql`: Creators, wallets, relationships, breakout signals, backtest runs, backtest trades, live transactions.
+  - `0005_paper_sessions_and_intel.sql` through `0009_x_early_intelligence.sql`: sessions, PnL, multi-source discovery, performance/journal/risk controls, X early intelligence.
+  - `0010_foundation_evidence_graph.sql`: creator resolution, funding edges, launch outcomes, opportunity assessments, outcome labels and provider health history.
 
 ---
 
@@ -116,7 +128,7 @@ Requires Node.js 20+ and npm.
 # 1. Install dependencies across monorepo
 npm install
 
-# 2. Run automated test suites (18 tests passing across shared and worker)
+# 2. Run automated test suites (shared + worker, including real SQLite migration and service integration tests)
 npm test
 
 # 3. Typecheck all workspaces (shared, web, worker)
@@ -146,7 +158,15 @@ npm run dev
 - `GET /api/tokens/:mint` — Detailed token inspection (snapshots, security scorecard, matched narratives)
 - `GET /api/tokens/:mint/holders` — Top beneficial holders snapshot
 - `GET /api/tokens/:mint/clusters` — Wallet relationship clusters for a token
-- `GET /api/creators/:address` — Creator profile, past launches, and reputation score
+- `GET /api/tokens/:mint/creator` — Stored creator resolution, dossier and funding edges
+- `POST /api/tokens/:mint/resolve-creator` — Resolve creator from mint initialization (admin/internal)
+- `GET /api/tokens/:mint/opportunity` — Latest stored opportunity assessment
+- `POST /api/tokens/:mint/opportunity` — Recompute an opportunity assessment (admin/internal)
+- `GET /api/opportunities` — Latest opportunity assessment per token
+- `GET /api/outcomes?mint=...` — Forward outcome labels for a token
+- `GET /api/outcomes/summary` — Calibration readiness summary
+- `GET /api/creators/:address` — Creator profile, dossier, launch outcomes and funding edges
+- `POST /api/creators/:address/trace` — Bounded funding trace (admin/internal)
 - `GET /api/wallets/:address` — Cross-token wallet involvement history and relationships
 - `GET /api/narratives` — Trending meme narratives and scores
 - `GET /api/alerts` — Real-time alerts feed
@@ -162,16 +182,19 @@ npm run dev
 
 ### Paper Trading & Simulation
 - `GET /api/portfolio` — Paper-trading portfolio and performance statistics
+- `GET /api/paper/sessions` — List independent paper sessions
+- `POST /api/paper/sessions` — Create an independent paper session
+- `POST /api/paper/sessions/:id/archive` — Archive a paper session
 - `POST /api/portfolio/reset` — Reset virtual bankroll
 - `POST /api/paper/buy` — Execute simulated buy
 - `POST /api/paper/sell` — Execute simulated sell
 
 ### Live Swaps (Phantom + Jupiter v6)
 - `GET /api/swap/quote` — Jupiter v6 aggregator swap quote
-- `POST /api/swap/transaction` — Build serialized VersionedTransaction for Phantom signing
-- `POST /api/swap/track` — Record live swap execution in database
+- `POST /api/swap/transaction` — Build serialized VersionedTransaction for Phantom signing (disabled unless `LIVE_TRADING_ENABLED=true`, with max SOL, price-impact and slippage guards)
+- `POST /api/swap/track` — Record live swap execution (requires explicit live-trading enablement)
 - `GET /api/swap/history` — Query live swap transaction history
 - `GET /api/swap/confirm/:signature` — On-chain RPC transaction confirmation status
 
 ### Infrastructure
-- `GET /api/providers` — Real-time provider health matrix (DEX Screener, Solana RPC, PumpPortal, Reddit, RSS, Telegram, X, TikTok)
+- `GET /api/providers` — Real-time provider health matrix (DEX Screener, GeckoTerminal, Solana RPC, PumpPortal, Reddit, RSS, Telegram, X, TikTok) and provider-health history

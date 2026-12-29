@@ -1,4 +1,4 @@
-import type { Env } from "../types";
+import type { Env } from "../types.ts";
 import { detectBreakoutSignals, type BreakoutSignal } from "@radar/shared";
 
 const id = () => crypto.randomUUID();
