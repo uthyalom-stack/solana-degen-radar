@@ -75,7 +75,7 @@ export class OutcomeService {
     const eligible = `c.status NOT IN ('never_tradable_confirmed','abandoned_observed')
       AND (c.next_evaluation_at IS NULL OR c.next_evaluation_at<=?)`;
     const afterCursor = await db.prepare(
-      `SELECT c.mint,c.status,c.first_seen_at,c.last_evaluated_at
+      `SELECT c.mint,c.status,c.first_seen_at,c.last_evaluated_at,c.selected_entry_snapshot_ids_json
        FROM outcome_cohort_tokens c WHERE ${eligible} AND c.mint>?
        ORDER BY c.mint LIMIT ?`,
     ).bind(stamp,lastMint,limitTokens).all<any>();
@@ -137,7 +137,23 @@ export class OutcomeService {
         continue;
       }
 
-      const candidates = this.pickEntrySnapshots(validRows, entriesPerMint);
+      let selectedEntryIds: string[] = [];
+      try {
+        const parsed = JSON.parse(cohortRow.selected_entry_snapshot_ids_json || "[]");
+        if (Array.isArray(parsed)) selectedEntryIds = parsed.filter((value): value is string => typeof value === "string");
+      } catch { selectedEntryIds = []; }
+      let candidates: Snapshot[];
+      if (selectedEntryIds.length) {
+        const byId = new Map(validRows.map(snapshot => [snapshot.id,snapshot]));
+        candidates = selectedEntryIds.map(id => byId.get(id)).filter((row): row is Snapshot => Boolean(row));
+      } else {
+        // Freeze the entry sample for this mint. Later snapshots can improve the
+        // label of these entries but cannot silently move the cohort's entry points.
+        candidates = this.pickEntrySnapshots(validRows, entriesPerMint);
+        await db.prepare(
+          "UPDATE outcome_cohort_tokens SET selected_entry_snapshot_ids_json=? WHERE mint=?",
+        ).bind(JSON.stringify(candidates.map(snapshot => snapshot.id)),mint).run();
+      }
       let tokenHasPendingHorizon = false;
       const completedHorizons = new Set<string>();
       for (const entry of candidates) {
