@@ -1014,7 +1014,7 @@ export default function Home() {
           slippageBps: slippageToleranceBps,
         }),
       });
-      setMessage(`Backtest "${result.name}" complete: ${result.winRatePct}% win rate, ${result.totalReturnPct}% ROI across ${result.totalTrades} historical trades!`);
+      setMessage(`Snapshot replay "${result.name}" saved: ${result.totalTrades} trades, ${result.winRatePct}% win rate, ${result.totalReturnPct}% return. This is not execution-validated performance.`);
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to run backtest");
@@ -1046,6 +1046,22 @@ export default function Home() {
 
   const cash = portfolio?.cash_balance ?? overview?.portfolio?.cash_balance ?? 100;
   const equity = portfolio?.total_equity_usd ?? overview?.portfolio?.total_equity_usd ?? cash;
+
+  const latestBacktestSummary = backtestRuns[0]?.summary || {};
+  const backtestSnapshotCount = Number(latestBacktestSummary.datasetSnapshotCount || 0);
+  const backtestAvailableSnapshots = Number(latestBacktestSummary.availableDatasetSnapshotCount || 0);
+  const backtestMissingSignals = Number(latestBacktestSummary.snapshotsMissingRequiredSignals || 0);
+  const backtestWasTruncated = Number(latestBacktestSummary.datasetTruncated || 0) > 0;
+  const backtestCoverageLabel = !backtestRuns.length
+    ? "Not yet run"
+    : backtestSnapshotCount > 0
+      ? (backtestWasTruncated ? "Truncated dataset" : backtestSnapshotCount.toLocaleString() + " snapshots")
+      : "Legacy coverage unreported";
+  const backtestCoverageDetail = !backtestRuns.length
+    ? "No historical replay has been saved"
+    : backtestSnapshotCount > 0
+      ? backtestAvailableSnapshots.toLocaleString() + " deduplicated observations available · " + backtestMissingSignals.toLocaleString() + " missing required signals · price-snapshot replay only"
+      : "Older run has no persisted dataset coverage diagnostics";
 
   const workspaceMeta: Record<string, { eyebrow: string; title: string; description: string; metrics: Array<{ label: string; value: string; detail: string }> }> = {
     overview: { eyebrow: "COMMAND CENTRE", title: "Market discovery", description: "A consolidated view of newly observed Solana assets, market momentum and risk signals.", metrics: [
@@ -1119,10 +1135,10 @@ export default function Home() {
       { label: "Critical", value: String(alerts.filter(a => a.severity === "critical").length), detail: "Highest severity" },
       { label: "Warnings", value: String(alerts.filter(a => a.severity === "warning").length), detail: "Require review" },
     ] },
-    backtesting: { eyebrow: "ANALYTICS / VALIDATION", title: "Strategy research lab", description: "Evaluate strategies against recorded historical snapshots. Results depend on data coverage and must not be treated as a forecast.", metrics: [
+    backtesting: { eyebrow: "ANALYTICS / VALIDATION", title: "Strategy research lab", description: "These are chronological price-snapshot replays, not execution-grade backtests or forecasts. Missing signals and incomplete market/route history can materially change results.", metrics: [
       { label: "Backtest runs", value: String(backtestRuns.length), detail: "Stored strategy runs" },
       { label: "Historical trades", value: String(backtestRuns.reduce((n, r) => n + Number(r.total_trades || 0), 0)), detail: "Across returned runs" },
-      { label: "Data coverage", value: backtestRuns.length ? "Available" : "Not yet run", detail: "Historical result set" },
+      { label: "Data coverage", value: backtestCoverageLabel, detail: backtestCoverageDetail },
     ] },
     providers: { eyebrow: "SYSTEM / CONNECTIVITY", title: "Provider operations", description: "Check configured data providers and their reported health. Unconfigured or unknown providers are not considered healthy.", metrics: [
       { label: "Providers", value: String(providersHealth.length), detail: "Returned provider records" },
