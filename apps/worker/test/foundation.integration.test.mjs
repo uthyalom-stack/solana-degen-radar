@@ -548,6 +548,7 @@ test("worker API exposes health, token, session and creator routes", async () =>
     "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='token' AND entity_id=? AND evidence_family='social'",
   ).bind(MINT).first();
   assert.equal(socialEvidenceFirst.n, 1);
+  await new Promise(resolve => setTimeout(resolve, 3));
   assert.equal((await socialIngest()).status, 201);
   const socialEvidenceRepeated = await db.prepare(
     "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_type='token' AND entity_id=? AND evidence_family='social'",
