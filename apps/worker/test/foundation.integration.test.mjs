@@ -876,6 +876,25 @@ test("worker API exposes health, token, session and creator routes", async () =>
   ).bind(socialEvent.sourceId).first();
   assert.equal(postEvidenceRepeated.n, 2, "each provider poll is retained as a separate observed-time snapshot");
 
+  const narrativeOnlyPost = {
+    source: "reddit:r/solana",
+    sourceId: "reddit-no-mint-ledger-test",
+    text: "A broad Solana meme narrative discussion without a token contract address.",
+    observedAt: new Date(Date.now() - 30_000).toISOString(),
+    metrics: { upvotes: 7, comments: 3, engagement: 13 },
+  };
+  const narrativeOnlyResponse = await worker.fetch(new Request("https://radar.test/api/social/ingest", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-radar-secret": "test-social-secret" },
+    body: JSON.stringify({ events: [narrativeOnlyPost] }),
+  }), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(narrativeOnlyResponse.status, 201);
+  const narrativeOnlyEvidence = await db.prepare(
+    "SELECT provider,payload_json FROM evidence_events WHERE entity_type='social_post' AND entity_id=?",
+  ).bind(narrativeOnlyPost.sourceId).first();
+  assert.equal(narrativeOnlyEvidence.provider, "reddit");
+  assert.deepEqual(JSON.parse(narrativeOnlyEvidence.payload_json).exactMintMatches, []);
+
   const tokens = await worker.fetch(new Request("https://radar.test/api/tokens"), testEnv, { waitUntil() {}, passThroughOnException() {} });
   assert.equal(tokens.status, 200);
   const tokenRows = await tokens.json();
