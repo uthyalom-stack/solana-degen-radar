@@ -14,6 +14,8 @@ import { OutcomeService } from "../src/intelligence/outcome-service.ts";
 import { OpportunityService } from "../src/intelligence/opportunity-service.ts";
 import { HistoricalFeatureReconstructionService } from "../src/intelligence/historical-feature-reconstruction.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
+import { getProviderConfigurationStatus } from "../src/provider-configuration.ts";
+
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
 
@@ -127,6 +129,36 @@ async function insertSnapshot(db, mint, observedAt, priceUsd, liquidityUsd, extr
     }),
   ).run();
 }
+
+test("provider configuration diagnostics never claim live health from credentials alone", () => {
+  const defaults = getProviderConfigurationStatus({});
+  assert.equal(defaults.socialProviders.reddit.configured, false);
+  assert.equal(defaults.socialProviders.reddit.status, "default_user_agent_unverified");
+  assert.equal(defaults.marketProviders.dexscreener.status, "public_endpoint_unverified");
+  assert.equal(defaults.marketProviders.jupiterSwap.status, "public_endpoint_unverified");
+
+  const configured = getProviderConfigurationStatus({
+    REDDIT_USER_AGENT: "Radar/1.0 contact@example.invalid",
+    X_BEARER_TOKEN: "test-token",
+    TELEGRAM_BOT_TOKEN: "test-token",
+    PUMPPORTAL_API_KEY: "test-key",
+    SOCIAL_RSS_FEEDS: "https://example.invalid/feed.xml",
+  });
+  assert.equal(configured.socialProviders.reddit.status, "configured_unverified");
+  assert.equal(configured.socialProviders.xTwitter.status, "bearer_configured_unverified");
+  assert.equal(configured.socialProviders.telegram.configured, false, "Telegram requires both a bot token and chat ID");
+  assert.equal(configured.marketProviders.pumpPortal.status, "credential_configured_unverified");
+  assert.equal(configured.socialProviders.rss.status, "custom_feeds_unverified");
+
+  const telegramReady = getProviderConfigurationStatus({
+    TELEGRAM_BOT_TOKEN: "test-token",
+    TELEGRAM_CHAT_ID: "-100123",
+    TELEGRAM_WEBHOOK_SECRET: "test-secret",
+  });
+  assert.equal(telegramReady.socialProviders.telegram.configured, true);
+  assert.equal(telegramReady.socialProviders.telegram.status, "credentials_configured_unverified");
+  assert.equal(telegramReady.socialProviders.telegram.webhookConfigured, true);
+});
 
 test("all migrations apply in order and create the foundation evidence schema", async () => {
   const db = createDatabase();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import SpotifyPlayer from "../components/spotify-player";
 import PerformanceWorkspace from "../components/performance-workspace";
@@ -376,6 +376,10 @@ export default function Home() {
   const [swapExecuting, setSwapExecuting] = useState(false);
   const [txSignature, setTxSignature] = useState<string | null>(null);
   const [txStatus, setTxStatus] = useState<string | null>(null);
+  // Generation invalidates asynchronous wallet work after account changes/disconnects.
+  const walletGenerationRef = useRef(0);
+  const walletProviderRef = useRef<any>(null);
+  const walletAccountHandlerRef = useRef<((publicKey: any) => void) | null>(null);
 
   // Backtest Strategy Form
   const [btName, setBtName] = useState("Momentum Surge Strategy");
@@ -459,39 +463,62 @@ export default function Home() {
 
   // Connect Phantom Wallet
   async function connectPhantom() {
+    const provider = (window as any).phantom?.solana || (window as any).solana;
+    if (!provider || !provider.isPhantom) {
+      window.open("https://phantom.app/", "_blank");
+      setError("Phantom wallet extension not detected. Please install Phantom from phantom.app");
+      return;
+    }
+
+    const generation = ++walletGenerationRef.current;
     try {
-      const provider = (window as any).phantom?.solana || (window as any).solana;
-      if (!provider || !provider.isPhantom) {
-        window.open("https://phantom.app/", "_blank");
-        setError("Phantom wallet extension not detected. Please install Phantom from phantom.app");
-        return;
+      const resp = await provider.connect();
+      if (generation !== walletGenerationRef.current) return;
+
+      const previousProvider = walletProviderRef.current;
+      const previousHandler = walletAccountHandlerRef.current;
+      if (previousProvider && previousHandler) {
+        previousProvider.removeListener?.("accountChanged", previousHandler);
+        previousProvider.off?.("accountChanged", previousHandler);
       }
 
-      const resp = await provider.connect();
       const addr = resp.publicKey.toString();
-      setPhantomAddress(addr);
-
-      // Listen for account changes
-      provider.on("accountChanged", (publicKey: any) => {
+      walletProviderRef.current = provider;
+      const accountChanged = (publicKey: any) => {
+        const nextGeneration = ++walletGenerationRef.current;
         setLiveQuote(null);
+        setTxSignature(null);
         setTxStatus(null);
         if (publicKey) {
-          setPhantomAddress(publicKey.toString());
-          void fetchSolBalance(publicKey.toString());
+          const nextAddress = publicKey.toString();
+          setPhantomAddress(nextAddress);
+          void fetchSolBalance(nextAddress, nextGeneration);
         } else {
+          walletProviderRef.current = null;
+          walletAccountHandlerRef.current = null;
           setPhantomAddress(null);
           setSolBalance(null);
         }
-      });
+      };
+      walletAccountHandlerRef.current = accountChanged;
+      provider.on("accountChanged", accountChanged);
 
-      await fetchSolBalance(addr);
-      setMessage(`Connected Phantom: ${addr.slice(0, 4)}...${addr.slice(-4)}`);
+      setLiveQuote(null);
+      setTxSignature(null);
+      setTxStatus(null);
+      setPhantomAddress(addr);
+      await fetchSolBalance(addr, generation);
+      if (generation === walletGenerationRef.current) {
+        setMessage(`Connected Phantom: ${addr.slice(0, 4)}...${addr.slice(-4)}`);
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to connect Phantom wallet");
+      if (generation === walletGenerationRef.current) {
+        setError(e instanceof Error ? e.message : "Failed to connect Phantom wallet");
+      }
     }
   }
 
-  async function fetchSolBalance(addr: string) {
+  async function fetchSolBalance(addr: string, generation = walletGenerationRef.current) {
     try {
       const rpcRes = await fetch(customRpcUrl || "https://solana-rpc.publicnode.com", {
         method: "POST",
@@ -503,23 +530,51 @@ export default function Home() {
           params: [addr, { commitment: "confirmed" }],
         }),
       });
+      if (!rpcRes.ok) throw new Error(`Balance RPC failed (${rpcRes.status})`);
       const rpcData: any = await rpcRes.json();
+      if (rpcData?.error) throw new Error("Balance RPC returned an error");
       const lamports = rpcData?.result?.value;
-      if (lamports != null) setSolBalance(lamports / 1_000_000_000);
+      if (generation === walletGenerationRef.current) {
+        setSolBalance(lamports != null ? lamports / 1_000_000_000 : null);
+      }
     } catch {
-      setSolBalance(null);
+      if (generation === walletGenerationRef.current) setSolBalance(null);
     }
   }
 
   function disconnectPhantom() {
+    ++walletGenerationRef.current;
+    const provider = walletProviderRef.current || (window as any).phantom?.solana || (window as any).solana;
+    const handler = walletAccountHandlerRef.current;
+    if (provider && handler) {
+      provider.removeListener?.("accountChanged", handler);
+      provider.off?.("accountChanged", handler);
+    }
+    walletProviderRef.current = null;
+    walletAccountHandlerRef.current = null;
     try {
-      const provider = (window as any).phantom?.solana || (window as any).solana;
-      if (provider) provider.disconnect();
+      if (provider) void provider.disconnect();
     } catch {}
     setPhantomAddress(null);
     setSolBalance(null);
+    setLiveQuote(null);
+    setTxSignature(null);
+    setTxStatus(null);
+    setSwapExecuting(false);
     setMessage("Phantom wallet disconnected");
   }
+
+  useEffect(() => () => {
+    ++walletGenerationRef.current;
+    const provider = walletProviderRef.current;
+    const handler = walletAccountHandlerRef.current;
+    if (provider && handler) {
+      provider.removeListener?.("accountChanged", handler);
+      provider.off?.("accountChanged", handler);
+    }
+    walletProviderRef.current = null;
+    walletAccountHandlerRef.current = null;
+  }, []);
 
   async function action(label: string, fn: () => Promise<unknown>) {
     setBusy(true);
@@ -730,77 +785,100 @@ export default function Home() {
   // Execute Direct in-dashboard Swap with Phantom
   async function executeDirectSwap() {
     if (!phantomAddress || !liveQuote || !liveSwapMint) return;
+    const signerAddress = phantomAddress;
+    const operationGeneration = walletGenerationRef.current;
+    const quote = liveQuote;
+    const inputAmount = Number(liveSwapAmount);
+    const operationSlippageBps = slippageToleranceBps;
+    const provider = walletProviderRef.current || (window as any).phantom?.solana || (window as any).solana;
+    if (!provider || !provider.publicKey || provider.publicKey.toString() !== signerAddress) {
+      setError("The connected Phantom account changed. Reconnect the intended wallet and request a fresh quote.");
+      setLiveQuote(null);
+      return;
+    }
+
     setSwapExecuting(true);
     setError("");
     setMessage("Preparing swap transaction...");
     try {
-      // 1. Obtain serialized VersionedTransaction from Jupiter v6
       const { swapTransaction } = await apiRequest<{ swapTransaction: string }>(
         "/api/swap/transaction",
         {
           method: "POST",
           body: JSON.stringify({
-            quoteResponse: liveQuote,
-            userPublicKey: phantomAddress,
+            quoteResponse: quote,
+            userPublicKey: signerAddress,
             prioritizationFeeLamports: "auto",
           }),
         }
       );
 
-      // 2. Deserialize VersionedTransaction in browser
       const swapTransactionBuf = Uint8Array.from(atob(swapTransaction), c => c.charCodeAt(0));
       const transaction = VersionedTransaction.deserialize(swapTransactionBuf);
 
-      // 3. User explicitly approves signing and broadcasting in Phantom
-      const provider = (window as any).phantom?.solana || (window as any).solana;
+      // Re-check the signer immediately before opening Phantom's signing prompt.
+      if (
+        operationGeneration !== walletGenerationRef.current ||
+        !walletProviderRef.current ||
+        walletProviderRef.current.publicKey?.toString() !== signerAddress
+      ) {
+        throw new Error("Phantom account changed before signing. The transaction was not submitted; request a fresh quote.");
+      }
+
       setMessage("Please approve the swap transaction in your Phantom wallet...");
       const { signature } = await provider.signAndSendTransaction(transaction);
 
-      setTxSignature(signature);
-      setTxStatus("confirming");
-      setMessage(`Transaction broadcast! Signature: ${signature.slice(0, 8)}... Tracking on-chain confirmation...`);
+      if (operationGeneration === walletGenerationRef.current) {
+        setTxSignature(signature);
+        setTxStatus("confirming");
+        setMessage(`Transaction broadcast! Signature: ${signature.slice(0, 8)}... Tracking on-chain confirmation...`);
+      }
 
-      // 4. Normalize the quoted token amount with the mint's actual decimals.
-      const quotedOutputAmount = Number(liveQuote.outAmount) / (10 ** liveQuote.outputDecimals);
+      const quotedOutputAmount = Number(quote.outAmount) / (10 ** quote.outputDecimals);
       if (!Number.isFinite(quotedOutputAmount) || quotedOutputAmount <= 0) {
         throw new Error("Jupiter returned an invalid output amount; transaction was broadcast but could not be safely recorded.");
       }
 
-      // Store normalized UI amounts for both buy (SOL -> token) and sell (token -> SOL).
+      // Persist against the signer captured before the signing request, never a later account.
       await apiRequest("/api/swap/track", {
         method: "POST",
         body: JSON.stringify({
           signature,
-          walletAddress: phantomAddress,
-          inputMint: liveQuote.inputMint,
-          outputMint: liveQuote.outputMint,
-          inputAmount: Number(liveSwapAmount),
+          walletAddress: signerAddress,
+          inputMint: quote.inputMint,
+          outputMint: quote.outputMint,
+          inputAmount,
           outputAmount: quotedOutputAmount,
-          slippageBps: slippageToleranceBps,
-          priceImpactPct: liveQuote.priceImpactPct,
-          routePlan: liveQuote.routePlan,
+          slippageBps: operationSlippageBps,
+          priceImpactPct: quote.priceImpactPct,
+          routePlan: quote.routePlan,
         }),
       });
 
-      // 5. Poll for confirmation
       for (let i = 0; i < 20; i++) {
         await new Promise(r => setTimeout(r, 2000));
         const statusRes = await apiRequest<any>(`/api/swap/status/${signature}`);
         if (statusRes.status === "confirmed") {
-          setTxStatus("confirmed");
-          setMessage(`✅ Swap Confirmed on-chain! View on Solscan: https://solscan.io/tx/${signature}`);
-          await fetchSolBalance(phantomAddress);
+          if (operationGeneration === walletGenerationRef.current) {
+            setTxStatus("confirmed");
+            setMessage(`Swap confirmed on-chain. View on Solscan: https://solscan.io/tx/${signature}`);
+            await fetchSolBalance(signerAddress, operationGeneration);
+          }
           break;
         }
         if (statusRes.status === "failed") {
-          setTxStatus("failed");
-          setError(`❌ Swap transaction failed on-chain: ${JSON.stringify(statusRes.err)}`);
+          if (operationGeneration === walletGenerationRef.current) {
+            setTxStatus("failed");
+            setError(`Swap transaction failed on-chain: ${JSON.stringify(statusRes.err)}`);
+          }
           break;
         }
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Swap transaction failed");
-      setTxStatus("failed");
+      if (operationGeneration === walletGenerationRef.current) {
+        setError(e instanceof Error ? e.message : "Swap transaction failed");
+        setTxStatus("failed");
+      }
     } finally {
       setSwapExecuting(false);
     }
