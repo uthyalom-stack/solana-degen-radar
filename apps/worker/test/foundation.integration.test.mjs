@@ -526,6 +526,28 @@ test("outcome cohort cursor advances across the full token registry without star
   assert.equal(cursor.processed_batches,3);
 });
 
+test("a contemporaneous successful no-route quote marks the historical exit untradeable", async () => {
+  const db = createDatabase();
+  const base = Date.now() - 4 * 3600_000;
+  const iso = ms => new Date(ms).toISOString();
+  await insertToken(db,MINT,{firstSeenAt:iso(base)});
+  await insertSnapshot(db,MINT,iso(base),0.001,10000);
+  await insertSnapshot(db,MINT,iso(base+2*3600_000),0.0015,9000);
+  await db.prepare(
+    `INSERT INTO route_observations
+     (id,mint,provider,observed_at,route_available,input_amount_raw,output_amount_raw,price_impact_pct,route_plan_json,error_code)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+  ).bind("route-no-exit",MINT,"jupiter",iso(base+2*3600_000-60_000),0,"1000000",null,null,null,null).run();
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:10,entriesPerMint:1,horizons:["1h"]});
+  const label = await db.prepare(
+    "SELECT status,evidence_json FROM outcome_label_revisions WHERE mint=? AND horizon='1h' ORDER BY revision DESC LIMIT 1",
+  ).bind(MINT).first();
+  assert.equal(label.status,"untradeable");
+  const evidence = JSON.parse(label.evidence_json);
+  assert.equal(evidence.exitRouteObservation.status,"no_route_observed_for_test_size");
+  assert.equal(evidence.exitRouteObservation.routeAvailable,false);
+});
+
 test("calibration research split counts independent mints once and keeps approval withheld", async () => {
   const db = createDatabase();
   const base = Date.parse("2026-01-01T00:00:00.000Z");
