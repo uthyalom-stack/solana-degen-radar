@@ -237,9 +237,9 @@ export class OpportunityService {
       evidenceType: "normalized_feature_input",
       provider: "radar_assessment_engine",
       sourceRecordId: assessmentId,
-      sourceEventAt: latest?.observed_at || null,
+      sourceEventAt: null,
       observedAt: assessment.generatedAt,
-      payload: evidencePayload,
+      payload: { ...evidencePayload, marketSnapshotObservedAt: latest?.observed_at || null },
       schemaVersion: "1",
       parserVersion: "opportunity-v1",
       qualityStatus: latest ? "partial" : "unavailable",
@@ -251,6 +251,7 @@ export class OpportunityService {
     });
     const featureValues = {
       ...evidencePayload,
+      marketSnapshotObservedAt: latest?.observed_at || null,
       riskScore: risk.score,
       momentumScore: latest?.momentum_score == null ? null : Number(latest.momentum_score),
       verdict: assessment.verdict,
