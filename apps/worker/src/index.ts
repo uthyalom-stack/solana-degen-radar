@@ -14,6 +14,7 @@ import { RssNewsAdapter } from "./adapters/rss.ts";
 import { TelegramAdapter } from "./adapters/telegram.ts";
 import { TikTokAdapter } from "./adapters/tiktok.ts";
 import { XAdapter } from "./adapters/x.ts";
+import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
 import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
