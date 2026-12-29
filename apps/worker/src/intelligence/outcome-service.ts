@@ -538,7 +538,7 @@ export class OutcomeService {
       Date.parse(row.source_cutoff_at) <= Date.parse(row.assessment_at)
     );
     const coveragePct = totalDistinct ? this.round((n / totalDistinct) * 100) : 0;
-    const enoughIndependentMints = n >= 100 && trainCount >= 50 && calibrationCount >= 20 && testCount >= 30;
+    const enoughIndependentMints = n >= 100 && trainCount >= 50 && calibrationCount >= 20 && testCount >= 30 && coveragePct >= 70;
     const status = leakageChecksPassed ? "research_only" : "rejected";
     const generatedAt = now();
     const limitations = [
@@ -546,7 +546,7 @@ export class OutcomeService {
       "One independent sample per mint is retained; multiple entries and horizons from the same mint are not counted as independent tokens.",
       "Only mints with a matching point-in-time feature snapshot before the outcome entry are eligible.",
       "Manual review, leakage audit, coverage review and out-of-sample calibration metrics are still required before approval.",
-      ...(!enoughIndependentMints ? ["The independent-mint sample does not meet the minimum 50/20/30 chronological split and 100-mint gate."] : []),
+      ...(!enoughIndependentMints ? ["The sample does not meet the 100-distinct-mint, 50/20/30 chronological split and 70% point-in-time feature coverage gates."] : []),
     ];
     const reportId = uid();
     await db.prepare(
@@ -622,7 +622,7 @@ export class OutcomeService {
       `SELECT * FROM calibration_reports WHERE status='approved'
        AND leakage_checks_passed=1 AND chronological_split_passed=1
        AND train_mint_count>=50 AND calibration_mint_count>=20 AND test_mint_count>=30
-       AND distinct_mint_count>=100
+       AND distinct_mint_count>=100 AND coverage_pct>=70
        ORDER BY generated_at DESC LIMIT 1`,
     ).first<any>();
     return {
