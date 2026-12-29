@@ -154,6 +154,9 @@ export class EvidenceLedger {
         if (Date.parse(row.observed_at) > Date.parse(sourceCutoffAt)) {
           throw new Error("Feature snapshot cannot reference evidence observed after its source cutoff");
         }
+        if (row.source_event_at && Date.parse(row.source_event_at) > Date.parse(sourceCutoffAt)) {
+          throw new Error("Feature snapshot cannot reference evidence whose source event is after its source cutoff");
+        }
       }
     }
     const featureValuesJson = stableJson(input.featureValues);
