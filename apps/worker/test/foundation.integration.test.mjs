@@ -498,6 +498,9 @@ test("explicit cohort terminal dispositions require sourced evidence", async () 
     "SELECT COUNT(*) AS n FROM evidence_events WHERE entity_id=? AND evidence_family='cohort_disposition'",
   ).bind(MINT).first();
   assert.equal(evidence.n, 1);
+  await OutcomeService.computeOutcomeLabels(db,{limitTokens:10});
+  const rechecked = await db.prepare("SELECT status FROM outcome_cohort_tokens WHERE mint=?").bind(MINT).first();
+  assert.equal(rechecked.status,"awaiting_market_observation","a point-in-time no-route observation must not permanently exclude a token");
 });
 
 test("forward outcome labels use observed snapshots and mark missing future data", async () => {
