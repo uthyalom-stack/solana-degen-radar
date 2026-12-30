@@ -6,6 +6,7 @@ import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
 import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
+import { DexScreenerClient } from "../src/discovery/dexscreener.ts";
 import { derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
@@ -23,6 +24,33 @@ import {
   formatUsd,
   shortenAddress,
 } from "@radar/shared";
+
+test("SOL/USD conversion falls back to a public spot quote when DEX pair data is unavailable", async () => {
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async input => {
+    const url = String(input);
+    requested.push(url);
+    if (url.startsWith("https://dex.example/")) {
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === "https://api.coinbase.com/v2/prices/SOL-USD/spot") {
+      return new Response(JSON.stringify({ data: { amount: "123.45" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    throw new Error(`Unexpected provider request: ${url}`);
+  };
+  try {
+    const client = new DexScreenerClient({ DEXSCREENER_BASE_URL: "https://dex.example" });
+    assert.equal(await client.getSolPriceUsd(), 123.45);
+    assert.ok(requested.some(url => url.startsWith("https://dex.example/tokens/v1/solana/")));
+    assert.ok(requested.includes("https://api.coinbase.com/v2/prices/SOL-USD/spot"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("PumpFunDiscovery accurately classifies launchpads", () => {
   assert.equal(PumpFunDiscovery.identifyLaunchpad({ dexId: "pumpfun", url: "https://pump.fun/coin/123" }), "pumpfun");
