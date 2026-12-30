@@ -25,6 +25,11 @@ interface PnlCard {
   portfolioSummary?: any;
 }
 
+const formatPrice = (value?: number | null) => {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  return `${Number(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
+};
+
 export default function VerifyPnlPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const [card, setCard] = useState<PnlCard | null>(null);
