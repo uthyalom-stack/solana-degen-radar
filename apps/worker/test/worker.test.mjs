@@ -269,10 +269,10 @@ test("wallet cross-token history paginates globally and reports retained evidenc
         bind(...values) { call.values = values; return this; },
         async first() {
           if (call.sql.includes("FROM wallets WHERE")) return { address: "wallet-1" };
-          return { activity_rows: 12, holder_snapshot_rows: 4, creator_launch_rows: 2 };
+          return { activity_rows: 12, holder_snapshot_rows: 4, creator_launch_rows: 2, token_transfer_rows: 0, native_transfer_rows: 0 };
         },
         async all() {
-          if (call.sql.includes("wallet_relationships")) return { results: [] };
+          if (call.sql.includes("wallet_relationships") || call.sql.includes("wallet_token_transfer_observations") || call.sql.includes("wallet_native_transfer_observations")) return { results: [] };
           return { results: [
             { evidence_id: "a", mint: "mint-a", activity_type: "buy", observed_at: "2026-12-30T08:00:00.000Z", symbol: "AAA", name: "Alpha", price_usd: "0.01", liquidity_usd: "5000", risk_score: 20, launch_outcome: null, outcome_basis: null },
             { evidence_id: "b", mint: "mint-b", activity_type: "large_holder", observed_at: "2026-12-29T08:00:00.000Z", symbol: "BBB", name: "Beta", price_usd: null, liquidity_usd: null, risk_score: null, launch_outcome: null, outcome_basis: null },
@@ -286,8 +286,8 @@ test("wallet cross-token history paginates globally and reports retained evidenc
   assert.equal(result.tokensInvolved[0].mint, "mint-a");
   assert.deepEqual(result.pagination, { limit: 1, offset: 0, returned: 1, hasMore: true, nextOffset: 1 });
   assert.deepEqual(result.coverage, {
-    activityRows: 12, holderSnapshotRows: 4, creatorLaunchRows: 2,
-    note: "Counts describe retained database records, not complete on-chain history. Holder membership is limited to stored top-holder snapshots; missing records must not be interpreted as no activity.",
+    activityRows: 12, holderSnapshotRows: 4, creatorLaunchRows: 2, tokenTransferRows: 0, nativeTransferRows: 0,
+    note: "Counts describe retained database records, not complete on-chain history. SPL values are net owner+mint transaction balance changes; native transfers include only parsed System Program transfers. Missing records must not be interpreted as no activity.",
   });
   const historyQuery = calls.find(call => call.sql.includes("SELECT * FROM ("));
   assert.ok(historyQuery);
