@@ -378,6 +378,78 @@ async function runMarketScan(env: Env) {
         const token = pair.baseToken!;
         const observed = now();
         const launchpad = PumpFunDiscovery.identifyLaunchpad(pair);
+        const momentum = scoreMomentum({
+          priceChange1h: num(pair.priceChange?.h1),
+          volume1h: num(pair.volume?.h1),
+          liquidity: num(pair.liquidity?.usd),
+          buys1h: num(pair.txns?.h1?.buys),
+          sells1h: num(pair.txns?.h1?.sells),
+        });
+
+        // Persist the basic token and market snapshot before optional, slower
+        // security/creator enrichment. A slow upstream must not leave the UI
+        // without the market cap and price already returned by DEX Screener.
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO tokens (mint,name,symbol,first_seen_at,source,launchpad,metadata_json)
+           VALUES (?,?,?,?,?,?,?)`,
+        ).bind(
+          mint, token.name || null, token.symbol || null, observed,
+          geckoByMint.has(mint) && !dexObservedMints.has(mint) ? "geckoterminal" : "dexscreener",
+          launchpad,
+          JSON.stringify({ dexId: pair.dexId, url: pair.url, pairAddress: pair.pairAddress, marketDataSource: "dexscreener_pair" }),
+        ).run();
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO token_snapshots
+             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,fdv_usd,momentum_score,txns_5m_json,raw_json)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ).bind(
+          `snap:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
+          mint,
+          pair.pairAddress || "unknown",
+          observed,
+          num(pair.priceUsd),
+          num(pair.liquidity?.usd),
+          num(pair.volume?.m5),
+          num(pair.volume?.h1),
+          num(pair.marketCap),
+          num(pair.fdv),
+          momentum,
+          JSON.stringify(pair.txns?.m5 || {}),
+          JSON.stringify({ ...pair, marketDataSource: "dexscreener_pair" }),
+        ).run();
+        const marketProvider = pair.url?.includes("geckoterminal.com") ? "geckoterminal" : "dexscreener";
+        const marketSourceEventAt = pair.pairCreatedAt != null && Number.isFinite(Number(pair.pairCreatedAt))
+          ? new Date(Number(pair.pairCreatedAt)).toISOString()
+          : null;
+        await EvidenceLedger.record(env.DB, {
+          entityType: "token",
+          entityId: mint,
+          evidenceFamily: "market",
+          evidenceType: "token_market_snapshot",
+          provider: marketProvider,
+          sourceRecordId: pair.pairAddress || null,
+          sourceEventAt: marketSourceEventAt,
+          observedAt: observed,
+          payload: {
+            pairAddress: pair.pairAddress || null,
+            dexId: pair.dexId || null,
+            priceUsd: num(pair.priceUsd),
+            liquidityUsd: num(pair.liquidity?.usd),
+            volume5mUsd: num(pair.volume?.m5),
+            volume1hUsd: num(pair.volume?.h1),
+            marketCapUsd: num(pair.marketCap),
+            fdvUsd: num(pair.fdv),
+            priceChange: pair.priceChange || null,
+            transactions: pair.txns || null,
+            pairCreatedAt: marketSourceEventAt,
+          },
+          schemaVersion: "1",
+          parserVersion: marketProvider === "geckoterminal" ? "geckoterminal-pair-v1" : "dexscreener-pair-v1",
+          qualityStatus: "observed",
+          confidenceClass: "moderate",
+          confidenceReason: "Provider market-pair observation persisted by the scheduled market scanner; provider response is observed data, not independently verified execution liquidity.",
+          idempotencyKey: `market:${marketProvider}:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
+        });
 
         // Fetch on-chain security metrics for top candidates
         let mintSecurity: { mintAuthority: boolean | null; freezeAuthority: boolean | null; initialized: boolean | null; tokenProgram?: string; transferFeePercent?: number | null; hasTransferHook?: boolean } | null = null;
@@ -655,14 +727,6 @@ async function runMarketScan(env: Env) {
           },
           observed
         );
-
-        const momentum = scoreMomentum({
-          priceChange1h: num(pair.priceChange?.h1),
-          volume1h: num(pair.volume?.h1),
-          liquidity: num(pair.liquidity?.usd),
-          buys1h: num(pair.txns?.h1?.buys),
-          sells1h: num(pair.txns?.h1?.sells),
-        });
 
         // Insert or update token record
         await env.DB.prepare(
