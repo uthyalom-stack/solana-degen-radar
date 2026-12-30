@@ -22,6 +22,7 @@ import { AiAnalystService } from "../src/intelligence/ai-analyst.ts";
 import { backfillWalletTransferHistory } from "../src/intelligence/wallet-backfill.ts";
 import { KnowledgeBaseService } from "../src/intelligence/knowledge-base.ts";
 import { recordOperationalError } from "../src/observability.ts";
+import { getScheduledJobNames } from "../src/schedule-policy.ts";
 
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -2030,4 +2031,32 @@ test("operational errors are persisted with bounded fields and retrievable metad
   assert.equal(rows.results[0].name, "DatabaseError");
   assert.equal(rows.results[0].route, "GET /api/status");
   assert.deepEqual(JSON.parse(rows.results[0].metadata_json), { requestId: "request-123", stage: "test" });
+});
+
+test("scheduled job policy keeps core discovery frequent and staggers expensive work", () => {
+  const atFive = getScheduledJobNames(new Date("2026-12-30T12:05:00.000Z"));
+  assert.deepEqual(atFive, [
+    "pumpportal-stream-start",
+    "market-discovery-solana",
+    "social-intelligence-scan",
+    "pending-alert-dispatch",
+  ]);
+
+  const atFifteen = getScheduledJobNames(new Date("2026-12-30T12:15:00.000Z"));
+  assert.ok(atFifteen.includes("multi-source-discovery"));
+  assert.ok(atFifteen.includes("direct-pool-discovery"));
+  assert.ok(!atFifteen.includes("pool-ohlcv-collection"));
+
+  const atTwenty = getScheduledJobNames(new Date("2026-12-30T12:20:00.000Z"));
+  assert.deepEqual(atTwenty, [
+    "pumpportal-stream-start",
+    "market-discovery-solana",
+    "social-intelligence-scan",
+    "pending-alert-dispatch",
+    "pool-ohlcv-collection",
+  ]);
+
+  const atForty = getScheduledJobNames(new Date("2026-12-30T12:40:00.000Z"));
+  assert.ok(atForty.includes("historical-feature-reconstruction"));
+  assert.ok(!atForty.includes("pool-ohlcv-collection"));
 });
