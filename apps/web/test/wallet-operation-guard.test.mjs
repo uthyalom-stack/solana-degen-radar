@@ -27,3 +27,17 @@ test("wallet signer token rejects mismatched active signer and disconnect", () =
   assert.equal(guard.isSignerCurrent(operation, null), false);
   assert.throws(() => guard.captureSigner(""), /Invalid wallet signer address/);
 });
+
+
+test("wallet signer lock stays held across account invalidation until signing operation settles", () => {
+  const guard = new WalletOperationGuard();
+  assert.equal(guard.beginSigning(), true);
+  assert.equal(guard.beginSigning(), false);
+  guard.invalidate();
+  assert.equal(guard.isSigning, true);
+  assert.equal(guard.beginSigning(), false);
+  guard.endSigning();
+  assert.equal(guard.isSigning, false);
+  assert.equal(guard.beginSigning(), true);
+  guard.endSigning();
+});
