@@ -74,7 +74,7 @@ export async function backfillWalletTransferHistory(
         ).bind(
           `wnt:${walletAddress}:${tx.signature}:${counterparty}:${direction}`,
           walletAddress, tx.signature, tx.slot, tx.blockTime, counterparty,
-          String(Math.max(0, Math.floor(transfer.lamports))), direction, observedAt,
+          transfer.lamports, direction, observedAt,
           JSON.stringify({ source: "parsed_system_transfer_instruction", confidence: "instruction_observed" }),
         ).run();
         nativeObservationsInserted += Number(result.meta?.changes || 0);
