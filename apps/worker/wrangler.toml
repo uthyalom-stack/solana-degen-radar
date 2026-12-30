@@ -61,11 +61,11 @@ new_sqlite_classes = ["PumpPortalStream"]
 # Persist API Worker invocation logs and structured console output for production diagnosis.
 [observability]
 enabled = true
-head_sampling_rate = 1
+head_sampling_rate = 0.1
 
 [observability.logs]
 enabled = true
-head_sampling_rate = 1
+head_sampling_rate = 0.1
 persist = true
 invocation_logs = true
 
