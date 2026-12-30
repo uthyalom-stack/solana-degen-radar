@@ -64,6 +64,7 @@ export async function runDirectPoolDiscovery(env: Env, options: { limitPerProgra
         : { limit, until: cursor?.latest_signature || undefined });
       if (page.error) {
         errors.push(`${programId}:${page.error}`);
+        programsWithPendingCatchup++;
         continue;
       }
       const signatures = page.signatures;
