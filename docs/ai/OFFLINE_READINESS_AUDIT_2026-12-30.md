@@ -32,7 +32,7 @@ This audit separates code that can be built and tested without Cloudflare resour
 
 The following cannot be completed offline and are intentionally not represented as passed:
 
-- Create/select the production D1 database, set the real database ID and apply every migration through 0019.
+- Create/select the production D1 database, set the real database ID and apply every migration through 0020.
 - Configure production Worker routes, dashboard origin, account bindings and secrets.
 - Verify provider credentials and actual provider health in the deployed Worker.
 - Run scheduled ingestion and historical reconstruction against real D1; measure actual data coverage and retention.
