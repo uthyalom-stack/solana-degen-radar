@@ -32,6 +32,7 @@ MAX_LIVE_SWAP_SOL = "0.1"
 MAX_PRICE_IMPACT_PCT = "5"
 SOLANA_RPC_URL = "https://solana-rpc.publicnode.com"
 SOCIAL_RSS_FEEDS = ""
+AI_DAILY_REQUEST_LIMIT = "5"
 REDDIT_USER_AGENT = "SolanaDegenRadar/1.0 (https://github.com/uthyalom-stack/solana-degen-radar)"
 X_SEARCH_QUERIES = ""
 X_TRACKED_ACCOUNTS = ""
@@ -56,3 +57,7 @@ class_name = "PumpPortalStream"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PumpPortalStream"]
+
+[ai]
+binding = "AI"
+remote = true
