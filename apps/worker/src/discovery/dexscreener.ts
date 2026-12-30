@@ -7,15 +7,23 @@ let cachedSolUsd: { price: number; expiresAt: number } | null = null;
 
 export class DexScreenerClient {
   private baseUrl: string;
+  private rateLimitedUntil = 0;
 
   constructor(env: Env) {
     this.baseUrl = (env.DEXSCREENER_BASE_URL || "https://api.dexscreener.com").replace(/\/$/, "");
   }
 
   private async get<T>(path: string): Promise<T> {
+    if (Date.now() < this.rateLimitedUntil) {
+      throw new Error("DEX Screener rate-limit circuit open; using cached and alternate market sources");
+    }
     const res = await fetchWithRetry(`${this.baseUrl}${path}`, {
       headers: { Accept: "application/json", "User-Agent": "SolanaDegenRadar/1.0" },
-    }, { provider: "dexscreener", timeoutMs: 12_000, retries: 2 });
+    }, { provider: "dexscreener", timeoutMs: 8_000, retries: 0 });
+    if (res.status === 429 || res.status === 403) {
+      this.rateLimitedUntil = Date.now() + 60_000;
+      throw new Error(`DEX Screener HTTP ${res.status} for ${path}; provider circuit opened for 60 seconds`);
+    }
     if (!res.ok) throw new Error(`DEX Screener HTTP ${res.status} for ${path}`);
     return (await res.json()) as T;
   }
