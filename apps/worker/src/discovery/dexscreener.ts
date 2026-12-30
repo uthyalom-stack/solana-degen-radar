@@ -7,15 +7,23 @@ let cachedSolUsd: { price: number; expiresAt: number } | null = null;
 
 export class DexScreenerClient {
   private baseUrl: string;
+  private rateLimitedUntil = 0;
 
   constructor(env: Env) {
     this.baseUrl = (env.DEXSCREENER_BASE_URL || "https://api.dexscreener.com").replace(/\/$/, "");
   }
 
   private async get<T>(path: string): Promise<T> {
+    if (Date.now() < this.rateLimitedUntil) {
+      throw new Error("DEX Screener rate-limit circuit open; using cached and alternate market sources");
+    }
     const res = await fetchWithRetry(`${this.baseUrl}${path}`, {
       headers: { Accept: "application/json", "User-Agent": "SolanaDegenRadar/1.0" },
-    }, { provider: "dexscreener", timeoutMs: 12_000, retries: 2 });
+    }, { provider: "dexscreener", timeoutMs: 8_000, retries: 0 });
+    if (res.status === 429 || res.status === 403) {
+      this.rateLimitedUntil = Date.now() + 60_000;
+      throw new Error(`DEX Screener HTTP ${res.status} for ${path}; provider circuit opened for 60 seconds`);
+    }
     if (!res.ok) throw new Error(`DEX Screener HTTP ${res.status} for ${path}`);
     return (await res.json()) as T;
   }
@@ -68,7 +76,25 @@ export class DexScreenerClient {
       return { price, liquidity: Number(pair.liquidity?.usd) || 0 };
     }).filter(candidate => candidate.price != null && Number.isFinite(candidate.price) && candidate.price > 0)
       .sort((a, b) => b.liquidity - a.liquidity);
-    const price = Number(candidates[0]?.price);
+    let price = Number(candidates[0]?.price);
+    if (!Number.isFinite(price) || price <= 0) {
+      // PumpPortal launch market caps are SOL-denominated. Keep their USD
+      // conversion available when DEX Screener is rate-limited or has no SOL pair.
+      try {
+        const response = await fetchWithRetry(
+          "https://api.coinbase.com/v2/prices/SOL-USD/spot",
+          { headers: { Accept: "application/json", "User-Agent": "SolanaDegenRadar/1.0" } },
+          { provider: "sol-price-fallback", timeoutMs: 8_000, retries: 0 },
+        );
+        if (response.ok) {
+          const data = await response.json() as { data?: { amount?: string } };
+          const fallbackPrice = Number(data?.data?.amount);
+          if (Number.isFinite(fallbackPrice) && fallbackPrice > 0) price = fallbackPrice;
+        }
+      } catch {
+        // The USD conversion remains explicitly unavailable if both sources fail.
+      }
+    }
     if (!Number.isFinite(price) || price <= 0) return null;
     cachedSolUsd = { price, expiresAt: Date.now() + 60_000 };
     return price;
