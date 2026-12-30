@@ -20,6 +20,7 @@ import { runDirectPoolDiscovery } from "../src/discovery/pool-discovery.ts";
 import { collectPoolOhlcv } from "../src/discovery/market-history.ts";
 import { AiAnalystService } from "../src/intelligence/ai-analyst.ts";
 import { backfillWalletTransferHistory } from "../src/intelligence/wallet-backfill.ts";
+import { KnowledgeBaseService } from "../src/intelligence/knowledge-base.ts";
 
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -1522,4 +1523,30 @@ test("wallet transfer backfill persists exact SPL deltas and native lamports wit
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test("knowledge base chunks documents, deduplicates source versions and retrieves relevant passages locally", async () => {
+  const db = createDatabase();
+  const content = [
+    "Creator funding graphs are evidence of transaction paths, not proof of common beneficial ownership.",
+    "A shared funder may be an exchange, service provider, market maker or intermediary.",
+    "Wallet clusters require multiple independent evidence families and chronological validation.",
+    "Liquidity depth and failed exits matter more than headline market capitalization.",
+  ].join("\n\n").repeat(18);
+  const first = await KnowledgeBaseService.ingest(db, {
+    title: "Wallet and creator evidence methodology", source: "local-research:wallet-methods", content,
+  });
+  const duplicate = await KnowledgeBaseService.ingest(db, {
+    title: "Wallet and creator evidence methodology", source: "local-research:wallet-methods", content,
+  });
+  const results = await KnowledgeBaseService.search(db, "creator funding beneficial ownership wallet cluster", 5);
+  assert.equal(first.inserted, true);
+  assert.ok(first.chunkCount > 1);
+  assert.equal(duplicate.inserted, false);
+  assert.equal(duplicate.documentId, first.documentId);
+  assert.ok(results.candidatesScanned > 1);
+  assert.ok(results.matches.length > 0);
+  assert.ok(results.matches[0].content.toLowerCase().includes("creator") || results.matches[0].content.toLowerCase().includes("wallet"));
+  assert.equal(results.retrievalMode, "lexical");
 });
