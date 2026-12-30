@@ -43,7 +43,7 @@ import { LiveSwapService } from "./trading/live-swap-service.ts";
 import type { Env, Pair, SocialAdapter } from "./types.ts";
 import { normalizeSessionId } from "./lib/session.ts";
 import { recordOperationalError } from "./observability.ts";
-import { getScheduledJobNames } from "./schedule-policy.ts";
+import { getScheduledJobNames, recoverStaleScannerRuns } from "./schedule-policy.ts";
 
 export { PumpPortalStream } from "./pumpportal.ts";
 
@@ -2993,6 +2993,19 @@ export default {
         const response = await pumpPortal.fetch("https://pumpportal.internal/start", { method: "POST" });
         if (!response.ok) throw new Error(`PumpPortal stream start failed: HTTP ${response.status}`);
         return response.json();
+      }],
+      ["stale-scanner-run-recovery", async () => {
+        const recovered = await recoverStaleScannerRuns(env.DB);
+        if (recovered > 0) {
+          await recordOperationalError(env.DB, {
+            scope: "scheduled",
+            name: "StaleScannerRunRecovered",
+            message: `Recovered ${recovered} scanner run(s) left running for more than 30 minutes.`,
+            jobName: "stale-scanner-run-recovery",
+            metadata: { recovered },
+          });
+        }
+        return { status: "ok", recovered };
       }],
       ["market-discovery-solana", () => runMarketScan(env)],
       ["social-intelligence-scan", () => runSocialScan(env)],
