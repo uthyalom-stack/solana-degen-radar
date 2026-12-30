@@ -17,6 +17,21 @@ function redactSensitiveText(value: string, maxLength: number): string {
     .slice(0, maxLength);
 }
 
+function redactMetadata(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactMetadata);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+        key,
+        /authorization|api[_-]?key|token|secret|password/i.test(key)
+          ? "[redacted]"
+          : redactMetadata(item),
+      ]),
+    );
+  }
+  return typeof value === "string" ? redactSensitiveText(value, 4000) : value;
+}
+
 /**
  * Persist actionable operational failures without retaining request bodies,
  * authorization headers, or query-string secrets. Logging must never take down
@@ -40,7 +55,7 @@ export async function recordOperationalError(
       input.stack ? redactSensitiveText(input.stack, 6000) : null,
       input.route ? input.route.slice(0, 240) : null,
       input.jobName ? input.jobName.slice(0, 120) : null,
-      redactSensitiveText(JSON.stringify(input.metadata || {}), 4000),
+      JSON.stringify(redactMetadata(input.metadata || {})),
       occurredAt,
     ).run();
 
