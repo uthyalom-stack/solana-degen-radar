@@ -236,9 +236,15 @@ async function runMarketScan(env: Env) {
     const [profileMints, boostMints, launchMints, xSocialMints] = await Promise.all([
       dexClient.getLatestProfiles().catch(() => []),
       dexClient.getBoostedTokens().catch(() => []),
-      PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 100).catch(() => []),
+      PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 100).catch(error => {
+        errors.push(`PumpPortal event-store query failed: ${error instanceof Error ? error.message : String(error)}`);
+        return [];
+      }),
       env.DB.prepare("SELECT mint FROM tokens WHERE source='x_social' ORDER BY first_seen_at DESC LIMIT 20")
-        .all<{ mint: string }>().then(result => (result.results || []).map(row => row.mint)).catch(() => []),
+        .all<{ mint: string }>().then(result => (result.results || []).map(row => row.mint)).catch(error => {
+          errors.push(`Social candidate query failed: ${error instanceof Error ? error.message : String(error)}`);
+          return [];
+        }),
     ]);
     // GeckoTerminal's free discovery endpoints are currently rate-limited; do not
     // let that optional provider block the core DEX Screener + PumpPortal scan.
