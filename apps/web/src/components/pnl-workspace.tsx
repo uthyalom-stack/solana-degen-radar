@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { buildPnlCardSvg } from "../lib/pnl-card";
+import { filterTransactionsForWallet } from "../lib/wallet-scope";
 
 type PaperPosition = {
   id: string; mint: string; symbol?: string; name?: string; status: "open" | "closed";
@@ -68,8 +69,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
     if (walletAddress) {
       try {
         const history = await request<LiveTransaction[]>(`/api/swap/history?wallet=${encodeURIComponent(walletAddress)}`);
-        const wallet = walletAddress.toLowerCase();
-        setLiveTransactions(history.filter(tx => String(tx.walletAddress || "").toLowerCase() === wallet));
+        setLiveTransactions(filterTransactionsForWallet(history, walletAddress));
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Could not load live wallet transactions.");
       }
