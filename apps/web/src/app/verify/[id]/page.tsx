@@ -122,11 +122,14 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
             >
               {isLive ? "⚡ LIVE ON-CHAIN" : "🧪 PAPER SIMULATION"}
             </span>
+            <span style={{fontSize:11,fontWeight:800,padding:"4px 8px",borderRadius:4,background:isOpen?"rgba(34,197,94,0.14)":"rgba(100,116,139,0.2)",color:isOpen?"#86efac":"#94a3b8",border:isOpen?"1px solid rgba(34,197,94,0.35)":"1px solid rgba(100,116,139,0.4)"}}>
+              {isOpen ? "OPEN POSITION" : "CLOSED TRADE"}
+            </span>
           </div>
 
           <div style={{ textAlign: "center", margin: "24px 0", padding: "16px 0", background: "rgba(255, 255, 255, 0.02)", borderRadius: 12 }}>
             <div style={{ color: "#8b99ac", fontSize: 12, textTransform: "uppercase", letterSpacing: "0.05em" }}>
-              Recorded Return on Investment
+              {isOpen ? "Current Position Return" : "Realized Trade Return"}
             </div>
             <div style={{ fontSize: 44, fontWeight: 900, color: isPositive ? "#4ade80" : "#f87171", margin: "6px 0" }}>
               {isPositive ? "+" : ""}{card.roi_pct.toFixed(2)}%
