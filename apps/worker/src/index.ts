@@ -23,6 +23,7 @@ import type { RugCheckReport } from "./discovery/rugcheck.ts";
 import { SolanaRpcClient } from "./discovery/solana-rpc.ts";
 import { recordDiscoveryEvidence, runMultiSourceDiscovery } from "./discovery/multi-source.ts";
 import { runDirectPoolDiscovery } from "./discovery/pool-discovery.ts";
+import { collectPoolOhlcv } from "./discovery/market-history.ts";
 import { PaperTradingEngine } from "./paper-trading.ts";
 import { WalletIntelligenceEngine } from "./intelligence/wallet-intel.ts";
 import { buildCreatorDossier, getFundingEdgesForWallet, recordCreatorAttribution, resolveAndRecordCreator, traceWalletFunding } from "./intelligence/creator-resolver.ts";
@@ -1588,8 +1589,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const market = await runMarketScan(env);
       const advanced = await runMultiSourceDiscovery(env).catch(error => ({ error: String(error) }));
       const poolDiscovery = await runDirectPoolDiscovery(env).catch(error => ({ error: String(error) }));
+      const marketHistory = await collectPoolOhlcv(env).catch(error => ({ error: String(error) }));
       await PerformanceService.recordActivity(env.DB, "default", "market_scan");
-      return json({ ...market, advancedDiscovery: advanced, directPoolDiscovery: poolDiscovery });
+      return json({ ...market, advancedDiscovery: advanced, directPoolDiscovery: poolDiscovery, marketHistory });
     }
 
     if (path === "/api/social/scan" && method === "POST") {
@@ -1611,6 +1613,16 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const rows = await env.DB.prepare(
         "SELECT signature,slot,protocol,instruction_name,pool_address,mint_a,mint_b,observed_at,evidence_json FROM pool_creation_events ORDER BY observed_at DESC LIMIT ?",
       ).bind(limit).all<any>();
+      return json(rows.results || []);
+    }
+
+    if (path.startsWith("/api/research/ohlcv/") && method === "GET") {
+      const mint = path.split("/")[4]?.trim();
+      if (!mint || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) throw new ApiError("Valid Solana mint required", 400);
+      const limit = Math.max(1, Math.min(1000, Number(url.searchParams.get("limit")) || 250));
+      const rows = await env.DB.prepare(
+        "SELECT mint,pool_address,timeframe,aggregate,candle_at,open_usd,high_usd,low_usd,close_usd,volume_usd,provider,observed_at FROM pool_ohlcv_candles WHERE mint=? ORDER BY candle_at DESC LIMIT ?",
+      ).bind(mint, limit).all<any>();
       return json(rows.results || []);
     }
 
@@ -2542,6 +2554,7 @@ export default {
         runSocialScan(env),
         runMultiSourceDiscovery(env),
         runDirectPoolDiscovery(env).catch(error => ({ signatureScanBudget: 0, transactionsWithPoolEvents: 0, eventsInserted: 0, errors: [String(error)] })),
+        collectPoolOhlcv(env).catch(error => ({ poolsAttempted: 0, candlesFetched: 0, candlesInserted: 0, errors: [String(error)] })),
         HistoricalFeatureReconstructionService.reconstruct(env.DB, { limit: 25 }).catch(error => ({
           featureSetVersion: HistoricalFeatureReconstructionService.featureSetVersion,
           snapshotsProcessed: 0,
