@@ -43,7 +43,7 @@ crons = ["*/5 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
-database_name = "solana-degen-radar"
+database_name = "solana-degen-radar-worker"
 database_id = "469ebb76-bb06-4bb5-be63-e8dc21f48f1d"
 migrations_dir = "../../migrations"
 
