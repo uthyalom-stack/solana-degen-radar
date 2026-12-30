@@ -1557,6 +1557,11 @@ test("knowledge base chunks documents, deduplicates source versions and retrieve
   assert.ok(first.chunkCount > 1);
   assert.equal(duplicate.inserted, false);
   assert.equal(duplicate.documentId, first.documentId);
+  const otherSource = await KnowledgeBaseService.ingest(db, {
+    title: "Same content, different source", source: "local-research:second-source", content,
+  });
+  assert.equal(otherSource.inserted, true);
+  assert.notEqual(otherSource.documentId, first.documentId, "identical content from distinct sources must not collide");
   assert.ok(results.candidatesScanned > 1);
   assert.ok(results.matches.length > 0);
   assert.ok(results.matches[0].content.toLowerCase().includes("creator") || results.matches[0].content.toLowerCase().includes("wallet"));
