@@ -21,6 +21,7 @@ interface PnlCard {
   tx_signature?: string;
   is_public: number;
   created_at: string;
+  details?: { openedAt?: string; closedAt?: string; durationSeconds?: number; feesUsd?: number; quantity?: number; exitTxSignature?: string | null } | null;
   portfolioSummary?: any;
 }
 
@@ -149,6 +150,36 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
                 <span style={{ color: "#8b99ac", fontSize: 11 }}>Capital Invested</span>
                 <div style={{ fontWeight: 700 }}>${card.invested_usd.toFixed(2)}</div>
+              </div>
+            )}
+            {card.quantity != null && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Quantity Sold</span>
+                <div style={{ fontWeight: 700 }}>{Number(card.quantity).toLocaleString("en-US", { maximumFractionDigits: 4 })}</div>
+              </div>
+            )}
+            {card.details?.openedAt && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Entry Time</span>
+                <div style={{ fontWeight: 700 }}>{new Date(card.details.openedAt).toLocaleString()}</div>
+              </div>
+            )}
+            {card.details?.closedAt && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Exit Time</span>
+                <div style={{ fontWeight: 700 }}>{new Date(card.details.closedAt).toLocaleString()}</div>
+              </div>
+            )}
+            {card.duration_seconds != null && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Hold Duration</span>
+                <div style={{ fontWeight: 700 }}>{Math.floor(card.duration_seconds / 3600)}h {Math.floor((card.duration_seconds % 3600) / 60)}m</div>
+              </div>
+            )}
+            {card.details?.feesUsd != null && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Recorded Fees</span>
+                <div style={{ fontWeight: 700 }}>${Number(card.details.feesUsd).toFixed(4)}</div>
               </div>
             )}
             <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
