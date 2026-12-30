@@ -93,6 +93,23 @@ test("DEX Screener opens a short circuit after HTTP 429 instead of retrying ever
   }
 });
 
+test("DEX Screener exposes provider failures to the scanner instead of silently returning empty data", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ message: "rate limited" }), {
+    status: 429,
+    headers: { "content-type": "application/json" },
+  });
+  try {
+    const client = new DexScreenerClient({});
+    assert.deepEqual(await client.getLatestProfiles(), []);
+    assert.deepEqual(await client.getPairsForMints(["So11111111111111111111111111111111111111112"]), []);
+    assert.ok(client.getErrors().some(message => message.includes("HTTP 429")));
+    assert.ok(client.getErrors().some(message => message.includes("circuit")));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("PumpFunDiscovery accurately classifies launchpads", () => {
   assert.equal(PumpFunDiscovery.identifyLaunchpad({ dexId: "pumpfun", url: "https://pump.fun/coin/123" }), "pumpfun");
   assert.equal(PumpFunDiscovery.identifyLaunchpad({ dexId: "raydium", url: "https://raydium.io" }), "raydium");
