@@ -89,7 +89,7 @@ export class EvidenceLedger {
     const schemaVersion = required(input.schemaVersion, "schemaVersion", 64);
     const parserVersion = required(input.parserVersion, "parserVersion", 64);
     const reason = required(input.confidenceReason, "confidenceReason", 2000);
-    const idempotencyKey = required(input.idempotencyKey, "idempotencyKey", 512);
+    const baseIdempotencyKey = required(input.idempotencyKey, "idempotencyKey", 512);
     const observedAt = isoOrNull(input.observedAt, "observedAt");
     if (!observedAt) throw new Error("observedAt is required");
     const sourceEventAt = isoOrNull(input.sourceEventAt, "sourceEventAt");
@@ -97,6 +97,40 @@ export class EvidenceLedger {
     const payloadRef = input.payloadRef ? required(input.payloadRef, "payloadRef", 2048) : null;
     const payloadJson = stableJson(input.payload);
     const payloadHash = await sha256(payloadJson);
+    // A source key identifies the provider record, but providers may enrich or correct
+    // that record between scans. Version the stored key by its normalized identity and
+    // payload so changed evidence is appended as a new observation instead of aborting
+    // the entire discovery scan.
+    const identity = {
+      baseIdempotencyKey, entityType, entityId, family, type, provider, sourceRecordId,
+      sourceEventAt, payloadRef, schemaVersion, parserVersion,
+      qualityStatus: input.qualityStatus, confidenceClass: input.confidenceClass,
+      confidenceReason: reason, payloadHash,
+    };
+    const idempotencyKey = `ev2:${await sha256(stableJson(identity))}`;
+    const matchesIdentity = (existing: any) =>
+      existing.entity_type === entityType &&
+      existing.entity_id === entityId &&
+      existing.evidence_family === family &&
+      existing.evidence_type === type &&
+      existing.provider === provider &&
+      existing.source_record_id === sourceRecordId &&
+      existing.source_event_at === sourceEventAt &&
+      existing.payload_ref === payloadRef &&
+      existing.schema_version === schemaVersion &&
+      existing.parser_version === parserVersion &&
+      existing.quality_status === input.qualityStatus &&
+      existing.confidence_class === input.confidenceClass &&
+      existing.confidence_reason === reason;
+
+    // Preserve old records created with the pre-v2 key when their content is identical.
+    const legacy = await db.prepare(
+      "SELECT id,payload_hash,entity_type,entity_id,evidence_family,evidence_type,provider,source_record_id,source_event_at,observed_at,payload_ref,schema_version,parser_version,quality_status,confidence_class,confidence_reason FROM evidence_events WHERE idempotency_key=?",
+    ).bind(baseIdempotencyKey).first<any>();
+    if (legacy && matchesIdentity(legacy) && legacy.payload_hash === payloadHash) {
+      return { id: legacy.id, inserted: false, payloadHash };
+    }
+
     const id = `ev_${crypto.randomUUID()}`;
     const ingestedAt = new Date().toISOString();
 
@@ -117,22 +151,8 @@ export class EvidenceLedger {
       "SELECT id,payload_hash,entity_type,entity_id,evidence_family,evidence_type,provider,source_record_id,source_event_at,observed_at,payload_ref,schema_version,parser_version,quality_status,confidence_class,confidence_reason FROM evidence_events WHERE idempotency_key=?",
     ).bind(idempotencyKey).first<any>();
     if (!existing) throw new Error("Evidence write did not produce a readable record");
-    const identityMatches =
-      existing.entity_type === entityType &&
-      existing.entity_id === entityId &&
-      existing.evidence_family === family &&
-      existing.evidence_type === type &&
-      existing.provider === provider &&
-      existing.source_record_id === sourceRecordId &&
-      existing.source_event_at === sourceEventAt &&
-      // observedAt is first-seen system time, not source identity; retries may arrive later.
-      existing.payload_ref === payloadRef &&
-      existing.schema_version === schemaVersion &&
-      existing.parser_version === parserVersion &&
-      existing.quality_status === input.qualityStatus &&
-      existing.confidence_class === input.confidenceClass &&
-      existing.confidence_reason === reason;
-    if (!identityMatches || existing.payload_hash !== payloadHash) {
+    // observedAt is first-seen system time, not source identity; retries may arrive later.
+    if (!matchesIdentity(existing) || existing.payload_hash !== payloadHash) {
       throw new Error("Evidence idempotency conflict: key already exists with different evidence content or metadata");
     }
     return {
