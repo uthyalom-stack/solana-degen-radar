@@ -267,10 +267,12 @@ const parseList = (value?: string) => {
 
 // Client-side authentication token support (configured via localStorage or environment)
 function getStoredAuthSecret(): string {
-  if (typeof window !== "undefined") {
-    // Privileged credentials must never be compiled into the public browser bundle.
-    return localStorage.getItem("radar_auth_secret") || "";
-  }
+  if (typeof window !== "undefined") return localStorage.getItem("radar_auth_secret") || "";
+  return "";
+}
+
+function getStoredInternalSecret(): string {
+  if (typeof window !== "undefined") return localStorage.getItem("radar_internal_secret") || "";
   return "";
 }
 
@@ -279,9 +281,11 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   // RADAR_API_URL. A configured base talks to the Worker directly.
   const url = `${API}${path}`;
   const secret = getStoredAuthSecret();
+  const internalSecret = getStoredInternalSecret();
   const headers: Record<string, string> = {
     "content-type": "application/json",
     ...(secret ? { "x-radar-secret": secret } : {}),
+    ...(internalSecret ? { "x-radar-internal-secret": internalSecret } : {}),
     ...(init?.headers as Record<string, string> || {}),
   };
 
@@ -311,7 +315,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const message = String(data?.error || `Request failed (${response.status})`);
     if (response.status === 401 && /radar credentials|admin authorization|internal or admin authorization/i.test(message)) {
-      throw new Error("Operator access is not authenticated. Open Settings → Operator Access, paste the exact ADMIN_SECRET value configured on the Worker, press Save Token, then Verify Access.");
+      throw new Error("Operator access was rejected. In Settings → Operator Access, save the exact ADMIN_SECRET for paper trading, or the exact INTERNAL_WORKER_SECRET for manual scans, then use Verify Access. Cloudflare secrets and browser-saved credentials are separate.");
     }
     throw new Error(message);
   }
@@ -451,7 +455,9 @@ export default function Home() {
   // Settings & Responsive Sidebar State
   const [customRpcUrl, setCustomRpcUrl] = useState("https://solana-rpc.publicnode.com");
   const [authSecretInput, setAuthSecretInput] = useState("");
+  const [internalSecretInput, setInternalSecretInput] = useState("");
   const [operatorAccessVerified, setOperatorAccessVerified] = useState(false);
+  const [internalAccessVerified, setInternalAccessVerified] = useState(false);
   const [slippageToleranceBps, setSlippageToleranceBps] = useState(50);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -519,11 +525,18 @@ export default function Home() {
     const configuredSpotifyClientId = process.env.NEXT_PUBLIC_SPOTIFY_CLIENT_ID || "";
     setSpotifyClientId(savedSpotifyClientId || configuredSpotifyClientId);
     const savedOperatorSecret = window.localStorage.getItem("radar_auth_secret") || "";
+    const savedInternalSecret = window.localStorage.getItem("radar_internal_secret") || "";
     setAuthSecretInput(savedOperatorSecret);
+    setInternalSecretInput(savedInternalSecret);
     if (savedOperatorSecret) {
       void apiRequest<{ ok: boolean }>("/api/operator/verify")
         .then(() => setOperatorAccessVerified(true))
         .catch(() => setOperatorAccessVerified(false));
+    }
+    if (savedInternalSecret) {
+      void apiRequest<{ ok: boolean }>("/api/operator/verify-internal")
+        .then(() => setInternalAccessVerified(true))
+        .catch(() => setInternalAccessVerified(false));
     }
   }, []);
 
@@ -743,10 +756,20 @@ export default function Home() {
     setError("");
     setMessage("");
     setOperatorAccessVerified(false);
+    setInternalAccessVerified(false);
     try {
-      await apiRequest<{ ok: boolean }>("/api/operator/verify");
-      setOperatorAccessVerified(true);
-      setMessage("Operator access verified. Scanner and paper-trading actions are authorized.");
+      const [adminResult, internalResult] = await Promise.allSettled([
+        authSecretInput.trim() ? apiRequest<{ ok: boolean }>("/api/operator/verify") : Promise.reject(new Error("ADMIN_SECRET not entered")),
+        internalSecretInput.trim() ? apiRequest<{ ok: boolean }>("/api/operator/verify-internal") : Promise.reject(new Error("INTERNAL_WORKER_SECRET not entered")),
+      ]);
+      const adminOk = adminResult.status === "fulfilled";
+      const internalOk = internalResult.status === "fulfilled";
+      setOperatorAccessVerified(adminOk);
+      setInternalAccessVerified(internalOk);
+      if (adminOk && internalOk) setMessage("Both credentials verified. Paper trading and manual scanner triggers are authorized.");
+      else if (adminOk) setMessage("ADMIN_SECRET verified. Paper trading and manual scanner triggers are authorized.");
+      else if (internalOk) setMessage("INTERNAL_WORKER_SECRET verified for manual scans. Add the ADMIN_SECRET to enable paper trading.");
+      else throw new Error("Neither credential was accepted. Check the exact Cloudflare Worker secret values, save them here, and verify again.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Operator access verification failed");
     } finally {
@@ -2858,17 +2881,27 @@ export default function Home() {
             <h4>Operator Access</h4>
             <div className="panel" style={{ padding: 18, marginBottom: 18 }}>
               <p className="muted small" style={{ marginTop: 0 }}>
-                Paper trades and manual scans require the Worker's ADMIN_SECRET. Setting a Cloudflare secret alone does not sign this browser in: paste the same ADMIN_SECRET here and save it. INTERNAL_WORKER_SECRET is separate and is not needed for dashboard actions.
-                The operator secret is kept in this browser's local storage and sent only to the configured Radar API origin. It is never compiled into the public bundle.
+                Cloudflare secrets must also be entered in this browser. ADMIN_SECRET enables paper trading and all admin actions. INTERNAL_WORKER_SECRET is an optional separate credential for manual scanner triggers. They are stored locally and sent only to the Radar API; neither is included in the public bundle.
               </p>
               <label style={{ fontSize: 13, color: "#8b99ac", display: "block", marginBottom: 10 }}>
-                Operator access token (`ADMIN_SECRET`)
+                Admin access token (`ADMIN_SECRET`) — required for paper trading
                 <input
                   type="password"
                   autoComplete="off"
-                  placeholder="Enter the Worker ADMIN_SECRET"
+                  placeholder="Paste the exact Worker ADMIN_SECRET"
                   value={authSecretInput}
                   onChange={e => setAuthSecretInput(e.target.value)}
+                  style={{ width: "100%", background: "#111924", border: "1px solid #283749", color: "#fff", padding: 8, borderRadius: 6, marginTop: 4 }}
+                />
+              </label>
+              <label style={{ fontSize: 13, color: "#8b99ac", display: "block", marginBottom: 10 }}>
+                Internal scanner token (`INTERNAL_WORKER_SECRET`) — optional fallback for manual scans
+                <input
+                  type="password"
+                  autoComplete="off"
+                  placeholder="Paste the exact Worker INTERNAL_WORKER_SECRET"
+                  value={internalSecretInput}
+                  onChange={e => setInternalSecretInput(e.target.value)}
                   style={{ width: "100%", background: "#111924", border: "1px solid #283749", color: "#fff", padding: 8, borderRadius: 6, marginTop: 4 }}
                 />
               </label>
@@ -2879,24 +2912,33 @@ export default function Home() {
                     if (typeof window === "undefined") return;
                     if (authSecretInput.trim()) localStorage.setItem("radar_auth_secret", authSecretInput.trim());
                     else localStorage.removeItem("radar_auth_secret");
+                    if (internalSecretInput.trim()) localStorage.setItem("radar_internal_secret", internalSecretInput.trim());
+                    else localStorage.removeItem("radar_internal_secret");
                     setOperatorAccessVerified(false);
-                    setMessage(authSecretInput.trim() ? "Operator token stored in this browser. Verify it before scanning or paper trading." : "Operator token cleared");
+                    setInternalAccessVerified(false);
+                    setMessage(authSecretInput.trim() || internalSecretInput.trim() ? "Credentials stored in this browser. Verify them before scanning or paper trading." : "Operator credentials cleared");
                   }}
                 >
                   Save Token
                 </button>
-                <button className="button outline" disabled={busy || !authSecretInput.trim()} onClick={verifyOperatorAccess}>
+                <button className="button outline" disabled={busy || (!authSecretInput.trim() && !internalSecretInput.trim())} onClick={verifyOperatorAccess}>
                   Verify Access
                 </button>
                 <span className="muted small" role="status" aria-live="polite">
-                  {operatorAccessVerified ? "✓ Operator access verified" : "Operator access not verified"}
+                  {operatorAccessVerified ? "✓ Admin verified" : "Admin not verified"} · {internalAccessVerified ? "✓ Internal verified" : "Internal not verified"}
                 </span>
                 <button
                   className="button outline"
                   onClick={() => {
-                    if (typeof window !== "undefined") localStorage.removeItem("radar_auth_secret");
+                    if (typeof window !== "undefined") {
+                      localStorage.removeItem("radar_auth_secret");
+                      localStorage.removeItem("radar_internal_secret");
+                    }
                     setAuthSecretInput("");
-                    setMessage("Operator token cleared");
+                    setInternalSecretInput("");
+                    setOperatorAccessVerified(false);
+                    setInternalAccessVerified(false);
+                    setMessage("Operator credentials cleared");
                   }}
                 >
                   Clear Token
