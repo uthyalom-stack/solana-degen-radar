@@ -224,7 +224,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
           </div>
         </>}
         <label style={{display:"flex",alignItems:"center",gap:9,marginTop:18,fontSize:13}}>
-          <input type="checkbox" checked={isPublic} onChange={event => setIsPublic(event.target.checked)} /> Make the generated card publicly verifiable (anyone with the link can view its record)
+          <input type="checkbox" checked={isPublic} onChange={event => { setIsPublic(event.target.checked); setGenerated(null); }} /> Make the generated card publicly verifiable (anyone with the link can view its record)
         </label>
         <button className="button primary" style={{marginTop:16}} disabled={busy || (mode === "PAPER" ? !selectedPaper : !selectedLive)} onClick={() => void generate()}>{busy ? "Generating…" : "Generate PnL card"}</button>
       </div>
