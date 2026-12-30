@@ -84,6 +84,10 @@ export class AiAnalystService {
       };
     }
 
+    const parsedBaseUrl = new URL(baseUrl);
+    const localHttp = parsedBaseUrl.protocol === "http:" && ["localhost", "127.0.0.1", "::1"].includes(parsedBaseUrl.hostname);
+    if (parsedBaseUrl.protocol !== "https:" && !localHttp) throw new Error("AI provider URL must use HTTPS (HTTP is allowed only for localhost)");
+
     const prompt = [
       "You are Solana Degen Radar's evidence-grounded research analyst.",
       "Use only the supplied context. Cite evidence IDs in square brackets for factual claims and knowledge chunks as [KB:chunkId].",
@@ -116,7 +120,7 @@ export class AiAnalystService {
     return {
       status: "answered",
       model,
-      provider: new URL(baseUrl).hostname,
+      provider: parsedBaseUrl.hostname,
       answer: answer.trim(),
       context: { mint: mint || null, evidenceCount: evidence.length, evidenceCoverage: context.evidenceCoverage },
     };
