@@ -107,7 +107,7 @@ export class EvidenceLedger {
       qualityStatus: input.qualityStatus, confidenceClass: input.confidenceClass,
       confidenceReason: reason, payloadHash,
     };
-    const idempotencyKey = `ev2:${await sha256(stableJson(identity))}`;
+    const versionedIdempotencyKey = `ev2:${await sha256(stableJson(identity))}`;
     const matchesIdentity = (existing: any) =>
       existing.entity_type === entityType &&
       existing.entity_id === entityId &&
@@ -123,13 +123,16 @@ export class EvidenceLedger {
       existing.confidence_class === input.confidenceClass &&
       existing.confidence_reason === reason;
 
-    // Preserve old records created with the pre-v2 key when their content is identical.
+    // Keep the original source key for first-seen evidence. If a provider later
+    // corrects/enriches the same source record, append a deterministic v2 version
+    // rather than throwing and aborting the entire discovery scan.
     const legacy = await db.prepare(
       "SELECT id,payload_hash,entity_type,entity_id,evidence_family,evidence_type,provider,source_record_id,source_event_at,observed_at,payload_ref,schema_version,parser_version,quality_status,confidence_class,confidence_reason FROM evidence_events WHERE idempotency_key=?",
     ).bind(baseIdempotencyKey).first<any>();
     if (legacy && matchesIdentity(legacy) && legacy.payload_hash === payloadHash) {
       return { id: legacy.id, inserted: false, payloadHash };
     }
+    const idempotencyKey = legacy ? versionedIdempotencyKey : baseIdempotencyKey;
 
     const id = `ev_${crypto.randomUUID()}`;
     const ingestedAt = new Date().toISOString();
