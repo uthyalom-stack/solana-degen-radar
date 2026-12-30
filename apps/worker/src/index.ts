@@ -313,6 +313,20 @@ async function runMarketScan(env: Env) {
           signature: event?.signature || null,
           note: "Indicative spot estimate from PumpPortal virtual bonding-curve reserves. Virtual reserves are not withdrawable liquidity; no DEX pool, real liquidity, volume, or executable route is implied.",
         };
+        // This source-event evidence must stay immutable across retries. USD
+        // conversion depends on the live SOL/USD quote and belongs only in the
+        // time-stamped token snapshot, not in the event's idempotent evidence row.
+        const sourceEvidencePayload = {
+          source: "pumpportal_bonding_curve",
+          mint,
+          signature: typeof event?.signature === "string" ? event.signature : null,
+          bondingCurveKey: event?.bondingCurveKey || null,
+          marketCapSol: estimate.marketCapSol,
+          priceSol: estimate.priceSol,
+          virtualSolReserve: estimate.virtualSolReserve,
+          virtualTokenReserve: estimate.virtualTokenReserve,
+          note: "PumpPortal virtual bonding-curve source observation; not withdrawable liquidity or an executable route.",
+        };
         await env.DB.prepare(
           `INSERT INTO token_snapshots
             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
@@ -337,7 +351,7 @@ async function runMarketScan(env: Env) {
           sourceRecordId: typeof event?.signature === "string" ? event.signature : null,
           sourceEventAt: null,
           observedAt: row.observed_at,
-          payload,
+          payload: sourceEvidencePayload,
           schemaVersion: "1",
           parserVersion: "pumpportal-bonding-curve-v1",
           qualityStatus: "observed",
@@ -352,7 +366,7 @@ async function runMarketScan(env: Env) {
           typeof event?.signature === "string" ? event.signature : mint,
           "bonding_curve_launch_observation",
           "strong",
-          payload,
+          sourceEvidencePayload,
           row.observed_at,
         );
         saved++;
@@ -1443,8 +1457,16 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 100));
 
       const rows = await env.DB.prepare(
-        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.market_cap_sol, s.fdv_usd, s.momentum_score, s.observed_at, s.raw_json,
-           COALESCE(json_extract(s.raw_json,'$.marketDataSource'),'market_pair_observation') AS market_cap_source,
+        `SELECT t.*,
+           COALESCE(s.price_usd, json_extract(s.raw_json,'$.priceUsd')) AS price_usd,
+           json_extract(s.raw_json,'$.priceSol') AS price_sol,
+           s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd,
+           COALESCE(s.market_cap_usd, json_extract(s.raw_json,'$.marketCapUsd')) AS market_cap_usd,
+           COALESCE(s.market_cap_sol, json_extract(s.raw_json,'$.marketCapSol'), json_extract(t.metadata_json,'$.raw.marketCapSol')) AS market_cap_sol,
+           s.fdv_usd, s.momentum_score, s.observed_at, s.raw_json,
+           COALESCE(json_extract(s.raw_json,'$.marketDataSource'), json_extract(s.raw_json,'$.source'),
+             CASE WHEN json_extract(t.metadata_json,'$.raw.marketCapSol') IS NOT NULL THEN 'pumpportal_bonding_curve' ELSE 'market_pair_observation' END
+           ) AS market_cap_source,
            json_extract(s.raw_json,'$.pairCreatedAt') AS pair_created_at,
            r.risk_score, r.status risk_status, r.flags_json, r.unknowns_json, r.evidence_json,
            (SELECT GROUP_CONCAT(n.title, ', ') FROM token_narratives tn JOIN narratives n ON n.id = tn.narrative_id WHERE tn.mint = t.mint) matched_narratives
