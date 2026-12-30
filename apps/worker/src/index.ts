@@ -35,6 +35,7 @@ import { BacktestService } from "./intelligence/backtest-service.ts";
 import { PerformanceService } from "./intelligence/performance-service.ts";
 import { EvidenceLedger } from "./intelligence/evidence-ledger.ts";
 import { HistoricalFeatureReconstructionService } from "./intelligence/historical-feature-reconstruction.ts";
+import { AiAnalystService } from "./intelligence/ai-analyst.ts";
 import { LiveSwapService } from "./trading/live-swap-service.ts";
 import type { Env, Pair, SocialAdapter } from "./types.ts";
 import { normalizeSessionId } from "./lib/session.ts";
@@ -1608,6 +1609,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return json(await HistoricalFeatureReconstructionService.summary(env.DB));
     }
 
+    if (path === "/api/ai/analyst" && method === "POST") {
+      if (!authenticateAdminRequest(request, env)) {
+        return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      }
+      const body = await parseJson<{ question?: string; mint?: string | null }>(request);
+      return json(await AiAnalystService.answer(env, { question: String(body.question || ""), mint: body.mint || null }));
+    }
+
     if (path === "/api/research/pool-creations" && method === "GET") {
       const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 25));
       const rows = await env.DB.prepare(
@@ -2267,6 +2276,12 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           status: "configured_unverified",
         },
         ...providerConfiguration,
+        aiAnalyst: {
+          configured: isConfigured(env.AI_API_KEY) && isConfigured(env.AI_MODEL),
+          providerHost: isConfigured(env.AI_BASE_URL) ? (() => { try { return new URL(env.AI_BASE_URL!).hostname; } catch { return "invalid_url"; } })() : "api.groq.com",
+          modelConfigured: isConfigured(env.AI_MODEL),
+          status: isConfigured(env.AI_API_KEY) && isConfigured(env.AI_MODEL) ? "configured_unverified" : "not_configured",
+        },
         securityCredentials: {
           hasAdminSecret: isConfigured(env.ADMIN_SECRET),
           hasSocialIngestSecret: isConfigured(env.SOCIAL_INGEST_SECRET),
