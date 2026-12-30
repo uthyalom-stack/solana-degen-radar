@@ -13,7 +13,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check patch whitespace
-        run: git diff --check
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --check "${{ github.event.pull_request.base.sha }}...HEAD"
+          else
+            git diff --check HEAD^ HEAD
+          fi
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
