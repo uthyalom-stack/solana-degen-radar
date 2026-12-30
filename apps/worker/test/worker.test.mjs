@@ -5,6 +5,9 @@ import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
 import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
+import { derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
+import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
+import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
 import { XAdapter } from "../src/adapters/x.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import {
@@ -475,4 +478,54 @@ test("GeckoTerminal OHLCV client validates parameters and parses only valid USD 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test("PumpPortal bonding-curve observations expose a USD market-cap estimate without claiming LP liquidity", () => {
+  const estimate = derivePumpPortalMarketEstimate({
+    marketCapSol: 28.08800645414232,
+    vSolInBondingCurve: 30.0691358,
+    vTokensInBondingCurve: 1070532928.319144,
+  }, 100);
+  assert.ok(estimate.priceUsd > 0);
+  assert.ok(Math.abs(estimate.marketCapUsd - 2808.800645414232) < 0.000001);
+  assert.ok(Math.abs(estimate.marketCapSol - 28.08800645414232) < 0.000001);
+  assert.equal(estimate.solUsdPrice, 100);
+  assert.equal(Object.hasOwn(estimate, "liquidityUsd"), false);
+});
+
+test("Evidence payload serialization safely normalizes optional provider values", () => {
+  const serialized = serializeEvidencePayload({
+    present: "ok",
+    absent: undefined,
+    callback: () => true,
+    amount: 123n,
+    observedAt: new Date("2026-12-30T10:00:00.000Z"),
+    list: [undefined, Symbol("missing")],
+  });
+  const parsed = JSON.parse(serialized);
+  assert.equal(parsed.present, "ok");
+  assert.equal(Object.hasOwn(parsed, "absent"), false);
+  assert.equal(Object.hasOwn(parsed, "callback"), false);
+  assert.equal(parsed.amount, "123");
+  assert.equal(parsed.observedAt, "2026-12-30T10:00:00.000Z");
+  assert.deepEqual(parsed.list, [null, null]);
+});
+
+
+test("PnL card SVG contains a shareable result with entry, exit, hold time and mint", () => {
+  const svg = buildPnlCardSvg({
+    cardId: "pnl-test1234", tradeType: "PAPER", symbol: "EARLY", name: "Early Token",
+    mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", investedUsd: 10,
+    realizedPnlUsd: 15, roiPct: 150, buyPriceUsd: 0.00001, sellPriceUsd: 0.000025,
+    quantity: 400000, openedAt: "2026-12-30T10:00:00.000Z", closedAt: "2026-12-30T11:30:00.000Z",
+    durationSeconds: 5400, verificationUrl: "/verify/pnl-test1234",
+  });
+  assert.match(svg, /width="1200" height="675"/);
+  assert.match(svg, /\+150\.00% ROI/);
+  assert.match(svg, /ENTRY/);
+  assert.match(svg, /EXIT/);
+  assert.match(svg, /1h 30m/);
+  assert.match(svg, /7GCihgDB8fe6/);
+  assert.match(svg, /pnl-test1234/);
 });
