@@ -7,7 +7,7 @@ import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
 import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
 import { DexScreenerClient } from "../src/discovery/dexscreener.ts";
-import { derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
+import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
 import { filterTransactionsForWallet } from "../../web/src/lib/wallet-scope.ts";
@@ -50,6 +50,24 @@ test("SOL/USD conversion falls back to a public spot quote when DEX pair data is
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("PumpPortal source evidence stays idempotent when SOL/USD conversion changes", () => {
+  const event = {
+    mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr",
+    signature: "pumpportal-source-event-signature",
+    bondingCurveKey: "BondingCurveKey111111111111111111111111111",
+    vSolInBondingCurve: 30.1,
+    vTokensInBondingCurve: 1_070_000_000,
+    marketCapSol: 28.1,
+  };
+  const withoutUsd = derivePumpPortalMarketEstimate(event, null);
+  const withUsd = derivePumpPortalMarketEstimate(event, 125);
+  assert.notEqual(withoutUsd.marketCapUsd, withUsd.marketCapUsd);
+  assert.deepEqual(
+    buildPumpPortalSourceEvidence(event, withoutUsd),
+    buildPumpPortalSourceEvidence(event, withUsd),
+  );
 });
 
 test("PumpFunDiscovery accurately classifies launchpads", () => {
