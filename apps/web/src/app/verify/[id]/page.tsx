@@ -27,7 +27,7 @@ interface PnlCard {
 
 const formatPrice = (value?: number | null) => {
   if (value == null || !Number.isFinite(Number(value))) return "—";
-  return `${Number(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
+  return `${Number(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 12 })}`;
 };
 
 export default function VerifyPnlPage({ params }: { params: Promise<{ id: string }> }) {
