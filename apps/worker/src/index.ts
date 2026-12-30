@@ -165,6 +165,12 @@ async function runMarketScan(env: Env) {
   const errors: string[] = [];
 
   try {
+    const activeRun = await env.DB.prepare(
+      "SELECT id,started_at FROM scanner_runs WHERE job_name=? AND status='running' AND julianday(started_at)>=julianday('now','-10 minutes') ORDER BY id DESC LIMIT 1",
+    ).bind("market-discovery-solana").first<any>();
+    if (activeRun) {
+      return { status: "skipped", candidateCount: 0, saved: 0, errors: [], reason: "A recent market-discovery scan is still running." };
+    }
     const runInsert = await env.DB.prepare(
       "INSERT INTO scanner_runs (job_name,status,started_at,details_json) VALUES (?,?,?,?)",
     ).bind("market-discovery-solana", "running", started, JSON.stringify({ phase: "started" })).run();
