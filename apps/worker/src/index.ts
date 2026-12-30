@@ -966,6 +966,7 @@ async function runMarketScan(env: Env) {
       errors.push(`Opportunity scan: ${String(error)}`);
     }
 
+    errors.push(...rpcClient.getErrors().filter(message => !errors.includes(message)));
     const status = errors.length ? (saved > 0 ? "partial" : "error") : "success";
     const scanMessage = status === "success"
       ? `Scan completed: discovered ${candidates.length} candidate(s) and saved ${saved} token observation(s).`
