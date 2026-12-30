@@ -14,7 +14,11 @@ function redactSensitiveText(value: string, maxLength: number): string {
     .replace(/(https?:\/\/[^\s"'<>?#]+)\?[^\s"'<>#]*/gi, "$1?[redacted]")
     .replace(/\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password)\b(\s*[:=]\s*)([^\s,;]+)/gi, "$1$2[redacted]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [redacted]")
-    .slice(0, maxLength);ist actionable operational failures without retaining request bodies,
+    .slice(0, maxLength);
+}
+
+/**
+ * Persist actionable operational failures without retaining request bodies,
  * authorization headers, or query-string secrets. Logging must never take down
  * the request/job that it is observing.
  */
@@ -25,9 +29,9 @@ export async function recordOperationalError(
   const occurredAt = input.occurredAt || new Date().toISOString();
   try {
     await db.prepare(
-      `INSERT INTO operational_errors
+      \`INSERT INTO operational_errors
         (id,scope,name,message,stack,route,job_name,metadata_json,created_at)
-       VALUES (?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?)\`,
     ).bind(
       crypto.randomUUID(),
       input.scope,
