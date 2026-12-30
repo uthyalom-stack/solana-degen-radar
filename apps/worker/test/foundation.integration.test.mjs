@@ -2017,10 +2017,10 @@ test("operational errors are persisted with bounded fields and retrievable metad
   await recordOperationalError(db, {
     scope: "api",
     name: "DatabaseError",
-    message: "Query failed",
-    stack: "DatabaseError: Query failed",
+    message: "Query failed at https://rpc.example/rpc?api-key=supersecret Authorization: Bearer abc123",
+    stack: "DatabaseError: api_key=anothersecret",
     route: "GET /api/status",
-    metadata: { requestId: "request-123", stage: "test" },
+    metadata: { requestId: "request-123", stage: "test", token: "hidden-token" },
     occurredAt: "2026-12-30T12:00:00.000Z",
   });
   const rows = await db.prepare(
@@ -2030,7 +2030,10 @@ test("operational errors are persisted with bounded fields and retrievable metad
   assert.equal(rows.results[0].scope, "api");
   assert.equal(rows.results[0].name, "DatabaseError");
   assert.equal(rows.results[0].route, "GET /api/status");
-  assert.deepEqual(JSON.parse(rows.results[0].metadata_json), { requestId: "request-123", stage: "test" });
+  assert.doesNotMatch(rows.results[0].message, /supersecret|abc123/);
+  assert.doesNotMatch(rows.results[0].stack, /anothersecret/);
+  assert.doesNotMatch(rows.results[0].metadata_json, /hidden-token/);
+  assert.deepEqual(JSON.parse(rows.results[0].metadata_json), { requestId: "request-123", stage: "test", token: "[redacted]" });
 });
 
 test("scheduled job policy keeps core discovery frequent and staggers expensive work", () => {
