@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
 import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
+import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { XAdapter } from "../src/adapters/x.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import {
@@ -340,4 +341,51 @@ test("SPL balance reconciliation ignores malformed rows and unchanged balances",
     [{ mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "10", decimals: 0 } }],
   );
   assert.deepEqual(changes, []);
+});
+
+
+test("Solana RPC signature history paginates with a continuation cursor and explicit completeness", async () => {
+  const originalFetch = globalThis.fetch;
+  const cursors = [];
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(init.body);
+    const config = body.params[1];
+    cursors.push(config.before || null);
+    const result = cursors.length === 1
+      ? [{ signature: "sig-3", slot: 3, blockTime: 30, err: null }, { signature: "sig-2", slot: 2, blockTime: 20, err: null }]
+      : [{ signature: "sig-1", slot: 1, blockTime: 10, err: null }];
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { status: 200 });
+  };
+  try {
+    const client = new SolanaRpcClient({ SOLANA_RPC_URL: "https://rpc.test" });
+    const result = await client.getAddressSignaturePages("WalletAddress", { maxPages: 3, pageSize: 2 });
+    assert.deepEqual(cursors, [null, "sig-2"]);
+    assert.deepEqual(result.signatures.map(item => item.signature), ["sig-3", "sig-2", "sig-1"]);
+    assert.equal(result.pagesFetched, 2);
+    assert.equal(result.complete, true);
+    assert.equal(result.hasMore, false);
+    assert.equal(result.nextBefore, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Solana RPC signature history marks page-cap truncation as incomplete", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(init.body);
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0", id: body.id,
+      result: [{ signature: "sig-a", slot: 10, blockTime: 100, err: null }],
+    }), { status: 200 });
+  };
+  try {
+    const client = new SolanaRpcClient({ SOLANA_RPC_URL: "https://rpc.test" });
+    const result = await client.getAddressSignaturePages("WalletAddress", { maxPages: 1, pageSize: 1 });
+    assert.equal(result.complete, false);
+    assert.equal(result.hasMore, true);
+    assert.equal(result.nextBefore, "sig-a");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
