@@ -1459,12 +1459,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
            s.momentum_score, s.observed_at, s.raw_json,
            COALESCE(
              CASE WHEN s.market_cap_usd IS NOT NULL OR s.market_cap_sol IS NOT NULL THEN json_extract(s.raw_json,'$.marketDataSource') END,
-             (SELECT json_extract(x.raw_json,'$.marketDataSource') FROM token_snapshots x WHERE x.mint=t.mint AND (x.market_cap_usd IS NOT NULL OR x.market_cap_sol IS NOT NULL) AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),
+             (SELECT json_extract(x.raw_json,'$.marketDataSource') FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),
+             (SELECT json_extract(x.raw_json,'$.marketDataSource') FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_sol IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),
              'market_pair_observation'
            ) AS market_cap_source,
            COALESCE(
              CASE WHEN s.market_cap_usd IS NOT NULL OR s.market_cap_sol IS NOT NULL THEN s.observed_at END,
-             (SELECT x.observed_at FROM token_snapshots x WHERE x.mint=t.mint AND (x.market_cap_usd IS NOT NULL OR x.market_cap_sol IS NOT NULL) AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1)
+             (SELECT x.observed_at FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),
+             (SELECT x.observed_at FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_sol IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1)
            ) AS market_cap_observed_at,
            json_extract(s.raw_json,'$.pairCreatedAt') AS pair_created_at,
            r.risk_score, r.status risk_status, r.flags_json, r.unknowns_json, r.evidence_json,
