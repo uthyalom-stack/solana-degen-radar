@@ -26,7 +26,6 @@ type Token = {
   market_cap_usd?: number;
   market_cap_sol?: number;
   market_cap_source?: string;
-  first_seen_at?: string;
   pair_created_at?: string | number;
   fdv_usd?: number;
   momentum_score?: number;
