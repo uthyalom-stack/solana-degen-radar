@@ -56,6 +56,7 @@ export default function AnalystPage() {
         <p style={{ color: "#9aa8bc", maxWidth: 680, lineHeight: 1.6 }}>
           Ask questions against the radar's recorded evidence. Answers separate observed facts, inference and unknowns. The analyst does not execute trades or produce guaranteed returns.
         </p>
+        <p><a href="/knowledge" style={{ color: "#a9c8ff" }}>Open Knowledge Base →</a></p>
 
         <form onSubmit={submit} style={{ marginTop: 28, padding: 22, border: "1px solid #273348", borderRadius: 14, background: "#101725" }}>
           <label htmlFor="mint" style={{ display: "block", color: "#9aa8bc", fontSize: 13, marginBottom: 8 }}>Token mint (optional)</label>
