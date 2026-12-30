@@ -303,7 +303,7 @@ async function runMarketScan(env: Env) {
         try { envelope = JSON.parse(String(row.raw_json || "{}")); } catch { envelope = {}; }
         const event = envelope?.raw || envelope;
         const estimate = derivePumpPortalMarketEstimate(event || {}, solUsdPrice);
-        if (estimate.virtualSolReserve == null || estimate.virtualTokenReserve == null || estimate.marketCapSol == null) continue;
+        if (estimate.marketCapSol == null || estimate.priceSol == null) continue;
         const payload = {
           marketDataSource: "pumpportal_bonding_curve",
           source: "pumpportal_bonding_curve",
