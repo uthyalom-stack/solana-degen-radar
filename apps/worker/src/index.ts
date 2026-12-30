@@ -2939,7 +2939,7 @@ async function runScheduledTask(
   try {
     const result: any = await task();
     const errors = Array.isArray(result?.errors) ? result.errors : [];
-    const failed = result?.status === "error" || errors.length > 0;
+    const failed = result?.status === "error" || result?.status === "partial" || result?.state === "error" || errors.length > 0;
     if (failed) {
       await recordOperationalError(env.DB, {
         scope: "scheduled",
