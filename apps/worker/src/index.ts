@@ -161,9 +161,20 @@ async function dispatchPendingAlerts(env: Env) {
 async function runMarketScan(env: Env) {
   const started = now();
   let saved = 0;
+  let runId: number | null = null;
   const errors: string[] = [];
 
   try {
+    const activeRun = await env.DB.prepare(
+      "SELECT id,started_at FROM scanner_runs WHERE job_name=? AND status='running' AND julianday(started_at)>=julianday('now','-10 minutes') ORDER BY id DESC LIMIT 1",
+    ).bind("market-discovery-solana").first<any>();
+    if (activeRun) {
+      return { status: "skipped", candidateCount: 0, saved: 0, errors: [], reason: "A recent market-discovery scan is still running." };
+    }
+    const runInsert = await env.DB.prepare(
+      "INSERT INTO scanner_runs (job_name,status,started_at,details_json) VALUES (?,?,?,?)",
+    ).bind("market-discovery-solana", "running", started, JSON.stringify({ phase: "started" })).run();
+    runId = Number(runInsert.meta?.last_row_id) || null;
     const dexClient = new DexScreenerClient(env);
     const rpcClient = new SolanaRpcClient(env);
 
@@ -373,6 +384,78 @@ async function runMarketScan(env: Env) {
         const token = pair.baseToken!;
         const observed = now();
         const launchpad = PumpFunDiscovery.identifyLaunchpad(pair);
+        const momentum = scoreMomentum({
+          priceChange1h: num(pair.priceChange?.h1),
+          volume1h: num(pair.volume?.h1),
+          liquidity: num(pair.liquidity?.usd),
+          buys1h: num(pair.txns?.h1?.buys),
+          sells1h: num(pair.txns?.h1?.sells),
+        });
+        const marketProvider = pair.url?.includes("geckoterminal.com") ? "geckoterminal" : "dexscreener";
+        const marketSourceEventAt = pair.pairCreatedAt != null && Number.isFinite(Number(pair.pairCreatedAt))
+          ? new Date(Number(pair.pairCreatedAt)).toISOString()
+          : null;
+
+        // Persist the basic token and market snapshot before optional, slower
+        // security/creator enrichment. A slow upstream must not leave the UI
+        // without the market cap and price already returned by DEX Screener.
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO tokens (mint,name,symbol,first_seen_at,source,launchpad,metadata_json)
+           VALUES (?,?,?,?,?,?,?)`,
+        ).bind(
+          mint, token.name || null, token.symbol || null, observed,
+          geckoByMint.has(mint) && !dexObservedMints.has(mint) ? "geckoterminal" : "dexscreener",
+          launchpad,
+          JSON.stringify({ dexId: pair.dexId, url: pair.url, pairAddress: pair.pairAddress, marketDataSource: "dexscreener_pair" }),
+        ).run();
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO token_snapshots
+             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,fdv_usd,momentum_score,txns_5m_json,raw_json)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ).bind(
+          `snap:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
+          mint,
+          pair.pairAddress || "unknown",
+          observed,
+          num(pair.priceUsd),
+          num(pair.liquidity?.usd),
+          num(pair.volume?.m5),
+          num(pair.volume?.h1),
+          num(pair.marketCap),
+          num(pair.fdv),
+          momentum,
+          JSON.stringify(pair.txns?.m5 || {}),
+          JSON.stringify({ ...pair, marketDataSource: "dexscreener_pair" }),
+        ).run();
+        await EvidenceLedger.record(env.DB, {
+          entityType: "token",
+          entityId: mint,
+          evidenceFamily: "market",
+          evidenceType: "token_market_snapshot",
+          provider: marketProvider,
+          sourceRecordId: pair.pairAddress || null,
+          sourceEventAt: marketSourceEventAt,
+          observedAt: observed,
+          payload: {
+            pairAddress: pair.pairAddress || null,
+            dexId: pair.dexId || null,
+            priceUsd: num(pair.priceUsd),
+            liquidityUsd: num(pair.liquidity?.usd),
+            volume5mUsd: num(pair.volume?.m5),
+            volume1hUsd: num(pair.volume?.h1),
+            marketCapUsd: num(pair.marketCap),
+            fdvUsd: num(pair.fdv),
+            priceChange: pair.priceChange || null,
+            transactions: pair.txns || null,
+            pairCreatedAt: marketSourceEventAt,
+          },
+          schemaVersion: "1",
+          parserVersion: marketProvider === "geckoterminal" ? "geckoterminal-pair-v1" : "dexscreener-pair-v1",
+          qualityStatus: "observed",
+          confidenceClass: "moderate",
+          confidenceReason: "Provider market-pair observation persisted by the scheduled market scanner; provider response is observed data, not independently verified execution liquidity.",
+          idempotencyKey: `market:${marketProvider}:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
+        });
 
         // Fetch on-chain security metrics for top candidates
         let mintSecurity: { mintAuthority: boolean | null; freezeAuthority: boolean | null; initialized: boolean | null; tokenProgram?: string; transferFeePercent?: number | null; hasTransferHook?: boolean } | null = null;
@@ -651,14 +734,6 @@ async function runMarketScan(env: Env) {
           observed
         );
 
-        const momentum = scoreMomentum({
-          priceChange1h: num(pair.priceChange?.h1),
-          volume1h: num(pair.volume?.h1),
-          liquidity: num(pair.liquidity?.usd),
-          buys1h: num(pair.txns?.h1?.buys),
-          sells1h: num(pair.txns?.h1?.sells),
-        });
-
         // Insert or update token record
         await env.DB.prepare(
           `INSERT INTO tokens (mint, name, symbol, first_seen_at, source, launchpad, holder_count, top10_holder_percent, creator_holder_percent, lp_locked_percent, metadata_json)
@@ -770,10 +845,6 @@ async function runMarketScan(env: Env) {
 
         // Capture the provider-level market observation separately from the
         // aggregate token snapshot so historical features can trace their source.
-        const marketProvider = pair.url?.includes("geckoterminal.com") ? "geckoterminal" : "dexscreener";
-        const marketSourceEventAt = pair.pairCreatedAt != null && Number.isFinite(Number(pair.pairCreatedAt))
-          ? new Date(Number(pair.pairCreatedAt)).toISOString()
-          : null;
         await EvidenceLedger.record(env.DB, {
           entityType: "token",
           entityId: mint,
@@ -867,26 +938,30 @@ async function runMarketScan(env: Env) {
     }
 
     const status = errors.length ? (saved > 0 ? "partial" : "error") : "success";
-    await env.DB.prepare(
-      "INSERT INTO scanner_runs (job_name, status, started_at, finished_at, details_json) VALUES (?, ?, ?, ?, ?)"
-    )
-      .bind(
-        "market-discovery-solana",
-        status,
-        started,
-        now(),
-        JSON.stringify({ candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary })
-      )
-      .run();
+    const finishedAt = now();
+    const details = JSON.stringify({ candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary });
+    if (runId != null) {
+      await env.DB.prepare("UPDATE scanner_runs SET status=?,finished_at=?,details_json=? WHERE id=?")
+        .bind(status, finishedAt, details, runId).run();
+    } else {
+      await env.DB.prepare(
+        "INSERT INTO scanner_runs (job_name,status,started_at,finished_at,details_json) VALUES (?,?,?,?,?)",
+      ).bind("market-discovery-solana", status, started, finishedAt, details).run();
+    }
 
     return { status, candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary };
   } catch (err) {
     errors.push(String(err));
-    await env.DB.prepare(
-      "INSERT INTO scanner_runs (job_name, status, started_at, finished_at, details_json) VALUES (?, ?, ?, ?, ?)"
-    )
-      .bind("market-discovery-solana", "error", started, now(), JSON.stringify({ errors }))
-      .run();
+    const finishedAt = now();
+    const details = JSON.stringify({ errors });
+    if (runId != null) {
+      await env.DB.prepare("UPDATE scanner_runs SET status='error',finished_at=?,details_json=? WHERE id=?")
+        .bind(finishedAt, details, runId).run();
+    } else {
+      await env.DB.prepare(
+        "INSERT INTO scanner_runs (job_name,status,started_at,finished_at,details_json) VALUES (?,?,?,?,?)",
+      ).bind("market-discovery-solana", "error", started, finishedAt, details).run();
+    }
     return { status: "error", saved: 0, errors };
   }
 }
@@ -1443,8 +1518,22 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 100));
 
       const rows = await env.DB.prepare(
-        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.market_cap_sol, s.fdv_usd, s.momentum_score, s.observed_at, s.raw_json,
-           COALESCE(json_extract(s.raw_json,'$.marketDataSource'),'market_pair_observation') AS market_cap_source,
+        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd,
+           COALESCE(s.market_cap_usd,(SELECT x.market_cap_usd FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1)) AS market_cap_usd,
+           COALESCE(s.market_cap_sol,(SELECT x.market_cap_sol FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_sol IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1)) AS market_cap_sol,
+           COALESCE(s.fdv_usd,(SELECT x.fdv_usd FROM token_snapshots x WHERE x.mint=t.mint AND x.fdv_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1)) AS fdv_usd,
+           s.momentum_score, s.observed_at, s.raw_json,
+           COALESCE(
+             CASE WHEN s.market_cap_usd IS NOT NULL OR s.market_cap_sol IS NOT NULL THEN json_extract(s.raw_json,'$.marketDataSource') END,
+             (SELECT json_extract(x.raw_json,'$.marketDataSource') FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),
+             (SELECT json_extract(x.raw_json,'$.marketDataSource') FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_sol IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),
+             'market_pair_observation'
+           ) AS market_cap_source,
+           COALESCE(
+             CASE WHEN s.market_cap_usd IS NOT NULL OR s.market_cap_sol IS NOT NULL THEN s.observed_at END,
+             (SELECT x.observed_at FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),
+             (SELECT x.observed_at FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_sol IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1)
+           ) AS market_cap_observed_at,
            json_extract(s.raw_json,'$.pairCreatedAt') AS pair_created_at,
            r.risk_score, r.status risk_status, r.flags_json, r.unknowns_json, r.evidence_json,
            (SELECT GROUP_CONCAT(n.title, ', ') FROM token_narratives tn JOIN narratives n ON n.id = tn.narrative_id WHERE tn.mint = t.mint) matched_narratives

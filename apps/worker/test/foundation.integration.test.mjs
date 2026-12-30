@@ -1215,14 +1215,28 @@ test("canonical evidence ledger is idempotent, timestamped and append-only", asy
   });
   assert.equal(laterRetry.inserted, false);
   assert.equal(laterRetry.id, first.id);
-  await assert.rejects(
-    () => EvidenceLedger.record(db, { ...input, payload: { liquidityUsd: 99999 } }),
-    /idempotency conflict/i,
-  );
-  await assert.rejects(
-    () => EvidenceLedger.record(db, { ...input, confidenceReason: "Changed metadata" }),
-    /idempotency conflict/i,
-  );
+  const changedPayload = await EvidenceLedger.record(db, {
+    ...input,
+    payload: { liquidityUsd: 99999 },
+    observedAt: "2026-12-29T10:35:00.000Z",
+  });
+  const changedPayloadRetry = await EvidenceLedger.record(db, {
+    ...input,
+    payload: { liquidityUsd: 99999 },
+    observedAt: "2026-12-29T10:40:00.000Z",
+  });
+  const changedMetadata = await EvidenceLedger.record(db, {
+    ...input,
+    confidenceReason: "Changed metadata",
+    observedAt: "2026-12-29T10:45:00.000Z",
+  });
+  assert.equal(changedPayload.inserted, true);
+  assert.notEqual(changedPayload.id, first.id);
+  assert.equal(changedPayloadRetry.inserted, false);
+  assert.equal(changedPayloadRetry.id, changedPayload.id);
+  assert.equal(changedMetadata.inserted, true);
+  assert.notEqual(changedMetadata.id, first.id);
+  assert.notEqual(changedMetadata.id, changedPayload.id);
 
   const stored = await db.prepare("SELECT * FROM evidence_events WHERE id=?").bind(first.id).first();
   assert.equal(stored.source_event_at, "2026-12-29T10:00:00.000Z");
