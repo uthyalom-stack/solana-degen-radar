@@ -325,6 +325,11 @@ export class OpportunityService {
        ), candidates AS (
          SELECT t.mint,ls.market_cap_usd,COALESCE(ls.momentum_score,0) AS momentum_score,
                 COALESCE(ls.volume_1h_usd,0) AS volume_1h_usd,ls.observed_at,
+                COALESCE((SELECT COUNT(DISTINCT xm.author_id) FROM x_mint_mentions xm
+                  WHERE xm.mint=t.mint AND julianday(xm.observed_at)>=julianday('now','-24 hours')),0) AS x_authors_24h,
+                COALESCE((SELECT COUNT(DISTINCT ns.source) FROM token_narratives tn
+                  JOIN narrative_signals ns ON ns.narrative_id=tn.narrative_id
+                  WHERE tn.mint=t.mint AND julianday(ns.captured_at)>=julianday('now','-24 hours')),0) AS narrative_sources_24h,
                 CASE
                   WHEN ls.market_cap_usd BETWEEN 3000 AND 20000 THEN 0
                   WHEN ls.market_cap_usd IS NOT NULL AND ls.market_cap_usd < 3000 THEN 1
@@ -335,7 +340,8 @@ export class OpportunityService {
          FROM tokens t JOIN latest_snapshots ls ON ls.mint=t.mint
          WHERE ls.price_usd>0
        ), ranked AS (
-         SELECT *,ROW_NUMBER() OVER(PARTITION BY cap_band ORDER BY momentum_score DESC,volume_1h_usd DESC,observed_at DESC) AS band_rank
+         SELECT *,ROW_NUMBER() OVER(PARTITION BY cap_band
+           ORDER BY x_authors_24h DESC,narrative_sources_24h DESC,momentum_score DESC,volume_1h_usd DESC,observed_at DESC) AS band_rank
          FROM candidates
        )
        SELECT mint FROM ranked
