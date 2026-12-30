@@ -1675,7 +1675,7 @@ export default function Home() {
                         </td>
                         <td>
                           <div>{t.market_cap_usd != null ? money(t.market_cap_usd) : t.market_cap_sol != null ? `${Number(t.market_cap_sol).toFixed(2)} SOL` : "—"}</div>
-                          <div className="muted tiny">{t.market_cap_source === "pumpportal_bonding_curve" ? "PumpPortal curve estimate" : t.market_cap_source === "dexscreener_pair" ? "DEX pair" : "Market cap unavailable"}</div>
+                          <div className="muted tiny">{t.market_cap_usd != null || t.market_cap_sol != null ? t.market_cap_source === "pumpportal_bonding_curve" ? "PumpPortal curve estimate" : t.market_cap_source === "dexscreener_pair" ? "DEX pair" : "Market cap estimate" : "Market cap unavailable"}</div>
                           {t.market_cap_observed_at && <div className="muted tiny">Updated {marketCapAge(t.market_cap_observed_at)}</div>}
                         </td>
                         <td>{money(t.price_usd)}</td>
