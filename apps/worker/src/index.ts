@@ -2988,7 +2988,7 @@ export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     const pumpPortal = env.PUMPPORTAL_STREAM.get(env.PUMPPORTAL_STREAM.idFromName("pumpportal-new-token-stream"));
     const selected = new Set(getScheduledJobNames(new Date(controller.scheduledTime)));
-    const jobs: Array<[string, () => Promise<unknown>]> = [
+    const candidates: Array<[string, () => Promise<unknown>]> = [
       ["pumpportal-stream-start", async () => {
         const response = await pumpPortal.fetch("https://pumpportal.internal/start", { method: "POST" });
         if (!response.ok) throw new Error(`PumpPortal stream start failed: HTTP ${response.status}`);
@@ -3001,7 +3001,8 @@ export default {
       ["pool-ohlcv-collection", () => collectPoolOhlcv(env)],
       ["historical-feature-reconstruction", () => HistoricalFeatureReconstructionService.reconstruct(env.DB, { limit: 25 })],
       ["pending-alert-dispatch", () => dispatchPendingAlerts(env)],
-    ].filter(([name]) => selected.has(name));
+    ];
+    const jobs = candidates.filter(([name]) => selected.has(name));
     ctx.waitUntil(Promise.allSettled(jobs.map(([name, task]) => runScheduledTask(env, name, task))));
   },
 };
