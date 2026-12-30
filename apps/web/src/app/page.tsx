@@ -899,7 +899,8 @@ export default function Home() {
   async function executeDirectSwap() {
     if (!phantomAddress || !liveQuote || !liveSwapMint) return;
     const signerAddress = phantomAddress;
-    const operationGeneration = walletGuardRef.current!.generation;
+    const signerOperation = walletGuardRef.current!.captureSigner(signerAddress);
+    const operationGeneration = signerOperation.generation;
     const quote = liveQuote;
     const inputAmount = Number(liveSwapAmount);
     const operationSlippageBps = slippageToleranceBps;
@@ -930,7 +931,6 @@ export default function Home() {
       const transaction = VersionedTransaction.deserialize(swapTransactionBuf);
 
       // Re-check the signer immediately before opening Phantom's signing prompt.
-      const signerOperation = walletGuardRef.current!.captureSigner(signerAddress);
       if (
         !walletProviderRef.current ||
         !walletGuardRef.current!.isSignerCurrent(signerOperation, walletProviderRef.current.publicKey?.toString())
