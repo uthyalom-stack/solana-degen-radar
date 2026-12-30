@@ -1265,7 +1265,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/health") {
-    return json({ ok: true, name: "solana-degen-radar-worker", timestamp: now() });
+    return json({ ok: true, name: "solana-degen-radar", timestamp: now() });
   }
 
   // Route-specific credential separation:
