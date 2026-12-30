@@ -21,6 +21,7 @@ import { collectPoolOhlcv } from "../src/discovery/market-history.ts";
 import { AiAnalystService } from "../src/intelligence/ai-analyst.ts";
 import { backfillWalletTransferHistory } from "../src/intelligence/wallet-backfill.ts";
 import { KnowledgeBaseService } from "../src/intelligence/knowledge-base.ts";
+import { recordOperationalError } from "../src/observability.ts";
 
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -174,6 +175,7 @@ test("all migrations apply in order and create the foundation evidence schema", 
     "address_labels", "wallet_funding_edges", "creator_launch_outcomes",
     "opportunity_assessments", "outcome_labels", "outcome_cohort_tokens",
     "outcome_label_revisions", "outcome_cohort_cursors", "calibration_reports", "provider_health_history",
+    "operational_errors",
     "paper_sessions", "paper_positions", "paper_trades", "risk_assessments",
   ]) {
     assert.ok(names.includes(table), `missing table ${table}`);
@@ -2007,4 +2009,25 @@ test("AI Analyst uses the configured Cloudflare Workers AI binding without an ex
   assert.equal(requestedModel, "@cf/zai-org/glm-4.7-flash");
   assert.equal(requestedMessages.length, 2);
   assert.match(requestedMessages[0].content, /Do not recommend or execute trades/);
+});
+
+test("operational errors are persisted with bounded fields and retrievable metadata", async () => {
+  const db = createDatabase();
+  await recordOperationalError(db, {
+    scope: "api",
+    name: "DatabaseError",
+    message: "Query failed",
+    stack: "DatabaseError: Query failed",
+    route: "GET /api/status",
+    metadata: { requestId: "request-123", stage: "test" },
+    occurredAt: "2026-12-30T12:00:00.000Z",
+  });
+  const rows = await db.prepare(
+    "SELECT scope,name,message,route,metadata_json,created_at FROM operational_errors ORDER BY created_at DESC",
+  ).all();
+  assert.equal(rows.results.length, 1);
+  assert.equal(rows.results[0].scope, "api");
+  assert.equal(rows.results[0].name, "DatabaseError");
+  assert.equal(rows.results[0].route, "GET /api/status");
+  assert.deepEqual(JSON.parse(rows.results[0].metadata_json), { requestId: "request-123", stage: "test" });
 });
