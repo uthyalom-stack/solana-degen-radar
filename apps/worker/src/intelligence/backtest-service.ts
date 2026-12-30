@@ -93,8 +93,9 @@ export class BacktestService {
       executionEvidenceComplete: 0,
     };
 
-    const startRange = rows[0]?.observedAt || new Date().toISOString();
-    const endRange = rows[rows.length - 1]?.observedAt || new Date().toISOString();
+    const orderedTimes = rows.map(row => row.observedAt).filter(Boolean).sort();
+    const startRange = orderedTimes[0] || new Date().toISOString();
+    const endRange = orderedTimes[orderedTimes.length - 1] || new Date().toISOString();
     await db.prepare(
       `INSERT INTO backtest_runs (
          id,name,strategy_config_json,dataset_range_start,dataset_range_end,total_trades,
