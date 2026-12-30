@@ -1364,6 +1364,49 @@ test("wallet history uses exact holder membership and point-in-time market and r
 });
 
 
+test("direct pool scan catches up signature pages between a saved head and the prior cursor", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    let result = null;
+    if (request.method === "getSignaturesForAddress") {
+      const [programId, config] = request.params;
+      if (programId === raydium) {
+        if (!config.until) result = [{ signature: "base-head", slot: 1, blockTime: 1798700000, err: null }];
+        else if (!config.before && config.until === "base-head") result = [{ signature: "new-head", slot: 3, blockTime: 1798703600, err: null }];
+        else if (config.before === "new-head") result = [{ signature: "middle", slot: 2, blockTime: 1798701800, err: null }];
+        else if (config.before === "middle") result = [{ signature: "base-head", slot: 1, blockTime: 1798700000, err: null }];
+      }
+    } else if (request.method === "getTransaction") {
+      result = {
+        slot: 1, blockTime: 1798700000,
+        transaction: { message: { accountKeys: [], instructions: [] } },
+        meta: { innerInstructions: [], preTokenBalances: [], postTokenBalances: [] },
+      };
+    }
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, SOLANA_RPC_URL: "https://rpc.test" };
+    await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const catchupOne = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const catchupTwo = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const final = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const cursor = await db.prepare("SELECT latest_signature,pending_before,pending_until FROM pool_creation_scan_cursors WHERE program_id=?").bind(raydium).first();
+    assert.equal(catchupOne.programsWithPendingCatchup, 1);
+    assert.equal(catchupTwo.programsWithPendingCatchup, 0);
+    assert.equal(final.signaturesScanned, 0);
+    assert.equal(cursor.latest_signature, "new-head");
+    assert.equal(cursor.pending_before, null);
+    assert.equal(cursor.pending_until, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("direct pool scan retries unavailable transactions before advancing a program cursor", async () => {
   const db = createDatabase();
   const originalFetch = globalThis.fetch;
