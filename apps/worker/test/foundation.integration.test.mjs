@@ -1953,6 +1953,19 @@ test("token list surfaces PumpPortal SOL market cap and price when USD conversio
   assert.equal(token.market_cap_sol, 28.1);
   assert.equal(token.price_sol, 2.81e-8);
   assert.equal(token.market_cap_source, "pumpportal_bonding_curve");
+
+  await db.prepare(
+    "INSERT INTO discovery_candidates (mint,first_discovered_at,last_discovered_at,discovery_score,source_count,source_summary_json,status) VALUES (?,?,?,?,?,?,?)",
+  ).bind(MINT, observedAt, observedAt, 88, 2, JSON.stringify(["pumpportal", "onchain"]), "candidate").run();
+  const discoveryResponse = await worker.fetch(new Request("https://radar.test/api/discovery/candidates?limit=10"), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(discoveryResponse.status, 200);
+  const candidates = await discoveryResponse.json();
+  const candidate = candidates.find(row => row.mint === MINT);
+  assert.ok(candidate);
+  assert.equal(candidate.market_cap_sol, 28.1);
+  assert.equal(candidate.price_sol, 2.81e-8);
+  assert.equal(candidate.market_cap_source, "pumpportal_bonding_curve");
+  assert.equal(candidate.market_cap_observed_at, observedAt);
 });
 
 
