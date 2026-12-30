@@ -122,6 +122,8 @@ type OpportunityRecord = {
   marketCapSol?: number | null;
   priceUsd?: number | null;
   liquidityUsd?: number | null;
+  narrativeScore?: number | null;
+  independentSources?: number | null;
   generatedAt: string;
   verdict: string;
   noTrade: boolean;
@@ -1778,6 +1780,7 @@ export default function Home() {
                         <td>
                           <strong>{record.symbol || record.name || record.mint.slice(0, 8)}</strong>
                           <div className="muted tiny font-mono">{record.mint}</div>
+                          <div className="muted tiny">{record.narrativeScore != null ? `Narrative ${Number(record.narrativeScore).toFixed(0)}/100` : "Narrative unscored"} · {record.independentSources ?? 0} independent sources</div>
                         </td>
                         <td>{record.marketCapUsd != null ? money(record.marketCapUsd) : record.marketCapSol != null ? `${Number(record.marketCapSol).toFixed(2)} SOL` : "—"}</td>
                         <td>{record.firstSeenAt ? new Date(record.firstSeenAt).toLocaleString() : "—"}</td>
