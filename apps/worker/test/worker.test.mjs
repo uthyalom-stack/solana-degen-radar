@@ -531,14 +531,15 @@ test("PnL card SVG distinguishes an open position and shows unrealized value", (
     cardId: "pnl-open1234", tradeType: "PAPER", symbol: "OPEN", name: "Open Position",
     mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", investedUsd: 10,
     realizedPnlUsd: 1, unrealizedPnlUsd: 2, totalPnlUsd: 3, positionStatus: "open",
-    currentPriceUsd: 0.00002, currentValueUsd: 12, marketCapUsd: 5000,
-    roiPct: 30, buyPriceUsd: 0.00001, sellPriceUsd: 0.00002, quantity: 600000,
+    currentPriceUsd: 0.0000000123, currentValueUsd: 12, marketCapUsd: 5000,
+    roiPct: 30, buyPriceUsd: 0.0000000061, sellPriceUsd: 0.0000000123, quantity: 600000,
     openedAt: "2026-12-30T10:00:00.000Z", currentObservedAt: "2026-12-30T11:00:00.000Z",
     durationSeconds: 3600, verificationUrl: "/verify/pnl-open1234",
   });
   assert.match(svg, /OPEN POSITION/);
   assert.match(svg, /TOTAL PNL/);
   assert.match(svg, /CURRENT PRICE/);
+  assert.match(svg, /\$0\.0000000123/);
   assert.match(svg, /CURRENT VALUE/);
   assert.match(svg, /REMAINING QUANTITY/);
   assert.match(svg, /MARKET CAP/);
