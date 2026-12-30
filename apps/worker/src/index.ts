@@ -1410,7 +1410,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
 
       const rows = await env.DB.prepare(
-        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.fdv_usd, s.momentum_score, s.observed_at,
+        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.market_cap_sol, s.fdv_usd, s.momentum_score, s.observed_at,
+           COALESCE(json_extract(s.raw_json,'$.marketDataSource'),'market_pair_observation') AS market_cap_source,
+           json_extract(s.raw_json,'$.pairCreatedAt') AS pair_created_at,
            r.risk_score, r.status risk_status, r.flags_json, r.unknowns_json, r.evidence_json,
            (SELECT GROUP_CONCAT(n.title, ', ') FROM token_narratives tn JOIN narratives n ON n.id = tn.narrative_id WHERE tn.mint = t.mint) matched_narratives
          FROM tokens t
@@ -1420,7 +1422,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
            AND (r.risk_score <= ? OR r.risk_score IS NULL)
            AND (? IS NULL OR t.launchpad = ?)
            AND (? IS NULL OR lower(t.name) LIKE '%' || ? || '%' OR lower(t.symbol) LIKE '%' || ? || '%' OR lower(t.mint) LIKE '%' || ? || '%')
-         ORDER BY s.volume_1h_usd DESC LIMIT ?`
+         ORDER BY COALESCE(s.observed_at,t.first_seen_at) DESC LIMIT ?`
       )
         .bind(
           minLiquidity,
@@ -1887,14 +1889,29 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (path === "/api/opportunities" && method === "GET") {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
       const rows = await env.DB.prepare(
-        `SELECT oa.* FROM opportunity_assessments oa
+        `SELECT oa.*,t.name,t.symbol,t.first_seen_at,s.market_cap_usd,s.market_cap_sol,s.price_usd,s.liquidity_usd
+         FROM opportunity_assessments oa
          JOIN (SELECT mint, MAX(generated_at) AS latest FROM opportunity_assessments GROUP BY mint) x
            ON x.mint=oa.mint AND x.latest=oa.generated_at
-         ORDER BY oa.generated_at DESC LIMIT ?`,
+         JOIN tokens t ON t.mint=oa.mint
+         LEFT JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots latest WHERE latest.mint=oa.mint ORDER BY latest.observed_at DESC LIMIT 1)
+         ORDER BY CASE
+           WHEN s.market_cap_usd BETWEEN 3000 AND 20000 THEN 0
+           WHEN s.market_cap_usd IS NOT NULL AND s.market_cap_usd < 3000 THEN 1
+           WHEN s.market_cap_usd BETWEEN 20000 AND 100000 THEN 2
+           WHEN s.market_cap_usd > 100000 THEN 3
+           ELSE 4 END, oa.generated_at DESC LIMIT ?`,
       ).bind(limit).all<any>();
       return json((rows.results || []).map(row => ({
         id: row.id,
         mint: row.mint,
+        name: row.name,
+        symbol: row.symbol,
+        firstSeenAt: row.first_seen_at,
+        marketCapUsd: row.market_cap_usd,
+        marketCapSol: row.market_cap_sol,
+        priceUsd: row.price_usd,
+        liquidityUsd: row.liquidity_usd,
         generatedAt: row.generated_at,
         verdict: row.verdict,
         noTrade: Boolean(row.no_trade),
