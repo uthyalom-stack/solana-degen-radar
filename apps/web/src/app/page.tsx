@@ -1698,8 +1698,8 @@ export default function Home() {
                         </td>
                         <td>{t.top10_holder_percent != null ? `${t.top10_holder_percent.toFixed(1)}%` : "—"}</td>
                         <td>
-                          <div>{t.first_seen_at ? new Date(t.first_seen_at).toLocaleString() : "—"}</div>
-                          <div className="muted tiny">{t.first_seen_at ? "First detected by Radar" : "Launch time unknown"}</div>
+                          <div>{t.pair_created_at && Number.isFinite(Number(t.pair_created_at)) ? new Date(Number(t.pair_created_at)).toLocaleString() : t.first_seen_at ? new Date(t.first_seen_at).toLocaleString() : "—"}</div>
+                          <div className="muted tiny">{t.pair_created_at ? "DEX pair created" : t.first_seen_at ? "First detected by Radar" : "Launch time unknown"}</div>
                         </td>
                         <td>
                           <div style={{ display: "flex", gap: 8 }}>
