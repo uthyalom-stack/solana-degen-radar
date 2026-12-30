@@ -6,12 +6,12 @@ Status: active deployment. The dedicated production D1 database has been created
 
 This repository deploys two separate Workers:
 
-- API: `solana-degen-radar` (`apps/worker/wrangler.toml`)
+- API: `solana-degen-radar-worker` (`apps/worker/wrangler.toml`)
 - Dashboard: `solana-degen-radar-dashboard` (`apps/web/wrangler.jsonc`, OpenNext)
 
 Both configs enable `workers.dev`; a custom domain and DNS zone are not required for the first deployment. The account's existing Workers subdomain determines the final URLs:
 
-- API: `https://solana-degen-radar.<account-subdomain>.workers.dev`
+- API: `https://solana-degen-radar-worker.<account-subdomain>.workers.dev`
 - Dashboard: `https://solana-degen-radar-dashboard.<account-subdomain>.workers.dev`
 
 The API Worker now enables `workers_dev = true`. The dashboard config already had `workers_dev = true`; both Worker configs now declare an empty `previews` block because the connected Cloudflare Workers Builds preview command (`npx wrangler preview`) rejects Wrangler configs without it. That command is a preview path, not a production deployment command.
@@ -44,12 +44,12 @@ The remote database was verified directly: all 20 migration names are present in
 
 ## Configure the API and dashboard origins
 
-The API and dashboard origins are configured for the provisioned account subdomain. The API Worker is `https://solana-degen-radar.aishatadewole523.workers.dev`; the dashboard is `https://solana-degen-radar-dashboard.aishatadewole523.workers.dev`.
+The API and dashboard origins are configured for the provisioned account subdomain. The API Worker is `https://solana-degen-radar-worker.aishatadewole523.workers.dev`; the dashboard is `https://solana-degen-radar-dashboard.aishatadewole523.workers.dev`.
 
 1. In `apps/worker/wrangler.toml`, change `DASHBOARD_ORIGIN` from the localhost development value to the exact dashboard URL, for example `https://solana-degen-radar-dashboard.<account-subdomain>.workers.dev`. Do not add a trailing slash or wildcard.
 2. Set the dashboard's production build variables to the API URL:
-   - `NEXT_PUBLIC_RADAR_API_URL=https://solana-degen-radar.<account-subdomain>.workers.dev`
-   - `RADAR_API_URL=https://solana-degen-radar.<account-subdomain>.workers.dev`
+   - `NEXT_PUBLIC_RADAR_API_URL=https://solana-degen-radar-worker.<account-subdomain>.workers.dev`
+   - `RADAR_API_URL=https://solana-degen-radar-worker.<account-subdomain>.workers.dev`
 3. For local CLI deployment, export those variables in the shell that runs the dashboard build/deploy. For Cloudflare Workers Builds, set them as build variables/secrets so Next.js can inline public variables at build time. Do not commit a production `.env` file.
 
 The Next.js config bakes the backend URL into rewrites at build time, so changing only a runtime dashboard variable after building is not sufficient; rebuild and redeploy the dashboard after changing either API URL variable.
@@ -81,7 +81,7 @@ The Aishatadewole523 Workers Builds connection now tracks the repository's `main
 Only after the database ID, all migrations, exact origins and required secrets are configured:
 
 1. Deploy API: from repository root run `npm run deploy:worker`.
-2. Verify `https://solana-degen-radar.<account-subdomain>.workers.dev/health` returns JSON with `ok: true`.
+2. Verify `https://solana-degen-radar-worker.<account-subdomain>.workers.dev/health` returns JSON with `ok: true`.
 3. Deploy dashboard: set both API URL build variables, then run `npm run deploy:web`.
 4. Verify the dashboard loads and its API requests reach the API Worker without CORS errors.
 5. Verify the Worker status/diagnostic endpoint, D1 persistence, scheduled collection and Durable Object status from the dashboard. Treat provider errors as unavailable evidence, not as zero activity.
