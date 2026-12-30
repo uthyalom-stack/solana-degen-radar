@@ -19,6 +19,7 @@ import { getProviderConfigurationStatus } from "../src/provider-configuration.ts
 import { runDirectPoolDiscovery } from "../src/discovery/pool-discovery.ts";
 import { collectPoolOhlcv } from "../src/discovery/market-history.ts";
 import { AiAnalystService } from "../src/intelligence/ai-analyst.ts";
+import { backfillWalletTransferHistory } from "../src/intelligence/wallet-backfill.ts";
 
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -1471,6 +1472,53 @@ test("AI Analyst returns evidence-only context without a key and grounds configu
     assert.equal(modelRequest.model, "open-model");
     assert.match(modelRequest.messages[1].content, new RegExp(recorded.id));
     assert.match(modelRequest.messages[0].content, /total loss\/no exit/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("wallet transfer backfill persists exact SPL deltas and native lamports with partial-history coverage", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  await insertToken(db, MINT);
+  const hugeLamports = "9007199254740993123";
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    let result;
+    if (request.method === "getSignaturesForAddress") {
+      result = [{ signature: "wallet-backfill-signature", slot: 321, blockTime: 1798700000, err: null }];
+    } else if (request.method === "getTransaction") {
+      result = {
+        slot: 321, blockTime: 1798700000,
+        transaction: { message: { accountKeys: [], instructions: [{
+          program: "system", programId: "11111111111111111111111111111111", accounts: [],
+          parsed: { type: "transfer", info: { source: WALLET, destination: "11111111111111111111111111111111", lamports: hugeLamports } },
+        }] } },
+        meta: {
+          innerInstructions: [],
+          preTokenBalances: [{ accountIndex: 1, mint: MINT, owner: WALLET, uiTokenAmount: { amount: "1000", decimals: 2 } }],
+          postTokenBalances: [{ accountIndex: 1, mint: MINT, owner: WALLET, uiTokenAmount: { amount: "750", decimals: 2 } }],
+        },
+      };
+    } else result = null;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }), { status: 200 });
+  };
+  try {
+    const result = await backfillWalletTransferHistory({ DB: db, SOLANA_RPC_URL: "https://rpc.test" }, WALLET, {
+      maxPages: 2, pageSize: 10, maxTransactions: 10,
+    });
+    assert.equal(result.complete, true);
+    assert.equal(result.tokenObservationsInserted, 1);
+    assert.equal(result.nativeObservationsInserted, 1);
+    assert.equal(result.walletActivitiesInserted, 1);
+    const tokenRows = await db.prepare("SELECT raw_delta,decimals,direction FROM wallet_token_transfer_observations WHERE wallet_address=?").bind(WALLET).all();
+    assert.deepEqual(tokenRows.results, [{ raw_delta: "-250", decimals: 2, direction: "outflow" }]);
+    const nativeRows = await db.prepare("SELECT lamports,direction FROM wallet_native_transfer_observations WHERE wallet_address=?").bind(WALLET).all();
+    assert.deepEqual(nativeRows.results, [{ lamports: hugeLamports, direction: "outflow" }]);
+    const activity = await db.prepare("SELECT activity_type,amount_tokens FROM wallet_activities WHERE wallet_address=? AND mint=?").bind(WALLET, MINT).first();
+    assert.equal(activity.activity_type, "transfer_out");
+    assert.equal(activity.amount_tokens, -2.5);
   } finally {
     globalThis.fetch = originalFetch;
   }
