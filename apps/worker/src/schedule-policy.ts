@@ -7,6 +7,7 @@ export function getScheduledJobNames(scheduledAt: Date): string[] {
   const minute = scheduledAt.getUTCMinutes();
   const jobs = [
     "pumpportal-stream-start",
+    "stale-scanner-run-recovery",
     "market-discovery-solana",
     "social-intelligence-scan",
     "pending-alert-dispatch",
