@@ -1058,7 +1058,7 @@ export default function Home() {
   const backtestCoverageLabel = !backtestRuns.length
     ? "Not yet run"
     : backtestSnapshotCount > 0
-      ? (backtestWasTruncated ? "Truncated dataset" : backtestSnapshotCount.toLocaleString() + " snapshots")
+      ? (backtestWasTruncated ? "Truncated dataset" : backtestSnapshotCount.toLocaleString() + " observations")
       : "Legacy coverage unreported";
   const backtestCoverageDetail = !backtestRuns.length
     ? "No historical replay has been saved"
