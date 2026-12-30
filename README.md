@@ -140,6 +140,14 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
   - `0014_pool_creation_events.sql`–`0020_pool_creation_scan_failures.sql`: direct pool events/cursors, OHLCV candles/backfill, wallet SPL/SOL transfer observations, local knowledge chunks and bounded scan retries.
   - `0021_ai_usage_daily.sql`: daily Workers AI request accounting.
   - `0022_market_cap_sol_and_pnl_details.sql`: SOL-denominated market-cap and detailed P&L fields.
+  - `0023_operational_errors.sql`: bounded API and scheduled-job error reporting (30-day retention).
+
+### Operational error reporting
+- Unexpected API failures are persisted with a request ID, route, error name/message and bounded stack trace; client responses return HTTP 500 with the request ID rather than exposing internal exception text.
+- Scheduled task rejections and returned partial/error results are recorded independently, so one failed task does not prevent other scheduled tasks from being observed.
+- Authenticated operators can inspect the latest records with `GET /api/operator/errors?limit=30` (maximum 100). The endpoint requires `ADMIN_SECRET`.
+- Error records never include request bodies, authorization headers or query-string values. Records older than 30 days are pruned during writes.
+- Cloudflare Worker invocation logs are enabled for the API Worker in Wrangler configuration; this takes effect on the next deployment.
 
 ---
 
