@@ -30,7 +30,7 @@ const xml = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, characte
 const usd = (value?: number) => Number.isFinite(Number(value))
   ? new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 8 }).format(Number(value))
   : "—";
-const tokenPrice = (value?: number | null) => value == null || !Number.isFinite(Number(value)) ? "—" : `${Number(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 12 })}`;
+const tokenPrice = (value?: number | null) => value == null || !Number.isFinite(Number(value)) ? "—" : "$" + Number(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 12 });
 const date = (value?: string) => value && Number.isFinite(Date.parse(value))
   ? new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })
   : "—";
