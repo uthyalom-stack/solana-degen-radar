@@ -173,7 +173,7 @@ export class OpportunityService {
       bankrollUsd: bankroll,
       maxPositionPct: Number(env.MAX_PAPER_POSITION_PCT) || 10,
       riskPerTradePct: Number(env.RISK_PER_TRADE_PCT) || 1.5,
-      minLiquidityUsd: Number(env.MIN_OPPORTUNITY_LIQUIDITY_USD) || 10_000,
+      minLiquidityUsd: Number(env.MIN_OPPORTUNITY_LIQUIDITY_USD) || 1_000,
       maxObservationAgeMinutes: Number(env.MAX_OPPORTUNITY_OBSERVATION_AGE_MINUTES) || 60,
       liveTradingAuthorized: env.LIVE_TRADING_ENABLED === "true",
       calibration: null,
@@ -317,12 +317,23 @@ export class OpportunityService {
     return parseJson<OpportunityAssessment | null>(row.assessment_json, null);
   }
 
-  static async runOpportunityScan(db: D1Database, env: Env, limit = 5): Promise<{ examined: number; stored: number; errors: string[] }> {
+  static async runOpportunityScan(db: D1Database, env: Env, limit = 20): Promise<{ examined: number; stored: number; errors: string[] }> {
     const rows = await db.prepare(
       `SELECT t.mint FROM tokens t
        JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots x WHERE x.mint=t.mint ORDER BY observed_at DESC LIMIT 1)
        WHERE s.price_usd>0
-       ORDER BY COALESCE(s.momentum_score,0) DESC, s.volume_1h_usd DESC LIMIT ?`,
+       ORDER BY
+         CASE
+           WHEN s.market_cap_usd BETWEEN 3000 AND 20000 THEN 0
+           WHEN s.market_cap_usd IS NOT NULL AND s.market_cap_usd < 3000 THEN 1
+           WHEN s.market_cap_usd BETWEEN 20000 AND 100000 THEN 2
+           WHEN s.market_cap_usd > 100000 THEN 3
+           ELSE 4
+         END,
+         COALESCE(s.momentum_score,0) DESC,
+         COALESCE(s.volume_1h_usd,0) DESC,
+         s.observed_at DESC
+       LIMIT ?`,
     ).bind(Math.max(1, Math.min(20, limit))).all<any>();
 
     let stored = 0;
