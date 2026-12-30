@@ -190,6 +190,10 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
   const paperUnrealizedPnl = Number(selectedPaper?.unrealized_pnl_usd || 0);
   const paperPnl = paperRealizedPnl + paperUnrealizedPnl;
   const paperRoi = paperInvested > 0 ? paperPnl / paperInvested * 100 : 0;
+  const generatedPositionStatus = generated?.positionStatus || generated?.details?.positionStatus || "closed";
+  const generatedTotalPnl = generated
+    ? Number(generated.totalPnlUsd ?? (Number(generated.realizedPnlUsd || 0) + Number(generated.unrealizedPnlUsd || 0)))
+    : 0;
 
   return (
     <section className="pnl-workspace">
@@ -269,9 +273,10 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
       {generated && <div className="panel" style={{marginTop:18,maxWidth:820}}>
         <div className="muted tiny">SOLANA DEGEN RADAR · {generated.cardId}</div>
         <h3 style={{margin:"10px 0 4px"}}>{generated.symbol || "Trade"} result</h3>
-        <div style={{fontSize:34,fontWeight:800,letterSpacing:"-1px",color:generated.realizedPnlUsd >= 0 ? "#4ade80" : "#f87171"}}>{generated.realizedPnlUsd >= 0 ? "+" : ""}{money(generated.realizedPnlUsd)}</div>
-        <div className="muted small">{generated.roiPct >= 0 ? "+" : ""}{Number(generated.roiPct).toFixed(2)}% ROI · {generated.tradeType} TRADE</div>
-        <div className="muted tiny" style={{marginTop:14}}>Invested {money(generated.investedUsd)} · Entry {generated.details?.openedAt ? new Date(generated.details.openedAt).toLocaleString() : "—"} · Exit {generated.details?.closedAt ? new Date(generated.details.closedAt).toLocaleString() : "—"} · Hold {Math.floor((generated.durationSeconds || generated.details?.durationSeconds || 0) / 60)} min</div>
+        <div className="muted tiny">{generatedPositionStatus === "open" ? "OPEN POSITION · TOTAL PNL" : "CLOSED TRADE · REALIZED PNL"}</div>
+        <div style={{fontSize:34,fontWeight:800,letterSpacing:"-1px",color:generatedTotalPnl >= 0 ? "#4ade80" : "#f87171"}}>{generatedTotalPnl >= 0 ? "+" : ""}{money(generatedTotalPnl)}</div>
+        <div className="muted small">{generated.roiPct >= 0 ? "+" : ""}{Number(generated.roiPct).toFixed(2)}% ROI · {generated.tradeType} {generatedPositionStatus.toUpperCase()}</div>
+        <div className="muted tiny" style={{marginTop:14}}>Invested {money(generated.investedUsd)} · Entry {generated.details?.openedAt ? new Date(generated.details.openedAt).toLocaleString() : "—"} · {generatedPositionStatus === "open" ? "As of" : "Exit"} {generatedPositionStatus === "open" ? (generated.details?.currentObservedAt ? new Date(generated.details.currentObservedAt).toLocaleString() : "—") : (generated.details?.closedAt ? new Date(generated.details.closedAt).toLocaleString() : "—")} · Hold {Math.floor((generated.durationSeconds || generated.details?.durationSeconds || 0) / 60)} min</div>
         <img alt={`${generated.symbol || "Token"} PnL share card`} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildPnlCardSvg({ cardId: generated.cardId, tradeType: generated.tradeType, symbol: generated.symbol, name: generated.name, mint: generated.mint, investedUsd: generated.investedUsd, realizedPnlUsd: generated.realizedPnlUsd, unrealizedPnlUsd: generated.unrealizedPnlUsd, totalPnlUsd: generated.totalPnlUsd, positionStatus: generated.positionStatus || generated.details?.positionStatus, currentPriceUsd: generated.currentPriceUsd ?? generated.details?.currentPriceUsd, currentValueUsd: generated.currentValueUsd ?? generated.details?.currentValueUsd, marketCapUsd: generated.marketCapUsd ?? generated.details?.marketCapUsd, roiPct: generated.roiPct, buyPriceUsd: generated.buyPriceUsd ?? generated.details?.buyPriceUsd, sellPriceUsd: generated.sellPriceUsd ?? generated.details?.sellPriceUsd, quantity: generated.quantity ?? generated.details?.quantity, openedAt: generated.details?.openedAt, closedAt: generated.details?.closedAt, currentObservedAt: generated.details?.currentObservedAt, durationSeconds: generated.durationSeconds ?? generated.details?.durationSeconds, verificationUrl: generated.isPublic ? generated.verificationUrl : undefined, txSignature: generated.txSignature }))}`} style={{display:"block",width:"100%",height:"auto",borderRadius:14,marginTop:18,border:"1px solid var(--border, #334155)"}} />
         <div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:16}}>
           <button className="button primary" onClick={() => void sharePnlImage()}>Share / Download PNG</button>
