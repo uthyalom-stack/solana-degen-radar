@@ -2,6 +2,59 @@ import type { Env } from "../types.ts";
 import type { ProviderHealth } from "@radar/shared";
 import { fetchJson } from "../lib/http.ts";
 
+export type PoolCreationEvidence = {
+  protocol: "raydium_cpmm" | "meteora_dlmm";
+  poolAddress: string;
+  mintA: string;
+  mintB: string;
+  instruction: string;
+};
+function decodeBase58Prefix(value: string, length = 8): number[] {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  const bytes = [0];
+  for (const char of value) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) return [];
+    let carry = digit;
+    for (let i = 0; i < bytes.length; i++) {
+      carry += bytes[i] * 58;
+      bytes[i] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) { bytes.push(carry & 0xff); carry >>= 8; }
+  }
+  let leading = 0;
+  while (leading < value.length && value[leading] === "1") leading++;
+  const significant = bytes.reverse();
+  if (significant.length && significant[0] === 0) significant.shift();
+  return [...Array(leading).fill(0), ...significant].slice(0, length);
+}
+const POOL_INIT_DISCRIMINATORS = new Map<string, { protocol: PoolCreationEvidence["protocol"]; instruction: string; pool: number; mintA: number; mintB: number }>([
+  ["175,175,109,31,13,152,155,237", { protocol: "raydium_cpmm", instruction: "initialize", pool: 3, mintA: 4, mintB: 5 }],
+  ["67,153,175,39,218,16,38,32", { protocol: "raydium_cpmm", instruction: "initialize_v2", pool: 3, mintA: 4, mintB: 5 }],
+  ["45,154,237,210,221,15,166,92", { protocol: "meteora_dlmm", instruction: "initialize_lb_pair", pool: 0, mintA: 2, mintB: 3 }],
+  ["73,59,36,120,237,83,108,198", { protocol: "meteora_dlmm", instruction: "initialize_lb_pair2", pool: 0, mintA: 2, mintB: 3 }],
+  ["46,39,41,135,111,183,200,64", { protocol: "meteora_dlmm", instruction: "initialize_customizable_permissionless_lb_pair", pool: 0, mintA: 2, mintB: 3 }],
+  ["243,73,129,126,51,19,241,107", { protocol: "meteora_dlmm", instruction: "initialize_customizable_permissionless_lb_pair2", pool: 0, mintA: 2, mintB: 3 }],
+]);
+export function parsePoolCreationInstructions(instructions: any[], accountKeys: string[] = []): PoolCreationEvidence[] {
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  const output: PoolCreationEvidence[] = [];
+  for (const instruction of instructions || []) {
+    const programId = instruction?.programId;
+    if ((programId !== raydium && programId !== meteora) || typeof instruction?.data !== "string") continue;
+    const spec = POOL_INIT_DISCRIMINATORS.get(decodeBase58Prefix(instruction.data).join(","));
+    if (!spec || (spec.protocol === "raydium_cpmm" && programId !== raydium) || (spec.protocol === "meteora_dlmm" && programId !== meteora)) continue;
+    const accounts = Array.isArray(instruction.accounts) ? instruction.accounts : [];
+    const resolve = (index: number) => typeof accounts[index] === "string" ? accounts[index] : typeof accounts[index] === "number" ? accountKeys[accounts[index]] || "" : "";
+    const poolAddress = resolve(spec.pool), mintA = resolve(spec.mintA), mintB = resolve(spec.mintB);
+    if (!poolAddress || !mintA || !mintB || mintA === mintB) continue;
+    output.push({ protocol: spec.protocol, poolAddress, mintA, mintB, instruction: spec.instruction });
+  }
+  return output;
+}
+
 export type TokenBalanceDelta = { owner: string; mint: string; rawDelta: string; decimals: number; uiDelta: number };
 
 /** Reconcile transaction-level SPL/Token-2022 balances by owner and mint.
@@ -434,6 +487,7 @@ export class SolanaRpcClient {
     tokenBalanceChanges: Array<{ owner: string; mint: string; rawDelta: string; decimals: number; uiDelta: number }>;
     programIds: string[];
     accountKeys: string[];
+    poolCreations: PoolCreationEvidence[];
   } | null> {
     try {
       const tx = await this.rpcCall<any>("getTransaction", [
@@ -450,6 +504,7 @@ export class SolanaRpcClient {
       const instructions = [...topLevel, ...inner];
       const programIds = Array.from(new Set(instructions.map((ix: any) => ix.programId).filter((v: any): v is string => typeof v === "string")));
       const accountKeys = (message.accountKeys || []).map((key: any) => typeof key === "string" ? key : key?.pubkey).filter((v: any): v is string => typeof v === "string");
+      const poolCreations = parsePoolCreationInstructions(instructions, accountKeys);
       for (const ix of instructions) {
         if (ix.program === "system" && ix.parsed?.type === "transfer") {
           const info = ix.parsed.info;
@@ -469,6 +524,7 @@ export class SolanaRpcClient {
         tokenBalanceChanges,
         programIds,
         accountKeys,
+        poolCreations,
       };
     } catch {
       return null;
