@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
+import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { XAdapter } from "../src/adapters/x.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import {
@@ -305,4 +306,38 @@ test("wallet cross-token history enforces safe pagination bounds", async () => {
   assert.equal(result.pagination.offset, 0);
   assert.equal(result.pagination.hasMore, false);
   assert.equal(result.pagination.nextOffset, null);
+});
+
+
+test("SPL and Token-2022 balance reconciliation uses exact raw integer deltas", () => {
+  const pre = [
+    { accountIndex: 1, mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "9007199254740993", decimals: 6 } },
+    { accountIndex: 2, mint: "MintB", owner: "WalletA", uiTokenAmount: { amount: "500", decimals: 2 } },
+    { accountIndex: 3, mint: "MintC", owner: "WalletA", uiTokenAmount: { amount: "100", decimals: 0 } },
+  ];
+  const post = [
+    { accountIndex: 1, mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "9007199254740995", decimals: 6 } },
+    { accountIndex: 2, mint: "MintB", owner: "WalletA", uiTokenAmount: { amount: "125", decimals: 2 } },
+    { accountIndex: 4, mint: "MintD", owner: "WalletA", uiTokenAmount: { amount: "42", decimals: 3 } },
+  ];
+  const changes = parseTokenBalanceChanges(pre, post);
+  assert.deepEqual(changes.map(x => [x.mint, x.rawDelta, x.decimals]), [
+    ["MintA", "2", 6],
+    ["MintB", "-375", 2],
+    ["MintC", "-100", 0],
+    ["MintD", "42", 3],
+  ]);
+  assert.equal(changes[0].uiDelta, 0.000002);
+  assert.equal(changes[1].uiDelta, -3.75);
+  assert.equal(changes[2].uiDelta, -100);
+  assert.equal(changes[3].uiDelta, 0.042);
+});
+
+test("SPL balance reconciliation ignores malformed rows and unchanged balances", () => {
+  const changes = parseTokenBalanceChanges(
+    [{ mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "10", decimals: 0 } },
+     { mint: "MintBad", owner: "WalletA", uiTokenAmount: { amount: "not-an-integer", decimals: 0 } }],
+    [{ mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "10", decimals: 0 } }],
+  );
+  assert.deepEqual(changes, []);
 });
