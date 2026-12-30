@@ -744,34 +744,6 @@ export class SolanaRpcClient {
   }
 
   /** Poll configured launchpad/AMM program accounts for recent transactions involving tracked mints. */
-  /** Scan a small, deterministic sample of direct Raydium CPMM and Meteora DLMM program history. */
-  async getRecentPoolCreationTransactions(limit = 5): Promise<Array<{
-    signature: string; slot: number | null; blockTime: number | null;
-    poolCreation: PoolCreationEvidence;
-  }>> {
-    const programs = [
-      "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
-      "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
-      "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
-    ];
-    const output: Array<{ signature: string; slot: number | null; blockTime: number | null; poolCreation: PoolCreationEvidence }> = [];
-    const boundedLimit = Math.max(1, Math.min(10, Math.floor(limit)));
-    for (const programId of programs) {
-      const page = await this.getAddressSignaturesWithStatus(programId, { limit: boundedLimit });
-      for (const signature of page.signatures) {
-        if (signature.err) continue;
-        const tx = await this.getParsedTransaction(signature.signature);
-        for (const poolCreation of tx?.poolCreations || []) {
-          if (poolCreation.protocol === "raydium_cpmm" && programId !== programs[0]) continue;
-          if (poolCreation.protocol === "meteora_dlmm" && programId !== programs[1]) continue;
-          if (poolCreation.protocol === "raydium_clmm" && programId !== programs[2]) continue;
-          output.push({ signature: signature.signature, slot: signature.slot, blockTime: signature.blockTime, poolCreation });
-        }
-      }
-    }
-    return output;
-  }
-
   async getRecentProgramTransactions(programIds: string[], limit = 5): Promise<Array<{
     programId: string; signature: string; slot: number | null; blockTime: number | null; accountKeys: string[];
   }>> {
