@@ -18,6 +18,7 @@ import { BacktestService } from "../src/intelligence/backtest-service.ts";
 import { getProviderConfigurationStatus } from "../src/provider-configuration.ts";
 import { runDirectPoolDiscovery } from "../src/discovery/pool-discovery.ts";
 import { collectPoolOhlcv } from "../src/discovery/market-history.ts";
+import { AiAnalystService } from "../src/intelligence/ai-analyst.ts";
 
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -1429,6 +1430,47 @@ test("OHLCV collector stores hourly candles idempotently with source and pool id
     assert.equal(second.candlesInserted, 0);
     assert.equal(rows.results.length, 2);
     assert.ok(rows.results.every(row => row.provider === "geckoterminal" && row.timeframe === "hour" && row.aggregate === 1));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("AI Analyst returns evidence-only context without a key and grounds configured model prompts", async () => {
+  const db = createDatabase();
+  await insertToken(db, MINT, { symbol: "RADAR" });
+  const recorded = await EvidenceLedger.record(db, {
+    entityType: "token", entityId: MINT, evidenceFamily: "market",
+    evidenceType: "unit_test_market_observation", provider: "test-fixture",
+    sourceRecordId: "fixture:market:1", observedAt: "2026-12-30T06:00:00.000Z",
+    payload: { priceUsd: 0.0123, liquidityUsd: 15000 },
+    schemaVersion: "1", parserVersion: "1", qualityStatus: "observed",
+    confidenceClass: "confirmed", confidenceReason: "Deterministic test fixture",
+    idempotencyKey: "ai-analyst-fixture-1",
+  });
+  const baseEnv = { DB: db };
+  const notConfigured = await AiAnalystService.answer(baseEnv, {
+    question: "Summarise the observed market evidence and what is still unknown.", mint: MINT,
+  });
+  assert.equal(notConfigured.status, "not_configured");
+  assert.equal(notConfigured.context.evidenceCount, 1);
+  assert.equal(notConfigured.context.evidence[0].id, recorded.id);
+
+  const originalFetch = globalThis.fetch;
+  let modelRequest;
+  globalThis.fetch = async (_input, init) => {
+    modelRequest = JSON.parse(init.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: "Observed price evidence is [fixture]. Liquidity remains a snapshot, not executable depth." } }] }), { status: 200 });
+  };
+  try {
+    const answer = await AiAnalystService.answer({
+      DB: db, AI_BASE_URL: "https://model.test/v1", AI_API_KEY: "test-key", AI_MODEL: "open-model",
+    }, { question: "Explain the evidence.", mint: MINT });
+    assert.equal(answer.status, "answered");
+    assert.match(answer.answer, /Observed price evidence/);
+    assert.equal(modelRequest.model, "open-model");
+    assert.match(modelRequest.messages[1].content, new RegExp(recorded.id));
+    assert.match(modelRequest.messages[0].content, /total loss\/no exit/);
   } finally {
     globalThis.fetch = originalFetch;
   }
