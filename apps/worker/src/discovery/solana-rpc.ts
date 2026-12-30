@@ -164,6 +164,11 @@ export class SolanaRpcClient {
           continue;
         }
         if (response.status >= 500 && endpoint.primary && this.fallbackEndpoint !== this.endpoint) continue;
+        if (last.error || response.status >= 400) {
+          const detail = typeof last.error === "string" ? last.error : JSON.stringify(last.error || {});
+          const message = `Solana RPC ${method} failed on ${endpoint.primary ? "primary" : "fallback"} endpoint (HTTP/status ${last.status}): ${detail.slice(0, 300)}`;
+          if (!this.errors.includes(message)) this.errors.push(message);
+        }
         return last;
       } catch (error) {
         last = { result: null, error, status: 0 };
