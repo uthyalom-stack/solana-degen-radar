@@ -1873,3 +1873,35 @@ test("PnL API generates verifiable open-position and closed-trade cards from the
   assert.equal(publicClosedCard.details.positionStatus, "closed");
   assert.equal(publicClosedCard.details.source, "paper_trade_ledger");
 });
+
+
+test("token list surfaces PumpPortal SOL market cap and price when USD conversion is unavailable", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db, DASHBOARD_ORIGIN: "*" };
+  await insertToken(db, MINT, { symbol: "PUMPSOL", name: "PumpPortal SOL Test" });
+  await db.prepare("UPDATE tokens SET metadata_json=? WHERE mint=?")
+    .bind(JSON.stringify({ provider: "pumpportal", raw: { marketCapSol: 28.1 } }), MINT).run();
+  const observedAt = new Date().toISOString();
+  await db.prepare(
+    `INSERT INTO token_snapshots
+      (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
+     VALUES (?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'{}',?)`,
+  ).bind(
+    `snap:pumpportal-sol-fallback:${MINT}`,
+    MINT,
+    null,
+    observedAt,
+    JSON.stringify({ source: "pumpportal_bonding_curve", marketCapSol: 28.1, priceSol: 2.81e-8, marketCapUsd: null, priceUsd: null }),
+  ).run();
+
+  const worker = (await import("../src/index.ts")).default;
+  const response = await worker.fetch(new Request("https://radar.test/api/tokens?limit=10"), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(response.status, 200);
+  const rows = await response.json();
+  const token = rows.find(row => row.mint === MINT);
+  assert.ok(token);
+  assert.equal(token.market_cap_usd, null);
+  assert.equal(token.market_cap_sol, 28.1);
+  assert.equal(token.price_sol, 2.81e-8);
+  assert.equal(token.market_cap_source, "pumpportal_bonding_curve");
+});
