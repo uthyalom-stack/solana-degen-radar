@@ -499,7 +499,7 @@ export class SolanaRpcClient {
     signature: string;
     blockTime: number | null;
     slot: number | null;
-    transfers: Array<{ from: string; to: string; lamports: string }>;
+    transfers: Array<{ from: string; to: string; lamports: string; lamportsExact: boolean }>;
     tokenBalanceChanges: Array<{ owner: string; mint: string; rawDelta: string; decimals: number; uiDelta: number }>;
     programIds: string[];
     accountKeys: string[];
@@ -512,7 +512,7 @@ export class SolanaRpcClient {
       ]);
 
       if (!tx) return null;
-      const transfers: Array<{ from: string; to: string; lamports: string }> = [];
+      const transfers: Array<{ from: string; to: string; lamports: string; lamportsExact: boolean }> = [];
       const tokenBalanceChanges = parseTokenBalanceChanges(tx.meta?.preTokenBalances || [], tx.meta?.postTokenBalances || []);
       const message = tx.transaction?.message || {};
       const topLevel = message.instructions || [];
@@ -527,7 +527,11 @@ export class SolanaRpcClient {
           transfers.push({
             from: info.source,
             to: info.destination,
-            lamports: /^\d+$/.test(String(info.lamports ?? "")) ? String(info.lamports) : "0",
+            lamports: typeof info.lamports === "string" && /^\d+$/.test(info.lamports)
+              ? info.lamports
+              : Number.isSafeInteger(info.lamports) && info.lamports >= 0 ? String(info.lamports) : "0",
+            lamportsExact: (typeof info.lamports === "string" && /^\d+$/.test(info.lamports)) ||
+              (Number.isSafeInteger(info.lamports) && info.lamports >= 0),
           });
         }
       }
