@@ -148,6 +148,7 @@ export class AiAnalystService {
         messages,
         temperature: 0.2,
         max_completion_tokens: 800,
+        chat_template_kwargs: { enable_thinking: false },
       });
       answer = result?.choices?.[0]?.message?.content || result?.response || "";
       provider = "Cloudflare Workers AI";
