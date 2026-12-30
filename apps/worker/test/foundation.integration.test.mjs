@@ -1482,6 +1482,8 @@ test("AI Analyst returns evidence-only context without a key and grounds configu
     }, { question: "Explain the evidence.", mint: MINT });
     assert.equal(answer.status, "answered");
     assert.match(answer.answer, /Observed price evidence/);
+    assert.equal(answer.context.evidenceReferences[0].id, recorded.id);
+    assert.ok(answer.context.knowledgeMatches.length > 0);
     assert.equal(modelRequest.model, "open-model");
     assert.match(modelRequest.messages[1].content, new RegExp(recorded.id));
     assert.match(modelRequest.messages[0].content, /total loss\/no exit/);
