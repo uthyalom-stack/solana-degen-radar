@@ -2,6 +2,9 @@ import type { Env, Pair } from "../types.ts";
 import type { ProviderHealth } from "@radar/shared";
 import { fetchWithRetry } from "../lib/http.ts";
 
+const SOL_MINT = "So11111111111111111111111111111111111111112";
+let cachedSolUsd: { price: number; expiresAt: number } | null = null;
+
 export class DexScreenerClient {
   private baseUrl: string;
 
@@ -43,6 +46,22 @@ export class DexScreenerClient {
     } catch {
       return [];
     }
+  }
+
+  /** Resolve SOL/USD from the deepest stable-quoted SOL market. Cached per isolate to avoid provider fan-out. */
+  async getSolPriceUsd(): Promise<number | null> {
+    if (cachedSolUsd && cachedSolUsd.expiresAt > Date.now()) return cachedSolUsd.price;
+    const pairs = await this.getPairsForMints([SOL_MINT]);
+    const stableQuotes = new Set(["USDC", "USDT", "USDS", "USD1"]);
+    const candidates = pairs
+      .filter(pair => pair.baseToken?.address === SOL_MINT
+        && stableQuotes.has(String(pair.quoteToken?.symbol || "").toUpperCase())
+        && Number(pair.priceUsd) > 0)
+      .sort((a, b) => (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0));
+    const price = Number(candidates[0]?.priceUsd);
+    if (!Number.isFinite(price) || price <= 0) return null;
+    cachedSolUsd = { price, expiresAt: Date.now() + 60_000 };
+    return price;
   }
 
   async getPairsForMints(mints: string[]): Promise<Pair[]> {
