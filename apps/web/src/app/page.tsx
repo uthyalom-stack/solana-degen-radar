@@ -1256,6 +1256,11 @@ export default function Home() {
           ))}
         </nav>
 
+        <a href="/analyst" className="nav-item" style={{ textDecoration: "none" }} title="AI Analyst">
+          <span className="nav-icon">✦</span>
+          {!sidebarCollapsed && <span>AI Analyst</span>}
+        </a>
+
         {!sidebarCollapsed && (
           <div className="sidebar-footer">
             <div className="status-indicator">
