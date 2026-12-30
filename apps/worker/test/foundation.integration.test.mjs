@@ -1596,3 +1596,35 @@ test("backtest uses hourly OHLCV candles with past-only derived momentum and poi
   assert.equal(result.summary.snapshotsMissingRequiredSignals, 1, "first candle has no past-only momentum history");
   assert.ok(result.totalTrades > 0);
 });
+
+
+test("OHLCV backfill cursor advances into older candles and marks completion", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  await insertToken(db, MINT);
+  await insertSnapshot(db, MINT, "2026-12-30T06:00:00.000Z", 0.01, 15000, { pairAddress: "So11111111111111111111111111111111111111112" });
+  const requests = [];
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    requests.push(url);
+    const rows = url.searchParams.has("before_timestamp")
+      ? [[500, 0.005, 0.006, 0.004, 0.0055, 500]]
+      : [[1000, 0.01, 0.011, 0.009, 0.0105, 1000], [2000, 0.0105, 0.012, 0.01, 0.0115, 1200]];
+    return new Response(JSON.stringify({ data: { attributes: { ohlcv_list: rows } } }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, GECKOTERMINAL_API_URL: "https://gecko.test/api/v2" };
+    const first = await collectPoolOhlcv(env, { poolLimit: 1, candleLimit: 2 });
+    const second = await collectPoolOhlcv(env, { poolLimit: 1, candleLimit: 2 });
+    const rows = await db.prepare("SELECT candle_at FROM pool_ohlcv_candles WHERE mint=? ORDER BY candle_at").bind(MINT).all();
+    const cursor = await db.prepare("SELECT before_timestamp,backfill_complete FROM pool_ohlcv_backfill_cursors WHERE pool_address=?").bind("So11111111111111111111111111111111111111112").first();
+    assert.equal(first.historicalPagesFetched, 0);
+    assert.equal(second.historicalPagesFetched, 1);
+    assert.ok(requests.some(url => url.searchParams.get("before_timestamp") === "999"));
+    assert.equal(rows.results.length, 3);
+    assert.equal(cursor.backfill_complete, 1);
+    assert.equal(cursor.before_timestamp, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
