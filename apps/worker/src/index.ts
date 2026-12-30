@@ -1847,11 +1847,39 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     // 8. Trigger Scans
     if (path === "/api/scan" && method === "POST") {
       const market = await runMarketScan(env);
+      if (market.status === "skipped") return json(market);
+
       const advanced = await runMultiSourceDiscovery(env).catch(error => ({ error: String(error) }));
       const poolDiscovery = await runDirectPoolDiscovery(env).catch(error => ({ error: String(error) }));
       const marketHistory = await collectPoolOhlcv(env).catch(error => ({ error: String(error) }));
+      const scanErrors = [...(market.errors || [])];
+      const collectStepErrors = (step: any, label: string) => {
+        if (step?.error) scanErrors.push(`${label}: ${String(step.error)}`);
+        if (Array.isArray(step?.errors)) {
+          for (const item of step.errors) scanErrors.push(`${label}: ${typeof item === "string" ? item : JSON.stringify(item)}`);
+        }
+      };
+      collectStepErrors(advanced, "Advanced discovery");
+      collectStepErrors(poolDiscovery, "Direct pool discovery");
+      collectStepErrors(marketHistory, "Market history");
+      const extraWork = Number(advanced?.evidence_written || 0) +
+        Number(poolDiscovery?.eventsInserted || 0) + Number(marketHistory?.candlesInserted || 0);
+      const status = scanErrors.length
+        ? ((Number(market.saved || 0) > 0 || extraWork > 0) ? "partial" : "error")
+        : market.status;
+      const message = scanErrors.length
+        ? `Manual scan ${status}: ${Number(market.saved || 0) + extraWork} observation(s) saved; ${scanErrors.length} issue(s) reported.`
+        : market.message || `Manual scan completed: ${Number(market.saved || 0)} token observation(s) saved.`;
       await PerformanceService.recordActivity(env.DB, "default", "market_scan");
-      return json({ ...market, advancedDiscovery: advanced, directPoolDiscovery: poolDiscovery, marketHistory });
+      return json({
+        ...market,
+        status,
+        errors: scanErrors,
+        message,
+        advancedDiscovery: advanced,
+        directPoolDiscovery: poolDiscovery,
+        marketHistory,
+      });
     }
 
     if (path === "/api/social/scan" && method === "POST") {
