@@ -2,6 +2,32 @@ import type { Env } from "../types.ts";
 import type { ProviderHealth } from "@radar/shared";
 import { fetchJson } from "../lib/http.ts";
 
+export type TokenBalanceDelta = { owner: string; mint: string; rawDelta: string; decimals: number; uiDelta: number };
+
+/** Reconcile transaction-level SPL/Token-2022 balances by owner and mint.
+ * These are net balance changes, not a claim that every individual transfer was decoded.
+ */
+export function parseTokenBalanceChanges(preRows: any[] = [], postRows: any[] = []): TokenBalanceDelta[] {
+  const read = (rows: any[]) => new Map<string, { owner: string; mint: string; amount: bigint; decimals: number }>(
+    rows.filter(row => row?.owner && row?.mint && /^\\d+$/.test(String(row?.uiTokenAmount?.amount ?? ""))).map(row => [
+      `${row.owner}:${row.mint}`,
+      { owner: row.owner, mint: row.mint, amount: BigInt(row.uiTokenAmount.amount), decimals: Number(row.uiTokenAmount.decimals) || 0 },
+    ])
+  );
+  const pre = read(preRows);
+  const post = read(postRows);
+  return Array.from(new Set([...pre.keys(), ...post.keys()])).flatMap(key => {
+    const before = pre.get(key);
+    const after = post.get(key);
+    const row = after || before!;
+    const delta = (after?.amount ?? 0n) - (before?.amount ?? 0n);
+    if (delta === 0n) return [];
+    const decimals = after?.decimals ?? before?.decimals ?? 0;
+    const rawDelta = delta.toString();
+    return [{ owner: row.owner, mint: row.mint, rawDelta, decimals, uiDelta: Number(rawDelta) / (10 ** decimals) }];
+  });
+}
+
 export class SolanaRpcClient {
   private endpoint: string;
   private quoteBase: string;
@@ -417,25 +443,7 @@ export class SolanaRpcClient {
 
       if (!tx) return null;
       const transfers: Array<{ from: string; to: string; lamports: number }> = [];
-      const balanceRows = (rows: any[]) => new Map<string, { owner: string; mint: string; amount: bigint; decimals: number }>(
-        (rows || []).filter(row => row?.owner && row?.mint && /^\\d+$/.test(String(row?.uiTokenAmount?.amount ?? ""))).map(row => [
-          `${row.owner}:${row.mint}`,
-          { owner: row.owner, mint: row.mint, amount: BigInt(row.uiTokenAmount.amount), decimals: Number(row.uiTokenAmount.decimals) || 0 },
-        ])
-      );
-      const pre = balanceRows(tx.meta?.preTokenBalances || []);
-      const post = balanceRows(tx.meta?.postTokenBalances || []);
-      const tokenBalanceChanges = Array.from(new Set([...pre.keys(), ...post.keys()])).flatMap(key => {
-        const before = pre.get(key);
-        const after = post.get(key);
-        const row = after || before!;
-        const delta = (after?.amount ?? 0n) - (before?.amount ?? 0n);
-        if (delta === 0n) return [];
-        const decimals = after?.decimals ?? before?.decimals ?? 0;
-        const rawDelta = delta.toString();
-        const uiDelta = Number(rawDelta) / (10 ** decimals);
-        return [{ owner: row.owner, mint: row.mint, rawDelta, decimals, uiDelta }];
-      });
+      const tokenBalanceChanges = parseTokenBalanceChanges(tx.meta?.preTokenBalances || [], tx.meta?.postTokenBalances || []);
       const message = tx.transaction?.message || {};
       const topLevel = message.instructions || [];
       const inner = (tx.meta?.innerInstructions || []).flatMap((group: any) => group.instructions || []);
