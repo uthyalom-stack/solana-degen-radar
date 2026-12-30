@@ -1,5 +1,6 @@
 import type { Env } from "../types.ts";
 import { fetchJson } from "../lib/http.ts";
+import { KnowledgeBaseService } from "./knowledge-base.ts";
 
 type EvidenceRow = {
   id: string; evidence_family: string; evidence_type: string; provider: string;
@@ -44,6 +45,7 @@ export class AiAnalystService {
       };
     });
 
+    const knowledge = await KnowledgeBaseService.search(env.DB, `${question} ${token?.symbol || ""} ${token?.name || ""}`, 5);
     const context = {
       token: token ? {
         mint: token.mint, name: token.name, symbol: token.symbol, source: token.source,
@@ -63,6 +65,9 @@ export class AiAnalystService {
       evidence,
       evidenceCount: evidence.length,
       evidenceCoverage: evidence.length ? "bounded_recent_evidence" : "no_evidence_rows",
+      knowledgeMatches: knowledge.matches,
+      knowledgeCandidatesScanned: knowledge.candidatesScanned,
+      knowledgeRetrievalMode: knowledge.retrievalMode,
     };
 
     const baseUrl = (env.AI_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/$/, "");
@@ -77,7 +82,7 @@ export class AiAnalystService {
 
     const prompt = [
       "You are Solana Degen Radar's evidence-grounded research analyst.",
-      "Use only the supplied context. Cite evidence IDs in square brackets for factual claims.",
+      "Use only the supplied context. Cite evidence IDs in square brackets for factual claims and knowledge chunks as [KB:chunkId].",
       "Separate observed facts, inferences, and unknowns. Never invent missing data or imply that absence of evidence is proof of safety.",
       "Do not claim shared funders prove common ownership, do not treat same-slot activity as common control, and do not call social hype independent corroboration.",
       "Do not give guaranteed returns, fixed upside targets, or calibrated probabilities. Outcomes are unbounded and total loss/no exit are possible.",
