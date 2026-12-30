@@ -8,6 +8,7 @@ import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
 import { derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
+import { filterTransactionsForWallet } from "../../web/src/lib/wallet-scope.ts";
 import { XAdapter } from "../src/adapters/x.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import {
@@ -512,6 +513,18 @@ test("Evidence payload serialization safely normalizes optional provider values"
   assert.deepEqual(parsed.list, [null, null]);
 });
 
+
+test("wallet transaction scope never leaks another connected account", () => {
+  const transactions = [
+    { signature: "mine", walletAddress: "Wallet-A" },
+    { signature: "other", walletAddress: "Wallet-B" },
+    { signature: "missing", walletAddress: null },
+  ];
+  assert.deepEqual(filterTransactionsForWallet(transactions, "wallet-a"), [transactions[0]]);
+  assert.deepEqual(filterTransactionsForWallet(transactions, "wallet-b"), [transactions[1]]);
+  assert.deepEqual(filterTransactionsForWallet(transactions, null), []);
+  assert.deepEqual(filterTransactionsForWallet(transactions, ""), []);
+});
 
 test("PnL card SVG contains a shareable result with entry, exit, hold time and mint", () => {
   const svg = buildPnlCardSvg({
