@@ -770,6 +770,12 @@ export default function Home() {
     setMessage("");
     setOperatorAccessVerified(false);
     setInternalAccessVerified(false);
+    if (typeof window !== "undefined") {
+      if (authSecretInput.trim()) localStorage.setItem("radar_auth_secret", authSecretInput.trim());
+      else localStorage.removeItem("radar_auth_secret");
+      if (internalSecretInput.trim()) localStorage.setItem("radar_internal_secret", internalSecretInput.trim());
+      else localStorage.removeItem("radar_internal_secret");
+    }
     try {
       const [adminResult, internalResult] = await Promise.allSettled([
         authSecretInput.trim() ? apiRequest<{ ok: boolean }>("/api/operator/verify") : Promise.reject(new Error("ADMIN_SECRET not entered")),
