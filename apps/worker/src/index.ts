@@ -246,7 +246,15 @@ async function runMarketScan(env: Env) {
     ])).slice(0, 60);
 
     if (candidates.length > 0) {
-      const pairs = await dexClient.getPairsForMints(candidates);
+      const [pairs, solPricePairs] = await Promise.all([
+        dexClient.getPairsForMints(candidates),
+        dexClient.getPairsForMints(["So11111111111111111111111111111111111111112"]),
+      ]);
+      const solUsdPair = solPricePairs
+        .filter(pair => pair.baseToken?.address === "So11111111111111111111111111111111111111112" &&
+          ["USDC", "USDT"].includes(String(pair.quoteToken?.symbol || "").toUpperCase()) && num(pair.priceUsd) != null)
+        .sort((a, b) => (num(b.liquidity?.usd) ?? 0) - (num(a.liquidity?.usd) ?? 0))[0];
+      const solUsdPrice = num(solUsdPair?.priceUsd);
       const bestPairs = new Map<string, Pair>();
 
       for (const pair of pairs) {
@@ -283,10 +291,95 @@ async function runMarketScan(env: Env) {
         });
       }
 
+      // Bound expensive per-token RPC/security work so scheduled discovery finishes
+      // within its five-minute cadence. New PumpPortal launches are preserved by
+      // the lightweight bonding-curve observation path below.
       const sortedPairs = Array.from(bestPairs.values()).sort(
         (a, b) => (num(b.liquidity?.usd) ?? 0) - (num(a.liquidity?.usd) ?? 0)
-      );
+      ).slice(0, 10);
       const dexObservedMints = new Set(sortedPairs.map(pair => pair.baseToken?.address).filter(Boolean));
+
+      // Preserve Pump.fun launch candidates before a DEX indexer has created a
+      // searchable pool. This reserve-ratio price is indicative only; virtual
+      // reserves are not actual liquidity, so no-trade safeguards remain active.
+      const launchEventRows = launchMints.length
+        ? await env.DB.prepare(
+            `SELECT mint,observed_at,raw_json FROM pumpportal_events
+             WHERE mint IN (${launchMints.map(() => "?").join(",")})
+               AND lower(event_type) LIKE '%create%'
+             ORDER BY observed_at DESC`,
+          ).bind(...launchMints).all<any>()
+        : { results: [] as any[] };
+      const fallbackSeen = new Set<string>();
+      for (const row of launchEventRows.results || []) {
+        const mint = String(row.mint || "");
+        if (!mint || fallbackSeen.has(mint) || bestPairs.has(mint)) continue;
+        fallbackSeen.add(mint);
+        let envelope: any = {};
+        try { envelope = JSON.parse(String(row.raw_json || "{}")); } catch { envelope = {}; }
+        const event = envelope?.raw || envelope;
+        const virtualSol = num(event?.vSolInBondingCurve);
+        const virtualTokens = num(event?.vTokensInBondingCurve);
+        const marketCapSol = num(event?.marketCapSol);
+        if (virtualSol == null || virtualTokens == null || virtualSol <= 0 || virtualTokens <= 0) continue;
+        const priceSol = virtualSol / virtualTokens;
+        const priceUsd = solUsdPrice != null ? priceSol * solUsdPrice : null;
+        const marketCapUsd = marketCapSol != null && solUsdPrice != null ? marketCapSol * solUsdPrice : null;
+        const payload = {
+          source: "pumpportal_bonding_curve",
+          launchEventObservedAt: row.observed_at,
+          marketCapSol,
+          marketCapUsd,
+          priceSol,
+          priceUsd,
+          solUsdPrice,
+          virtualSolReserves: virtualSol,
+          virtualTokenReserves: virtualTokens,
+          bondingCurveKey: event?.bondingCurveKey || null,
+          signature: event?.signature || null,
+          note: "Indicative spot estimate from PumpPortal virtual bonding-curve reserves. Virtual reserves are not withdrawable liquidity; no DEX pool, real liquidity, volume, or executable route is implied.",
+        };
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO token_snapshots
+            (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,fdv_usd,momentum_score,txns_5m_json,raw_json)
+           VALUES (?,?,NULL,?,?,NULL,NULL,NULL,?,NULL,NULL,'{}',?)`,
+        ).bind(
+          `snap:pumpportal:${mint}:${row.observed_at}`,
+          mint,
+          row.observed_at,
+          priceUsd,
+          marketCapUsd,
+          JSON.stringify(payload),
+        ).run();
+        await EvidenceLedger.record(env.DB, {
+          entityType: "token",
+          entityId: mint,
+          evidenceFamily: "market",
+          evidenceType: "pumpportal_bonding_curve_observation",
+          provider: "pumpportal",
+          sourceRecordId: typeof event?.signature === "string" ? event.signature : null,
+          sourceEventAt: null,
+          observedAt: row.observed_at,
+          payload,
+          schemaVersion: "1",
+          parserVersion: "pumpportal-bonding-curve-v1",
+          qualityStatus: "observed",
+          confidenceClass: "moderate",
+          confidenceReason: "PumpPortal reported virtual bonding-curve reserves at launch. This is an indicative price observation only and does not establish real liquidity or an executable trade route.",
+          idempotencyKey: `pumpportal-bonding-curve:${mint}:${row.observed_at}`,
+        });
+        await recordDiscoveryEvidence(
+          env.DB,
+          mint,
+          "pumpportal",
+          typeof event?.signature === "string" ? event.signature : mint,
+          "bonding_curve_launch_observation",
+          "strong",
+          payload,
+          row.observed_at,
+        );
+        saved++;
+      }
 
       const rugClient = new RugCheckClient(env);
       const rugReports = new Map<string, RugCheckReport>();
@@ -348,7 +441,7 @@ async function runMarketScan(env: Env) {
                 totalSupply: supply,
               };
               lpLockedPercent = rug.markets?.find(market => market.lp)?.lp?.lpLockedPct ?? null;
-            } else {
+            } else if (idx < 5) {
               const [sec, holders] = await Promise.all([
                 rpcClient.getMintSecurity(mint),
                 rpcClient.getHolderConcentration(mint),
@@ -357,7 +450,7 @@ async function runMarketScan(env: Env) {
               holderInfo = holders;
             }
 
-            sellability = await rpcClient.testSellability(mint);
+            if (idx < 5) sellability = await rpcClient.testSellability(mint);
 
             if (!rug && holderInfo.accounts?.length && holderInfo.totalSupply) {
               const accountAddrs = holderInfo.accounts.map(a => a.address);
@@ -372,7 +465,7 @@ async function runMarketScan(env: Env) {
               };
             }
 
-            const creatorLimit = Math.max(1, Math.min(10, Number(env.CREATOR_RESOLUTION_LIMIT) || 10));
+            const creatorLimit = Math.max(1, Math.min(5, Number(env.CREATOR_RESOLUTION_LIMIT) || 5));
             if (idx < creatorLimit) {
               try {
                 let resolution: CreatorResolution;
