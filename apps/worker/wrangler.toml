@@ -1,11 +1,12 @@
 name = "solana-degen-radar-worker"
 main = "src/index.ts"
 compatibility_date = "2026-11-04"
-workers_dev = false
+workers_dev = true
+previews = {}
 
 [vars]
 APP_ENV = "production"
-DASHBOARD_ORIGIN = "http://localhost:3000"
+DASHBOARD_ORIGIN = "https://solana-degen-radar-dashboard.aishatadewole523.workers.dev"
 PAPER_STARTING_BALANCE = "5"
 PAPER_MAX_PRICE_AGE_MINUTES = "30"
 PAPER_FEE_BPS = "10"
@@ -43,7 +44,7 @@ crons = ["*/5 * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "solana-degen-radar"
-database_id = "REPLACE_AFTER_CREATING_D1"
+database_id = "469ebb76-bb06-4bb5-be63-e8dc21f48f1d"
 migrations_dir = "../../migrations"
 
 [[durable_objects.bindings]]
