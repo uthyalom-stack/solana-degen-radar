@@ -37,7 +37,8 @@ export class KnowledgeBaseService {
       throw new Error("Knowledge document requires title, source and 40–200,000 characters of content");
     }
     const contentHash = await hash(content);
-    const documentId = `kb_doc_${contentHash.slice(0, 40)}`;
+    const documentKey = await hash(`${source}\\n${contentHash}`);
+    const documentId = `kb_doc_${documentKey.slice(0, 40)}`;
     const chunks = chunkText(content);
     const createdAt = new Date().toISOString();
     const existing = await db.prepare("SELECT id,chunk_count FROM knowledge_documents WHERE source=? AND content_hash=?").bind(source, contentHash).first<any>();
@@ -46,7 +47,7 @@ export class KnowledgeBaseService {
       "INSERT INTO knowledge_documents (id,title,source,content_hash,character_count,chunk_count,created_at) VALUES (?,?,?,?,?,?,?)",
     ).bind(documentId, title, source, contentHash, content.length, chunks.length, createdAt).run();
     const statements = chunks.map((chunk, index) => {
-      const chunkId = `kb_chunk_${contentHash.slice(0, 32)}_${index}`;
+      const chunkId = `kb_chunk_${documentKey.slice(0, 32)}_${index}`;
       return db.prepare(
         "INSERT OR IGNORE INTO knowledge_chunks (id,document_id,chunk_index,content,terms_json,created_at) VALUES (?,?,?,?,?,?)",
       ).bind(chunkId, documentId, index, chunk, JSON.stringify(terms(chunk)), createdAt);
