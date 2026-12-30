@@ -1,11 +1,11 @@
 # Backtest data sources and interpretation
 
-The backtest service selects one of two chronological datasets:
+The backtest service combines chronological datasets by mint:
 
 1. **Hourly GeckoTerminal OHLCV**, when candle history exists. Candles are ordered by mint and candle time. A momentum proxy is calculated only from prior closes and prior volume observations. Risk assessments are joined point-in-time (assessed_at <= candle_at).
 2. **Recorded token snapshots**, when no OHLCV candles are available. Risk assessments are also joined point-in-time.
 
-The persisted run summary records the dataset source, row count, truncation, missing required signals, and whether a derived candle momentum proxy was used. Missing momentum or risk inputs do not receive neutral defaults; the simulation skips those entries.
+The persisted run summary records whether OHLCV, snapshots or a mixed dataset was used, row count, truncation, missing required signals, and whether a derived candle momentum proxy was used. Missing momentum or risk inputs do not receive neutral defaults; the simulation skips those entries.
 
 ## Candle momentum proxy
 
