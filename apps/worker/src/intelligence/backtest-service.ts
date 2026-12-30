@@ -8,9 +8,15 @@ export class BacktestService {
    * Run backtest against recorded historical token snapshots in D1
    */
   static async executeBacktest(db: D1Database, config: BacktestConfig): Promise<BacktestResult> {
-    const [snapshotCount, candleCount, candleRows] = await Promise.all([
+    const [snapshotCount, candleCount, candleRows, snapshotRows] = await Promise.all([
       db.prepare(
-        "SELECT COUNT(*) AS count FROM (SELECT mint,observed_at FROM token_snapshots WHERE price_usd>0 GROUP BY mint,observed_at)"
+        `SELECT COUNT(*) AS count FROM (
+          SELECT s.mint,s.observed_at FROM token_snapshots s
+          WHERE s.price_usd>0 AND NOT EXISTS (
+            SELECT 1 FROM pool_ohlcv_candles c WHERE c.mint=s.mint AND c.timeframe='hour' AND c.aggregate=1
+          )
+          GROUP BY s.mint,s.observed_at
+        )`,
       ).first<any>(),
       db.prepare(
         "SELECT COUNT(*) AS count FROM pool_ohlcv_candles WHERE timeframe='hour' AND aggregate=1 AND close_usd>0"
@@ -23,69 +29,67 @@ export class BacktestService {
          WHERE c.timeframe='hour' AND c.aggregate=1 AND c.close_usd>0
          ORDER BY c.mint ASC,c.candle_at ASC LIMIT 10000`,
       ).all<any>(),
-    ]);
-
-    let datasetSource = "token_snapshots";
-    let rows: Array<{ mint: string; symbol: string; observedAt: string; priceUsd: number; momentumScore?: number; riskScore?: number }>;
-    const candles = candleRows.results || [];
-    if (candles.length) {
-      datasetSource = "geckoterminal_hourly_ohlcv";
-      const historyByMint = new Map<string, Array<{ close: number; volume: number }>>();
-      rows = candles.map(candle => {
-        const history = historyByMint.get(candle.mint) || [];
-        const close = Number(candle.close_usd);
-        const volume = Number(candle.volume_usd);
-        const previous = history.slice(-3);
-        let momentumScore: number | undefined;
-        if (previous.length && close > 0) {
-          const priorClose = previous[previous.length - 1].close;
-          const returnPct = priorClose > 0 ? ((close / priorClose) - 1) * 100 : 0;
-          const priorVolumes = previous.map(item => item.volume).filter(value => Number.isFinite(value) && value > 0);
-          const averageVolume = priorVolumes.length ? priorVolumes.reduce((sum, value) => sum + value, 0) / priorVolumes.length : 0;
-          const volumeRatio = averageVolume > 0 ? volume / averageVolume : 1;
-          momentumScore = Math.max(0, Math.min(100, 50 + returnPct * 1.2 + Math.max(-20, Math.min(20, (volumeRatio - 1) * 8))));
-        }
-        history.push({ close, volume });
-        historyByMint.set(candle.mint, history);
-        return {
-          mint: candle.mint,
-          symbol: candle.symbol || "UNKNOWN",
-          observedAt: candle.candle_at,
-          priceUsd: close,
-          momentumScore,
-          riskScore: candle.risk_score == null ? undefined : Number(candle.risk_score),
-        };
-      });
-    } else {
-      const snapshots = await db.prepare(
+      db.prepare(
         `SELECT s.mint,t.symbol,s.observed_at,s.price_usd,s.momentum_score,
           (SELECT r.risk_score FROM risk_assessments r WHERE r.mint=s.mint AND r.assessed_at<=s.observed_at
            ORDER BY r.assessed_at DESC,r.id DESC LIMIT 1) AS risk_score
          FROM token_snapshots s JOIN tokens t ON t.mint=s.mint
-         WHERE s.price_usd>0 AND s.id=(
+         WHERE s.price_usd>0 AND NOT EXISTS (
+           SELECT 1 FROM pool_ohlcv_candles c WHERE c.mint=s.mint AND c.timeframe='hour' AND c.aggregate=1
+         ) AND s.id=(
            SELECT candidate.id FROM token_snapshots candidate
            WHERE candidate.mint=s.mint AND candidate.observed_at=s.observed_at
            ORDER BY COALESCE(candidate.liquidity_usd,0) DESC,candidate.pair_address ASC LIMIT 1
          )
          ORDER BY s.observed_at ASC,s.mint ASC LIMIT 10000`,
-      ).all<any>();
-      rows = (snapshots.results || []).map(row => ({
-        mint: row.mint, symbol: row.symbol || "UNKNOWN", observedAt: row.observed_at,
-        priceUsd: Number(row.price_usd),
-        momentumScore: row.momentum_score == null ? undefined : Number(row.momentum_score),
-        riskScore: row.risk_score == null ? undefined : Number(row.risk_score),
-      }));
-    }
+      ).all<any>(),
+    ]);
+
+    const candles = candleRows.results || [];
+    const snapshots = snapshotRows.results || [];
+    const candleHistory = new Map<string, Array<{ close: number; volume: number }>>();
+    const candleObservations = candles.map(candle => {
+      const history = candleHistory.get(candle.mint) || [];
+      const close = Number(candle.close_usd);
+      const volume = Number(candle.volume_usd);
+      const previous = history.slice(-3);
+      let momentumScore: number | undefined;
+      if (previous.length && close > 0) {
+        const priorClose = previous[previous.length - 1].close;
+        const returnPct = priorClose > 0 ? ((close / priorClose) - 1) * 100 : 0;
+        const priorVolumes = previous.map(item => item.volume).filter(value => Number.isFinite(value) && value > 0);
+        const averageVolume = priorVolumes.length ? priorVolumes.reduce((sum, value) => sum + value, 0) / priorVolumes.length : 0;
+        const volumeRatio = averageVolume > 0 ? volume / averageVolume : 1;
+        momentumScore = Math.max(0, Math.min(100, 50 + returnPct * 1.2 + Math.max(-20, Math.min(20, (volumeRatio - 1) * 8))));
+      }
+      history.push({ close, volume });
+      candleHistory.set(candle.mint, history);
+      return {
+        mint: candle.mint, symbol: candle.symbol || "UNKNOWN", observedAt: candle.candle_at,
+        priceUsd: close, momentumScore,
+        riskScore: candle.risk_score == null ? undefined : Number(candle.risk_score),
+      };
+    });
+    const snapshotObservations = snapshots.map(row => ({
+      mint: row.mint, symbol: row.symbol || "UNKNOWN", observedAt: row.observed_at,
+      priceUsd: Number(row.price_usd),
+      momentumScore: row.momentum_score == null ? undefined : Number(row.momentum_score),
+      riskScore: row.risk_score == null ? undefined : Number(row.risk_score),
+    }));
+    const rows = [...candleObservations, ...snapshotObservations];
+    const datasetSource = candles.length && snapshots.length ? "mixed_ohlcv_and_snapshots"
+      : candles.length ? "geckoterminal_hourly_ohlcv" : "token_snapshots";
 
     const result = runBacktestSimulation(rows, config);
-    const availableDatasetCount = Number((datasetSource === "geckoterminal_hourly_ohlcv" ? candleCount : snapshotCount)?.count || 0);
+    const availableDatasetCount = Number(candleCount?.count || 0) + Number(snapshotCount?.count || 0);
     result.summary = {
       ...result.summary,
       datasetSnapshotCount: rows.length,
       availableDatasetSnapshotCount: availableDatasetCount,
       datasetTruncated: availableDatasetCount > 10_000 ? 1 : 0,
-      datasetSourceIsOhlcv: datasetSource === "geckoterminal_hourly_ohlcv" ? 1 : 0,
-      momentumUsesDerivedCandleProxy: datasetSource === "geckoterminal_hourly_ohlcv" ? 1 : 0,
+      datasetSourceIsOhlcv: candles.length ? 1 : 0,
+      datasetSourceIsMixed: datasetSource === "mixed_ohlcv_and_snapshots" ? 1 : 0,
+      momentumUsesDerivedCandleProxy: candles.length ? 1 : 0,
       snapshotsMissingRequiredSignals: rows.filter(row =>
         row.momentumScore == null || !Number.isFinite(row.momentumScore) ||
         row.riskScore == null || !Number.isFinite(row.riskScore)
