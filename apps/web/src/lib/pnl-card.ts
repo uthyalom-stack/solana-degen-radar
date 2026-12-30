@@ -6,6 +6,13 @@ export interface PnlCardImageData {
   mint?: string;
   investedUsd: number;
   realizedPnlUsd: number;
+  unrealizedPnlUsd?: number;
+  totalPnlUsd?: number;
+  positionStatus?: "open" | "closed";
+  currentPriceUsd?: number;
+  currentValueUsd?: number;
+  marketCapUsd?: number;
+  currentObservedAt?: string;
   roiPct: number;
   buyPriceUsd?: number;
   sellPriceUsd?: number;
@@ -36,7 +43,9 @@ const duration = (seconds?: number) => {
 
 /** Create a shareable 1200×675 PnL image with explicit entry/exit provenance. */
 export function buildPnlCardSvg(card: PnlCardImageData): string {
-  const positive = Number(card.realizedPnlUsd) >= 0;
+  const isOpen = card.positionStatus === "open";
+  const totalPnl = Number(card.totalPnlUsd ?? (Number(card.realizedPnlUsd || 0) + Number(card.unrealizedPnlUsd || 0)));
+  const positive = totalPnl >= 0;
   const accent = positive ? "#62f2b0" : "#ff7d8b";
   const symbol = xml(card.symbol || card.name || "TOKEN");
   const name = xml(card.name || card.symbol || "Solana token");
@@ -44,28 +53,37 @@ export function buildPnlCardSvg(card: PnlCardImageData): string {
   const verification = xml(card.verificationUrl || "PRIVATE CARD · PUBLIC LINK DISABLED");
   const signature = xml(card.txSignature ? card.txSignature.slice(0, 12) + "…" + card.txSignature.slice(-8) : "Not applicable to paper simulation");
   const roi = (positive ? "+" : "") + Number(card.roiPct || 0).toFixed(2) + "%";
-  const pnlLabel = (positive ? "+" : "−") + usd(Math.abs(Number(card.realizedPnlUsd) || 0));
+  const pnlLabel = (positive ? "+" : "−") + usd(Math.abs(totalPnl));
   const quantity = Number(card.quantity || 0).toLocaleString("en-US", { maximumFractionDigits: 4 });
+  const priceLabel = isOpen ? "CURRENT PRICE" : "EXIT PRICE";
+  const priceValue = isOpen ? (card.currentPriceUsd ?? card.sellPriceUsd) : card.sellPriceUsd;
+  const valueLabel = isOpen ? "CURRENT VALUE" : "HOLD TIME";
+  const valueText = isOpen ? usd(card.currentValueUsd) : duration(card.durationSeconds);
+  const quantityLabel = isOpen ? "REMAINING QUANTITY" : "TOKEN QUANTITY";
+  const timeLabel = isOpen ? "AS OF" : "EXIT";
+  const timeValue = isOpen ? date(card.currentObservedAt) : date(card.closedAt);
+  const pnlHeading = isOpen ? "TOTAL PNL · OPEN POSITION" : "REALIZED PNL · CLOSED TRADE";
   return [
     '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675">',
     '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#08111e"/><stop offset=".55" stop-color="#101d2d"/><stop offset="1" stop-color="#17233b"/></linearGradient><linearGradient id="shine" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#62f2b0" stop-opacity=".05"/><stop offset="1" stop-color="#6e8cff" stop-opacity=".18"/></linearGradient><filter id="glow"><feGaussianBlur stdDeviation="22"/></filter></defs>',
     '<rect width="1200" height="675" rx="34" fill="url(#bg)"/><circle cx="1070" cy="85" r="190" fill="#4f74ff" opacity=".12" filter="url(#glow)"/><circle cx="110" cy="620" r="180" fill="#36d89a" opacity=".08" filter="url(#glow)"/>',
     '<rect x="30" y="30" width="1140" height="615" rx="26" fill="none" stroke="#ffffff" stroke-opacity=".12"/><path d="M30 175 H1170" stroke="#ffffff" stroke-opacity=".10"/>',
     '<text x="70" y="88" fill="#a8bad0" font-family="Arial,sans-serif" font-size="21" font-weight="700" letter-spacing="4">SOLANA DEGEN RADAR</text>',
-    '<text x="70" y="126" fill="#ffffff" font-family="Arial,sans-serif" font-size="18">TRADE RESULT · ' + (card.tradeType === "PAPER" ? "SIMULATED" : "WALLET RECORD") + '</text>',
-    '<rect x="925" y="64" width="190" height="46" rx="23" fill="url(#shine)" stroke="#ffffff" stroke-opacity=".18"/><text x="1020" y="94" fill="#dce7f5" text-anchor="middle" font-family="Arial,sans-serif" font-size="17" font-weight="700">' + xml(card.tradeType) + ' TRADE</text>',
+    '<text x="70" y="126" fill="#ffffff" font-family="Arial,sans-serif" font-size="18">' + (isOpen ? "OPEN POSITION" : "CLOSED TRADE") + ' · ' + (card.tradeType === "PAPER" ? "SIMULATED" : "WALLET RECORD") + '</text>',
+    '<rect x="925" y="64" width="190" height="46" rx="23" fill="url(#shine)" stroke="#ffffff" stroke-opacity=".18"/><text x="1020" y="94" fill="#dce7f5" text-anchor="middle" font-family="Arial,sans-serif" font-size="17" font-weight="700">' + (isOpen ? "OPEN POSITION" : "CLOSED TRADE") + '</text>',
     '<text x="70" y="230" fill="#ffffff" font-family="Arial,sans-serif" font-size="42" font-weight="800">$' + symbol + '</text>',
     '<text x="70" y="266" fill="#9fb1c8" font-family="Arial,sans-serif" font-size="20">' + name + '</text>',
-    '<text x="70" y="375" fill="' + accent + '" font-family="Arial,sans-serif" font-size="78" font-weight="800" letter-spacing="-3">' + xml(pnlLabel) + '</text>',
+    '<text x="70" y="318" fill="#9fb1c8" font-family="Arial,sans-serif" font-size="16" letter-spacing="2">' + xml(pnlHeading) + '</text>',
+    '<text x="70" y="390" fill="' + accent + '" font-family="Arial,sans-serif" font-size="78" font-weight="800" letter-spacing="-3">' + xml(pnlLabel) + '</text>',
     '<rect x="72" y="405" width="190" height="48" rx="24" fill="' + accent + '" fill-opacity=".13" stroke="' + accent + '" stroke-opacity=".45"/><text x="167" y="437" fill="' + accent + '" text-anchor="middle" font-family="Arial,sans-serif" font-size="22" font-weight="700">' + xml(roi) + ' ROI</text>',
     '<text x="70" y="515" fill="#9fb1c8" font-family="Arial,sans-serif" font-size="16">MINT</text><text x="70" y="543" fill="#dce7f5" font-family="monospace" font-size="16">' + (mint.length > 48 ? mint.slice(0, 48) + "…" : mint) + '</text>',
     '<rect x="660" y="205" width="450" height="300" rx="20" fill="#ffffff" fill-opacity=".045" stroke="#ffffff" stroke-opacity=".12"/><text x="700" y="250" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16" letter-spacing="2">TRADE BREAKDOWN</text>',
     '<text x="700" y="294" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">ENTRY PRICE</text><text x="1065" y="294" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(usd(card.buyPriceUsd)) + '</text>',
-    '<text x="700" y="340" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">EXIT PRICE</text><text x="1065" y="340" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(usd(card.sellPriceUsd)) + '</text>',
+    '<text x="700" y="340" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">' + priceLabel + '</text><text x="1065" y="340" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(usd(priceValue)) + '</text>',
     '<text x="700" y="386" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">CAPITAL DEPLOYED</text><text x="1065" y="386" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(usd(card.investedUsd)) + '</text>',
-    '<text x="700" y="432" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">HOLD TIME</text><text x="1065" y="432" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(duration(card.durationSeconds)) + '</text>',
-    '<text x="700" y="478" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">TOKEN QUANTITY</text><text x="1065" y="478" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(quantity) + '</text>',
-    '<path d="M70 575 H1130" stroke="#ffffff" stroke-opacity=".12"/><text x="70" y="610" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="15">ENTRY ' + xml(date(card.openedAt)) + ' · EXIT ' + xml(date(card.closedAt)) + '</text>',
+    '<text x="700" y="432" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">' + valueLabel + '</text><text x="1065" y="432" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(valueText) + '</text>',
+    '<text x="700" y="478" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">' + quantityLabel + '</text><text x="1065" y="478" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(quantity) + '</text>',
+    '<path d="M70 575 H1130" stroke="#ffffff" stroke-opacity=".12"/><text x="70" y="610" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="15">ENTRY ' + xml(date(card.openedAt)) + ' · ' + timeLabel + ' ' + xml(timeValue) + '</text>',
     '<text x="1130" y="610" fill="#8fa5bf" text-anchor="end" font-family="Arial,sans-serif" font-size="15">' + signature + '</text>',
     '<text x="70" y="635" fill="#647a94" font-family="Arial,sans-serif" font-size="12">' + xml(card.cardId) + ' · ' + verification + '</text>',
     '</svg>',
