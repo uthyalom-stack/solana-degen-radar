@@ -2076,6 +2076,7 @@ test("scheduled job policy keeps core discovery frequent and staggers expensive 
   const atTwenty = getScheduledJobNames(new Date("2026-12-30T12:20:00.000Z"));
   assert.deepEqual(atTwenty, [
     "pumpportal-stream-start",
+    "stale-scanner-run-recovery",
     "market-discovery-solana",
     "social-intelligence-scan",
     "pending-alert-dispatch",
