@@ -1813,3 +1813,63 @@ test("OHLCV backfill cursor advances into older candles and marks completion", a
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("PnL API generates verifiable open-position and closed-trade cards from the paper ledger", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db, ADMIN_SECRET: "test-admin-secret", DASHBOARD_ORIGIN: "*" };
+  await insertToken(db, MINT, { symbol: "PNLTEST", name: "PnL Integration Token" });
+  await insertSnapshot(db, MINT, new Date().toISOString(), 0.001, 60_000, { marketCap: 25_000 });
+  await PaperTradingEngine.createSession(db, testEnv, "pnl-integration-01", 500, "PnL Integration");
+
+  const buy = await PaperTradingEngine.buy(db, testEnv, MINT, 50, 50, "pnl-integration-01", "pnl-integration-test");
+  await insertSnapshot(db, MINT, new Date().toISOString(), 0.002, 80_000, { marketCap: 50_000 });
+
+  const worker = (await import("../src/index.ts")).default;
+  const requestContext = { waitUntil() {}, passThroughOnException() {} };
+  const authHeaders = { "content-type": "application/json", "x-radar-secret": "test-admin-secret" };
+  const openResponse = await worker.fetch(new Request("https://radar.test/api/pnl/generate", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ cardType: "trade", tradeType: "PAPER", positionId: buy.positionId, isPublic: true }),
+  }), testEnv, requestContext);
+  assert.equal(openResponse.status, 201);
+  const openCard = await openResponse.json();
+  assert.equal(openCard.positionStatus, "open");
+  assert.equal(openCard.isPublic, true);
+  assert.ok(openCard.currentPriceUsd > 0);
+  assert.ok(openCard.currentValueUsd > 0);
+  assert.equal(openCard.marketCapUsd, 50_000);
+  assert.equal(openCard.totalPnlUsd, openCard.realizedPnlUsd + openCard.unrealizedPnlUsd);
+  assert.ok(openCard.details.openedAt);
+  assert.ok(openCard.details.currentObservedAt);
+
+  const publicOpenResponse = await worker.fetch(new Request(`https://radar.test/api/pnl/card/${openCard.cardId}`), testEnv, requestContext);
+  assert.equal(publicOpenResponse.status, 200);
+  const publicOpenCard = await publicOpenResponse.json();
+  assert.equal(publicOpenCard.details.positionStatus, "open");
+
+  const closed = await PaperTradingEngine.sell(db, testEnv, buy.positionId, 50, "pnl-integration-01", 1);
+  assert.equal(closed.remainingQuantity, 0);
+  const closedResponse = await worker.fetch(new Request("https://radar.test/api/pnl/generate", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ cardType: "trade", tradeType: "PAPER", positionId: buy.positionId, isPublic: true }),
+  }), testEnv, requestContext);
+  assert.equal(closedResponse.status, 201);
+  const closedCard = await closedResponse.json();
+  assert.equal(closedCard.positionStatus, "closed");
+  assert.equal(closedCard.isPublic, true);
+  assert.ok(closedCard.realizedPnlUsd > 0);
+  assert.equal(closedCard.unrealizedPnlUsd, 0);
+  assert.equal(closedCard.totalPnlUsd, closedCard.realizedPnlUsd);
+  assert.ok(closedCard.sellPriceUsd > 0);
+  assert.ok(closedCard.details.openedAt);
+  assert.ok(closedCard.details.closedAt);
+
+  const publicClosedResponse = await worker.fetch(new Request(`https://radar.test/api/pnl/card/${closedCard.cardId}`), testEnv, requestContext);
+  assert.equal(publicClosedResponse.status, 200);
+  const publicClosedCard = await publicClosedResponse.json();
+  assert.equal(publicClosedCard.details.positionStatus, "closed");
+  assert.equal(publicClosedCard.details.source, "paper_trade_ledger");
+});
