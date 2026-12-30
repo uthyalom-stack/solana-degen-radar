@@ -3,7 +3,7 @@ import { SolanaRpcClient } from "./solana-rpc.ts";
 
 /** Persist a bounded batch of direct pool-creation observations without inventing token metadata. */
 export async function runDirectPoolDiscovery(env: Env, options: { limitPerProgram?: number } = {}): Promise<{
-  signaturesScanned: number;
+  signatureScanBudget: number;
   transactionsWithPoolEvents: number;
   eventsInserted: number;
   errors: string[];
@@ -35,7 +35,7 @@ export async function runDirectPoolDiscovery(env: Env, options: { limitPerProgra
     }
   }
   return {
-    signaturesScanned: limit * 2,
+    signatureScanBudget: limit * 2,
     transactionsWithPoolEvents: new Set(events.map(item => item.signature)).size,
     eventsInserted,
     errors,
