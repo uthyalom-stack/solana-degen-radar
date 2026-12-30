@@ -16,7 +16,6 @@ import { TikTokAdapter } from "./adapters/tiktok.ts";
 import { XAdapter } from "./adapters/x.ts";
 import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
-import { derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
 import type { GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
@@ -157,58 +156,6 @@ async function dispatchPendingAlerts(env: Env) {
   return { attempted: pending.results?.length ?? 0, delivered };
 }
 
-// Turn free PumpPortal create/migration events into a provisional market observation.
-// This fills early market-cap/price coverage before a DEX Screener pair is indexed.
-async function hydratePumpPortalMarketSnapshots(env: Env, dexClient: DexScreenerClient): Promise<number> {
-  const solUsdPrice = await dexClient.getSolPriceUsd().catch(() => null);
-  const events = await env.DB.prepare(
-    `SELECT p.id,p.mint,p.event_type,p.observed_at,p.raw_json
-     FROM pumpportal_events p
-     WHERE p.observed_at >= datetime('now','-24 hours')
-       AND p.observed_at=(SELECT MAX(latest.observed_at) FROM pumpportal_events latest WHERE latest.mint=p.mint)
-     ORDER BY p.observed_at DESC LIMIT 100`,
-  ).all<any>();
-  let inserted = 0;
-  for (const row of events.results || []) {
-    let envelope: any = {};
-    try { envelope = JSON.parse(row.raw_json || "{}"); } catch { continue; }
-    const event = envelope.raw && typeof envelope.raw === "object" ? envelope.raw : envelope;
-    const estimate = derivePumpPortalMarketEstimate(event, solUsdPrice);
-    if (!estimate.marketCapSol || !estimate.priceSol) continue;
-    const signature = String(event.signature || row.id).slice(0, 180);
-    const rawJson = JSON.stringify({
-      marketDataSource: "pumpportal_bonding_curve",
-      sourceProvider: "pumpportal",
-      eventType: row.event_type,
-      signature,
-      bondingCurveKey: event.bondingCurveKey || null,
-      marketCapSol: estimate.marketCapSol,
-      priceSol: estimate.priceSol,
-      solUsdPrice: estimate.solUsdPrice,
-      virtualSolReserve: estimate.virtualSolReserve,
-      virtualTokenReserve: estimate.virtualTokenReserve,
-      estimateLimitations: "Bonding-curve estimate only. Virtual reserves are not verified pool liquidity or proof of an executable sell route.",
-    });
-    const result = await env.DB.prepare(
-      `INSERT INTO token_snapshots
-       (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
-       VALUES (?, ?, NULL, ?, ?, NULL, NULL, NULL, ?, ?, ?, NULL, '{}', ?)
-       ON CONFLICT(id) DO UPDATE SET
-         price_usd=COALESCE(excluded.price_usd,token_snapshots.price_usd),
-         market_cap_usd=COALESCE(excluded.market_cap_usd,token_snapshots.market_cap_usd),
-         market_cap_sol=COALESCE(excluded.market_cap_sol,token_snapshots.market_cap_sol),
-         fdv_usd=COALESCE(excluded.fdv_usd,token_snapshots.fdv_usd),
-         raw_json=excluded.raw_json`,
-    ).bind(
-      `pumpportal:${signature}`, row.mint, row.observed_at,
-      estimate.priceUsd, estimate.marketCapUsd, estimate.marketCapSol,
-      estimate.marketCapUsd, rawJson,
-    ).run();
-    inserted += Number(result.meta?.changes || 0);
-  }
-  return inserted;
-}
-
 // Market scan implementation
 async function runMarketScan(env: Env) {
   const started = now();
@@ -217,7 +164,6 @@ async function runMarketScan(env: Env) {
 
   try {
     const dexClient = new DexScreenerClient(env);
-    saved += await hydratePumpPortalMarketSnapshots(env, dexClient);
     const rpcClient = new SolanaRpcClient(env);
 
     // Discover mint initialization directly from Tokenkeg and Token-2022 program history.
@@ -272,7 +218,7 @@ async function runMarketScan(env: Env) {
     // let that optional provider block the core DEX Screener + PumpPortal scan.
     const geckoNew: GeckoPoolCandidate[] = [];
     const geckoTrending: GeckoPoolCandidate[] = [];
-    const geckoByMint = new Map<string, GeckoPoolCandidate>();
+
 
     const geckoByMint = new Map<string, GeckoPoolCandidate>();
     for (const pool of [...geckoNew, ...geckoTrending]) {
@@ -290,15 +236,10 @@ async function runMarketScan(env: Env) {
     ])).slice(0, 100);
 
     if (candidates.length > 0) {
-      const [pairs, solPricePairs] = await Promise.all([
+      const [pairs, solUsdPrice] = await Promise.all([
         dexClient.getPairsForMints(candidates),
-        dexClient.getPairsForMints(["So11111111111111111111111111111111111111112"]),
+        dexClient.getSolPriceUsd(),
       ]);
-      const solUsdPair = solPricePairs
-        .filter(pair => pair.baseToken?.address === "So11111111111111111111111111111111111111112" &&
-          ["USDC", "USDT"].includes(String(pair.quoteToken?.symbol || "").toUpperCase()) && num(pair.priceUsd) != null)
-        .sort((a, b) => (num(b.liquidity?.usd) ?? 0) - (num(a.liquidity?.usd) ?? 0))[0];
-      const solUsdPrice = num(solUsdPair?.priceUsd);
       const bestPairs = new Map<string, Pair>();
 
       for (const pair of pairs) {
@@ -362,37 +303,30 @@ async function runMarketScan(env: Env) {
         let envelope: any = {};
         try { envelope = JSON.parse(String(row.raw_json || "{}")); } catch { envelope = {}; }
         const event = envelope?.raw || envelope;
-        const virtualSol = num(event?.vSolInBondingCurve);
-        const virtualTokens = num(event?.vTokensInBondingCurve);
-        const marketCapSol = num(event?.marketCapSol);
-        if (virtualSol == null || virtualTokens == null || virtualSol <= 0 || virtualTokens <= 0) continue;
-        const priceSol = virtualSol / virtualTokens;
-        const priceUsd = solUsdPrice != null ? priceSol * solUsdPrice : null;
-        const marketCapUsd = marketCapSol != null && solUsdPrice != null ? marketCapSol * solUsdPrice : null;
+        const estimate = derivePumpPortalMarketEstimate(event || {}, solUsdPrice);
+        if (estimate.virtualSolReserve == null || estimate.virtualTokenReserve == null || estimate.marketCapSol == null) continue;
         const payload = {
+          marketDataSource: "pumpportal_bonding_curve",
           source: "pumpportal_bonding_curve",
           launchEventObservedAt: row.observed_at,
-          marketCapSol,
-          marketCapUsd,
-          priceSol,
-          priceUsd,
-          solUsdPrice,
-          virtualSolReserves: virtualSol,
-          virtualTokenReserves: virtualTokens,
+          ...estimate,
           bondingCurveKey: event?.bondingCurveKey || null,
           signature: event?.signature || null,
           note: "Indicative spot estimate from PumpPortal virtual bonding-curve reserves. Virtual reserves are not withdrawable liquidity; no DEX pool, real liquidity, volume, or executable route is implied.",
         };
         await env.DB.prepare(
-          `INSERT OR IGNORE INTO token_snapshots
-            (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,fdv_usd,momentum_score,txns_5m_json,raw_json)
-           VALUES (?,?,NULL,?,?,NULL,NULL,NULL,?,NULL,NULL,'{}',?)`,
+          `INSERT INTO token_snapshots
+            (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
+           VALUES (?,?,NULL,?,?,NULL,NULL,NULL,?,?,?,NULL,'{}',?)
+           ON CONFLICT(id) DO UPDATE SET price_usd=COALESCE(excluded.price_usd,token_snapshots.price_usd),market_cap_usd=COALESCE(excluded.market_cap_usd,token_snapshots.market_cap_usd),market_cap_sol=COALESCE(excluded.market_cap_sol,token_snapshots.market_cap_sol),fdv_usd=COALESCE(excluded.fdv_usd,token_snapshots.fdv_usd),raw_json=excluded.raw_json`,
         ).bind(
           `snap:pumpportal:${mint}:${row.observed_at}`,
           mint,
           row.observed_at,
-          priceUsd,
-          marketCapUsd,
+          estimate.priceUsd,
+          estimate.marketCapUsd,
+          estimate.marketCapSol,
+          estimate.marketCapUsd,
           JSON.stringify(payload),
         ).run();
         await EvidenceLedger.record(env.DB, {
