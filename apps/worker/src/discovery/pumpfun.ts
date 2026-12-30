@@ -27,7 +27,7 @@ export class PumpFunDiscovery {
     return "unknown";
   }
 
-  static async getRecentPumpPortalLaunches(db: D1Database, limit = 20): Promise<string[]> {
+  static async getRecentPumpPortalLaunches(db: D1Database, limit = 50): Promise<string[]> {
     try {
       const rows = await db
         .prepare(
