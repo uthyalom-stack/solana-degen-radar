@@ -1318,3 +1318,42 @@ test("point-in-time feature snapshots reject future evidence and cannot be rewri
   );
   assert.throws(() => db.db.prepare("UPDATE point_in_time_feature_snapshots SET feature_values_json='{}' WHERE id=?").run(first.id), /append-only/);
 });
+
+
+test("wallet history uses exact holder membership and point-in-time market and risk evidence", async () => {
+  const db = createDatabase();
+  const otherMint = "AnotherMint111111111111111111111111111111111";
+  const activityAt = "2026-12-01T12:00:00.000Z";
+  await insertToken(db, MINT);
+  await insertToken(db, otherMint, { symbol: "OTHER" });
+  await db.prepare(
+    `INSERT INTO wallets (address,first_seen_at,last_active_at,reputation_category,reputation_score)
+     VALUES (?,?,?,'unknown',50)`,
+  ).bind(WALLET, activityAt, activityAt).run();
+
+  await insertSnapshot(db, MINT, "2026-12-01T11:00:00.000Z", 0.1, 12000);
+  await insertSnapshot(db, MINT, "2026-12-01T13:00:00.000Z", 0.9, 90000);
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json) VALUES (?,?,?,?,?,?,?,?)",
+  ).bind("risk-before", MINT, "2026-12-01T11:30:00.000Z", 20, "low", "[]", "[]", "{}").run();
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json) VALUES (?,?,?,?,?,?,?,?)",
+  ).bind("risk-after", MINT, "2026-12-01T13:30:00.000Z", 95, "high", "[]", "[]", "{}").run();
+
+  await WalletIntelligenceEngine.recordWalletActivity(db, {
+    walletAddress: WALLET, mint: MINT, activityType: "buy",
+    signature: "point-in-time-wallet-buy", observedAt: activityAt,
+  });
+
+  await WalletIntelligenceEngine.recordHolderSnapshot(
+    db, otherMint, [{ address: "prefix" + WALLET, amount: "100", uiAmount: 100 }], 1000,
+  );
+
+  const history = await WalletIntelligenceEngine.getWalletCrossTokenHistory(db, WALLET);
+  assert.equal(history.tokensInvolved.length, 1, "a wallet address embedded inside another address must not match");
+  assert.equal(history.tokensInvolved[0].mint, MINT);
+  assert.equal(history.tokensInvolved[0].currentPriceUsd, 0.1, "future price snapshots must not leak into an earlier wallet observation");
+  assert.equal(history.tokensInvolved[0].riskScore, 20, "future risk assessments must not leak into an earlier wallet observation");
+  assert.equal(history.tokensInvolved[0].isRuggedOrCollapsed, false, "low liquidity alone is not proof of a rug or collapse");
+  assert.equal(history.coverage.holderSnapshotRows, 0);
+});

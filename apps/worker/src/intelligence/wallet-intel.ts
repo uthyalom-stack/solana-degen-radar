@@ -403,18 +403,19 @@ export class WalletIntelligenceEngine {
       "SELECT * FROM (" +
       " SELECT wa.id AS evidence_id, wa.mint, wa.activity_type, wa.observed_at, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score, NULL AS launch_outcome, NULL AS outcome_basis " +
       " FROM wallet_activities wa JOIN tokens t ON t.mint=wa.mint " +
-      " LEFT JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots x WHERE x.mint=wa.mint ORDER BY observed_at DESC LIMIT 1) " +
-      " LEFT JOIN risk_assessments r ON r.id=(SELECT id FROM risk_assessments y WHERE y.mint=wa.mint ORDER BY assessed_at DESC LIMIT 1) WHERE wa.wallet_address=? " +
+      " LEFT JOIN token_snapshots s ON s.id=(SELECT x.id FROM token_snapshots x WHERE x.mint=wa.mint AND x.observed_at<=wa.observed_at ORDER BY x.observed_at DESC, x.id DESC LIMIT 1) " +
+      " LEFT JOIN risk_assessments r ON r.id=(SELECT y.id FROM risk_assessments y WHERE y.mint=wa.mint AND y.assessed_at<=wa.observed_at ORDER BY y.assessed_at DESC, y.id DESC LIMIT 1) WHERE wa.wallet_address=? " +
       " UNION ALL " +
       " SELECT hs.id AS evidence_id, hs.mint, 'large_holder' AS activity_type, hs.observed_at, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score, NULL AS launch_outcome, NULL AS outcome_basis " +
       " FROM holder_snapshots hs JOIN tokens t ON t.mint=hs.mint " +
-      " LEFT JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots x WHERE x.mint=hs.mint ORDER BY observed_at DESC LIMIT 1) " +
-      " LEFT JOIN risk_assessments r ON r.id=(SELECT id FROM risk_assessments y WHERE y.mint=hs.mint ORDER BY assessed_at DESC LIMIT 1) WHERE hs.top_holders_json LIKE '%' || ? || '%' " +
+      " LEFT JOIN token_snapshots s ON s.id=(SELECT x.id FROM token_snapshots x WHERE x.mint=hs.mint AND x.observed_at<=hs.observed_at ORDER BY x.observed_at DESC, x.id DESC LIMIT 1) " +
+      " LEFT JOIN risk_assessments r ON r.id=(SELECT y.id FROM risk_assessments y WHERE y.mint=hs.mint AND y.assessed_at<=hs.observed_at ORDER BY y.assessed_at DESC, y.id DESC LIMIT 1) " +
+      " WHERE EXISTS (SELECT 1 FROM json_each(hs.top_holders_json) AS holder WHERE json_extract(holder.value,'$.address')=?) " +
       " UNION ALL " +
       " SELECT ct.creator_address || ':' || ct.mint AS evidence_id, ct.mint, 'creator_launch' AS activity_type, ct.created_at AS observed_at, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score, o.status AS launch_outcome, o.status_basis AS outcome_basis " +
       " FROM creator_tokens ct JOIN tokens t ON t.mint=ct.mint " +
-      " LEFT JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots x WHERE x.mint=ct.mint ORDER BY observed_at DESC LIMIT 1) " +
-      " LEFT JOIN risk_assessments r ON r.id=(SELECT id FROM risk_assessments y WHERE y.mint=ct.mint ORDER BY assessed_at DESC LIMIT 1) " +
+      " LEFT JOIN token_snapshots s ON s.id=(SELECT x.id FROM token_snapshots x WHERE x.mint=ct.mint AND x.observed_at<=ct.created_at ORDER BY x.observed_at DESC, x.id DESC LIMIT 1) " +
+      " LEFT JOIN risk_assessments r ON r.id=(SELECT y.id FROM risk_assessments y WHERE y.mint=ct.mint AND y.assessed_at<=ct.created_at ORDER BY y.assessed_at DESC, y.id DESC LIMIT 1) " +
       " LEFT JOIN creator_launch_outcomes o ON o.mint=ct.mint AND o.creator_address=ct.creator_address WHERE ct.creator_address=? " +
       ") ORDER BY observed_at DESC, mint ASC, activity_type ASC, evidence_id ASC LIMIT ? OFFSET ?"
     ).bind(walletAddress, walletAddress, walletAddress, limit + 1, offset).all<any>();
@@ -426,7 +427,7 @@ export class WalletIntelligenceEngine {
       currentPriceUsd: row.price_usd == null ? undefined : Number(row.price_usd),
       liquidityUsd: row.liquidity_usd == null ? undefined : Number(row.liquidity_usd),
       riskScore: row.risk_score == null ? undefined : Number(row.risk_score),
-      isRuggedOrCollapsed: ["suspicious", "collapsed", "abandoned"].includes(String(row.launch_outcome || "")) || Boolean(row.liquidity_usd != null && Number(row.liquidity_usd) < 2000),
+      isRuggedOrCollapsed: ["suspicious", "collapsed", "abandoned"].includes(String(row.launch_outcome || "")),
       launchOutcome: row.launch_outcome || undefined, outcomeBasis: row.outcome_basis || undefined,
     }));
     const relRows = await db.prepare("SELECT * FROM wallet_relationships WHERE wallet_a=? OR wallet_b=? ORDER BY confidence_score DESC, wallet_a ASC, wallet_b ASC LIMIT 100").bind(walletAddress, walletAddress).all<any>();
@@ -436,7 +437,7 @@ export class WalletIntelligenceEngine {
       const category = r.relationship_type === "shared_funding" ? "Confirmed" : conf >= 70 ? "Strong inference" : conf >= 40 ? "Weak indicator" : "Unknown";
       return { walletA: r.wallet_a, walletB: r.wallet_b, relationshipType: r.relationship_type, confidenceScore: conf, category, evidence: ev };
     });
-    const counts = await db.prepare("SELECT (SELECT COUNT(*) FROM wallet_activities WHERE wallet_address=?) AS activity_rows, (SELECT COUNT(*) FROM holder_snapshots WHERE top_holders_json LIKE '%' || ? || '%') AS holder_snapshot_rows, (SELECT COUNT(*) FROM creator_tokens WHERE creator_address=?) AS creator_launch_rows").bind(walletAddress, walletAddress, walletAddress).first<any>();
+    const counts = await db.prepare("SELECT (SELECT COUNT(*) FROM wallet_activities WHERE wallet_address=?) AS activity_rows, (SELECT COUNT(*) FROM holder_snapshots hs WHERE EXISTS (SELECT 1 FROM json_each(hs.top_holders_json) AS holder WHERE json_extract(holder.value,'$.address')=?)) AS holder_snapshot_rows, (SELECT COUNT(*) FROM creator_tokens WHERE creator_address=?) AS creator_launch_rows").bind(walletAddress, walletAddress, walletAddress).first<any>();
     return {
       wallet: wallet || { address: walletAddress, reputation_category: "unknown", reputation_score: 50 },
       tokensInvolved, relationships,
@@ -489,8 +490,9 @@ export class WalletIntelligenceEngine {
         // 2. Check if both wallets appear in snapshots of other tokens (inferred co-holding)
         const sharedTokens = await db
           .prepare(
-            `SELECT COUNT(DISTINCT mint) as count FROM holder_snapshots
-             WHERE top_holders_json LIKE '%' || ? || '%' AND top_holders_json LIKE '%' || ? || '%'`
+            `SELECT COUNT(DISTINCT hs.mint) as count FROM holder_snapshots hs
+             WHERE EXISTS (SELECT 1 FROM json_each(hs.top_holders_json) AS holder WHERE json_extract(holder.value,'$.address')=?)
+               AND EXISTS (SELECT 1 FROM json_each(hs.top_holders_json) AS holder WHERE json_extract(holder.value,'$.address')=?)`
           )
           .bind(wA, wB)
           .first<any>();
