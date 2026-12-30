@@ -5,10 +5,11 @@ The AI Analyst is an evidence-grounded research interface, not a trading bot.
 ## Offline implementation
 
 - `POST /api/ai/analyst` is protected by the existing admin request authentication.
-- The service retrieves a bounded recent evidence set from the append-only `evidence_events` ledger and, when a mint is supplied, the latest token market/risk context.
+- The service retrieves a bounded recent evidence set from the append-only `evidence_events` ledger, the latest token market/risk context when a mint is supplied, and locally indexed knowledge-base passages.
+- `POST /api/knowledge` ingests text into overlapping chunks; `GET /api/knowledge/search` performs transparent local lexical retrieval. No embedding API or external vector database is required.
 - Every evidence item includes provider, observed time, source event time, quality, confidence and payload.
 - The system prompt requires separation of observed facts, inference and unknowns, and asks the model to cite evidence IDs.
-- The model adapter uses an OpenAI-compatible chat-completions API. Groq is the default base URL, but it makes no requests unless both `AI_API_KEY` and `AI_MODEL` are configured.
+- The model adapter uses an OpenAI-compatible chat-completions API and includes retrieved knowledge chunk IDs for citation. Groq is the default base URL, but it makes no requests unless both `AI_API_KEY` and `AI_MODEL` are configured.
 - The `/analyst` workspace exposes the feature without adding provider credentials to the browser bundle.
 
 ## Guardrails
