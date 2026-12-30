@@ -16,7 +16,8 @@ import { TikTokAdapter } from "./adapters/tiktok.ts";
 import { XAdapter } from "./adapters/x.ts";
 import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
-import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
+import { derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
+import type { GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
 import type { RugCheckReport } from "./discovery/rugcheck.ts";
@@ -156,6 +157,58 @@ async function dispatchPendingAlerts(env: Env) {
   return { attempted: pending.results?.length ?? 0, delivered };
 }
 
+// Turn free PumpPortal create/migration events into a provisional market observation.
+// This fills early market-cap/price coverage before a DEX Screener pair is indexed.
+async function hydratePumpPortalMarketSnapshots(env: Env, dexClient: DexScreenerClient): Promise<number> {
+  const solUsdPrice = await dexClient.getSolPriceUsd().catch(() => null);
+  const events = await env.DB.prepare(
+    `SELECT p.id,p.mint,p.event_type,p.observed_at,p.raw_json
+     FROM pumpportal_events p
+     WHERE p.observed_at >= datetime('now','-24 hours')
+       AND p.observed_at=(SELECT MAX(latest.observed_at) FROM pumpportal_events latest WHERE latest.mint=p.mint)
+     ORDER BY p.observed_at DESC LIMIT 100`,
+  ).all<any>();
+  let inserted = 0;
+  for (const row of events.results || []) {
+    let envelope: any = {};
+    try { envelope = JSON.parse(row.raw_json || "{}"); } catch { continue; }
+    const event = envelope.raw && typeof envelope.raw === "object" ? envelope.raw : envelope;
+    const estimate = derivePumpPortalMarketEstimate(event, solUsdPrice);
+    if (!estimate.marketCapSol || !estimate.priceSol) continue;
+    const signature = String(event.signature || row.id).slice(0, 180);
+    const rawJson = JSON.stringify({
+      marketDataSource: "pumpportal_bonding_curve",
+      sourceProvider: "pumpportal",
+      eventType: row.event_type,
+      signature,
+      bondingCurveKey: event.bondingCurveKey || null,
+      marketCapSol: estimate.marketCapSol,
+      priceSol: estimate.priceSol,
+      solUsdPrice: estimate.solUsdPrice,
+      virtualSolReserve: estimate.virtualSolReserve,
+      virtualTokenReserve: estimate.virtualTokenReserve,
+      estimateLimitations: "Bonding-curve estimate only. Virtual reserves are not verified pool liquidity or proof of an executable sell route.",
+    });
+    const result = await env.DB.prepare(
+      `INSERT INTO token_snapshots
+       (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
+       VALUES (?, ?, NULL, ?, ?, NULL, NULL, NULL, ?, ?, ?, NULL, '{}', ?)
+       ON CONFLICT(id) DO UPDATE SET
+         price_usd=COALESCE(excluded.price_usd,token_snapshots.price_usd),
+         market_cap_usd=COALESCE(excluded.market_cap_usd,token_snapshots.market_cap_usd),
+         market_cap_sol=COALESCE(excluded.market_cap_sol,token_snapshots.market_cap_sol),
+         fdv_usd=COALESCE(excluded.fdv_usd,token_snapshots.fdv_usd),
+         raw_json=excluded.raw_json`,
+    ).bind(
+      `pumpportal:${signature}`, row.mint, row.observed_at,
+      estimate.priceUsd, estimate.marketCapUsd, estimate.marketCapSol,
+      estimate.marketCapUsd, rawJson,
+    ).run();
+    inserted += Number(result.meta?.changes || 0);
+  }
+  return inserted;
+}
+
 // Market scan implementation
 async function runMarketScan(env: Env) {
   const started = now();
@@ -164,6 +217,7 @@ async function runMarketScan(env: Env) {
 
   try {
     const dexClient = new DexScreenerClient(env);
+    saved += await hydratePumpPortalMarketSnapshots(env, dexClient);
     const rpcClient = new SolanaRpcClient(env);
 
     // Discover mint initialization directly from Tokenkeg and Token-2022 program history.
@@ -207,28 +261,18 @@ async function runMarketScan(env: Env) {
       });
     }
 
-    const geckoClient = new GeckoTerminalClient(env);
-    const [profileMints, boostMints, launchMints, xSocialMints, geckoNew, geckoTrending] = await Promise.all([
-      dexClient.getLatestProfiles().catch(e => {
-        errors.push(`Profiles error: ${e}`);
-        return [];
-      }),
-      dexClient.getBoostedTokens().catch(e => {
-        errors.push(`Boosts error: ${e}`);
-        return [];
-      }),
-      PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 20).catch(() => []),
+    const [profileMints, boostMints, launchMints, xSocialMints] = await Promise.all([
+      dexClient.getLatestProfiles().catch(() => []),
+      dexClient.getBoostedTokens().catch(() => []),
+      PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 50).catch(() => []),
       env.DB.prepare("SELECT mint FROM tokens WHERE source='x_social' ORDER BY first_seen_at DESC LIMIT 20")
         .all<{ mint: string }>().then(result => (result.results || []).map(row => row.mint)).catch(() => []),
-      geckoClient.getNewPools(1).catch(e => {
-        errors.push(`GeckoTerminal new pools error: ${e}`);
-        return [] as GeckoPoolCandidate[];
-      }),
-      geckoClient.getTrendingPools("1h", 1).catch(e => {
-        errors.push(`GeckoTerminal trending pools error: ${e}`);
-        return [] as GeckoPoolCandidate[];
-      }),
     ]);
+    // GeckoTerminal's free discovery endpoints are currently rate-limited; do not
+    // let that optional provider block the core DEX Screener + PumpPortal scan.
+    const geckoNew: GeckoPoolCandidate[] = [];
+    const geckoTrending: GeckoPoolCandidate[] = [];
+    const geckoByMint = new Map<string, GeckoPoolCandidate>();
 
     const geckoByMint = new Map<string, GeckoPoolCandidate>();
     for (const pool of [...geckoNew, ...geckoTrending]) {
@@ -241,9 +285,9 @@ async function runMarketScan(env: Env) {
       ...geckoTrending.slice(0, 10).map(pool => pool.mint),
       ...profileMints.slice(0, 15),
       ...boostMints.slice(0, 15),
-      ...launchMints.slice(0, 10),
+      ...launchMints.slice(0, 50),
       ...xSocialMints,
-    ])).slice(0, 60);
+    ])).slice(0, 100);
 
     if (candidates.length > 0) {
       const [pairs, solPricePairs] = await Promise.all([
@@ -787,7 +831,7 @@ async function runMarketScan(env: Env) {
             num(pair.fdv),
             momentum,
             JSON.stringify(pair.txns?.m5 || {}),
-            JSON.stringify(pair)
+            JSON.stringify({ ...pair, marketDataSource: "dexscreener_pair" })
           )
           .run();
 
@@ -1458,7 +1502,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 100));
 
       const rows = await env.DB.prepare(
-        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.fdv_usd, s.momentum_score, s.observed_at, s.raw_json,
+        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.market_cap_sol, s.fdv_usd, s.momentum_score, s.observed_at, s.raw_json,
+           COALESCE(json_extract(s.raw_json,'$.marketDataSource'),'market_pair_observation') AS market_cap_source,
+           json_extract(s.raw_json,'$.pairCreatedAt') AS pair_created_at,
            r.risk_score, r.status risk_status, r.flags_json, r.unknowns_json, r.evidence_json,
            (SELECT GROUP_CONCAT(n.title, ', ') FROM token_narratives tn JOIN narratives n ON n.id = tn.narrative_id WHERE tn.mint = t.mint) matched_narratives
          FROM tokens t
@@ -1468,7 +1514,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
            AND (r.risk_score <= ? OR r.risk_score IS NULL)
            AND (? IS NULL OR t.launchpad = ?)
            AND (? IS NULL OR lower(t.name) LIKE '%' || ? || '%' OR lower(t.symbol) LIKE '%' || ? || '%' OR lower(t.mint) LIKE '%' || ? || '%')
-         ORDER BY s.volume_1h_usd DESC LIMIT ?`
+         ORDER BY COALESCE(s.observed_at,t.first_seen_at) DESC LIMIT ?`
       )
         .bind(
           minLiquidity,
@@ -1935,14 +1981,29 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (path === "/api/opportunities" && method === "GET") {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
       const rows = await env.DB.prepare(
-        `SELECT oa.* FROM opportunity_assessments oa
+        `SELECT oa.*,t.name,t.symbol,t.first_seen_at,s.market_cap_usd,s.market_cap_sol,s.price_usd,s.liquidity_usd
+         FROM opportunity_assessments oa
          JOIN (SELECT mint, MAX(generated_at) AS latest FROM opportunity_assessments GROUP BY mint) x
            ON x.mint=oa.mint AND x.latest=oa.generated_at
-         ORDER BY oa.generated_at DESC LIMIT ?`,
+         JOIN tokens t ON t.mint=oa.mint
+         LEFT JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots latest WHERE latest.mint=oa.mint ORDER BY latest.observed_at DESC LIMIT 1)
+         ORDER BY CASE
+           WHEN s.market_cap_usd BETWEEN 3000 AND 20000 THEN 0
+           WHEN s.market_cap_usd IS NOT NULL AND s.market_cap_usd < 3000 THEN 1
+           WHEN s.market_cap_usd BETWEEN 20000 AND 100000 THEN 2
+           WHEN s.market_cap_usd > 100000 THEN 3
+           ELSE 4 END, oa.generated_at DESC LIMIT ?`,
       ).bind(limit).all<any>();
       return json((rows.results || []).map(row => ({
         id: row.id,
         mint: row.mint,
+        name: row.name,
+        symbol: row.symbol,
+        firstSeenAt: row.first_seen_at,
+        marketCapUsd: row.market_cap_usd,
+        marketCapSol: row.market_cap_sol,
+        priceUsd: row.price_usd,
+        liquidityUsd: row.liquidity_usd,
         generatedAt: row.generated_at,
         verdict: row.verdict,
         noTrade: Boolean(row.no_trade),
