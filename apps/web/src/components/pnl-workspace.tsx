@@ -34,7 +34,12 @@ const SOL_MINT = "So11111111111111111111111111111111111111112";
 const money = (value?: number) => {
   const num = Number(value);
   if (!Number.isFinite(num)) return "—";
-  return `${num < 0 ? "-" : ""}$${Math.abs(num).toFixed(2)}`;
+  return `${num < 0 ? "-" : ""}${Math.abs(num).toFixed(2)}`;
+};
+const price = (value?: number | null) => {
+  const num = Number(value);
+  if (value == null || !Number.isFinite(num)) return "—";
+  return `${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -228,7 +233,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
             {selectedPaper.status === "open" && <div><div className="muted tiny">UNREALIZED PNL</div><strong style={{color:paperUnrealizedPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperUnrealizedPnl >= 0 ? "+" : ""}{money(paperUnrealizedPnl)}</strong></div>}
             <div><div className="muted tiny">TOTAL PNL</div><strong style={{color:paperPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperPnl >= 0 ? "+" : ""}{money(paperPnl)}</strong></div>
             <div><div className="muted tiny">ROI</div><strong style={{color:paperRoi >= 0 ? "#4ade80" : "#f87171"}}>{paperRoi >= 0 ? "+" : ""}{paperRoi.toFixed(2)}%</strong></div>
-            {selectedPaper.status === "open" && <div><div className="muted tiny">CURRENT PRICE</div><strong>{selectedPaper.current_price_usd != null ? money(selectedPaper.current_price_usd) : "—"}</strong><div className="muted tiny">Price: {selectedPaper.price_status || "unknown"}</div></div>}
+            {selectedPaper.status === "open" && <div><div className="muted tiny">CURRENT PRICE</div><strong>{price(selectedPaper.current_price_usd)}</strong><div className="muted tiny">Price: {selectedPaper.price_status || "unknown"}</div></div>}
           </div>}
           <div style={{marginTop:18}}><h3>Paper positions ({positions.length})</h3>
             {positions.length === 0 ? <div className="muted small">Open and closed paper positions will appear here.</div> :
