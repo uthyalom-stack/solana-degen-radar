@@ -2,7 +2,7 @@
 
 import { useEffect, useState, use } from "react";
 import Link from "next/link";
-import { buildPnlCardSvg } from "../../lib/pnl-card";
+import { buildPnlCardSvg } from "../../../lib/pnl-card";
 
 interface PnlCard {
   id: string;
