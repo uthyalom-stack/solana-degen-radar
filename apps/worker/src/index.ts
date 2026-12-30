@@ -1439,7 +1439,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (!authenticateAdminRequest(request, env)) {
       return json({ error: "Unauthorized: Admin authorization required" }, 401);
     }
-    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 30));
+    const requestedLimit = Number(url.searchParams.get("limit"));
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.min(100, Math.max(1, Math.floor(requestedLimit)))
+      : 30;
     const rows = await env.DB.prepare(
       "SELECT id,scope,name,message,route,job_name,metadata_json,created_at FROM operational_errors ORDER BY created_at DESC LIMIT ?",
     ).bind(limit).all<any>();
@@ -2944,7 +2947,9 @@ async function runScheduledTask(
       await recordOperationalError(env.DB, {
         scope: "scheduled",
         name: "ScheduledJobFailure",
-        message: errors.length ? errors.map((item: unknown) => typeof item === "string" ? item : JSON.stringify(item)).join("; ").slice(0, 2000) : `${jobName} returned status=error`,
+        message: errors.length
+          ? errors.map((item: unknown) => typeof item === "string" ? item : JSON.stringify(item)).join("; ").slice(0, 2000)
+          : `${jobName} returned status=${result?.status ?? result?.state ?? "failed"}`,
         jobName,
         metadata: { status: result?.status ?? null, errorCount: errors.length },
       });
