@@ -1,5 +1,5 @@
 {
-  // Production dashboard Worker; API origin is supplied at build time.
+  // Production dashboard Worker; API origin is supplied at build time. Nested app paths are included by the build trigger.
 
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "solana-degen-radar-dashboard",
