@@ -14,7 +14,7 @@ The endpoint requires the existing admin authentication secret. It uses the conf
 ## What is recorded
 
 - SPL Token and Token-2022 net owner+mint balance changes from transaction pre/post token balances.
-- Parsed native System Program transfers with raw lamport amounts retained as decimal strings.
+- Parsed native System Program transfers with lamport amounts stored as decimal strings and a precision flag. RPC-parsed numeric values beyond JavaScript's safe integer range are not claimed to be exact.
 - Wallet activity projections only when the mint is already in the radar token registry.
 
 ## Evidence boundaries
