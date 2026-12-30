@@ -529,7 +529,7 @@ export class SolanaRpcClient {
             to: info.destination,
             lamports: typeof info.lamports === "string" && /^\d+$/.test(info.lamports)
               ? info.lamports
-              : Number.isSafeInteger(info.lamports) && info.lamports >= 0 ? String(info.lamports) : "0",
+              : Number.isFinite(info.lamports) && info.lamports >= 0 ? String(Math.trunc(info.lamports)) : "0",
             lamportsExact: (typeof info.lamports === "string" && /^\d+$/.test(info.lamports)) ||
               (Number.isSafeInteger(info.lamports) && info.lamports >= 0),
           });
