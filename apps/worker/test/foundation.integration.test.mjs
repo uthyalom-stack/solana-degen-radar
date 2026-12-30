@@ -1555,3 +1555,44 @@ test("knowledge base chunks documents, deduplicates source versions and retrieve
   assert.ok(results.matches[0].content.toLowerCase().includes("creator") || results.matches[0].content.toLowerCase().includes("wallet"));
   assert.equal(results.retrievalMode, "lexical");
 });
+
+
+test("backtest uses hourly OHLCV candles with past-only derived momentum and point-in-time risk", async () => {
+  const db = createDatabase();
+  await insertToken(db, MINT, { symbol: "CANDLE" });
+  const candleTimes = [
+    "2026-12-30T01:00:00.000Z",
+    "2026-12-30T02:00:00.000Z",
+    "2026-12-30T03:00:00.000Z",
+    "2026-12-30T04:00:00.000Z",
+  ];
+  const closes = [0.01, 0.012, 0.015, 0.018];
+  for (let index = 0; index < candleTimes.length; index++) {
+    await db.prepare(
+      `INSERT INTO pool_ohlcv_candles
+       (id,mint,pool_address,timeframe,aggregate,candle_at,open_usd,high_usd,low_usd,close_usd,volume_usd,provider,raw_json,observed_at)
+       VALUES (?,?,?,'hour',1,?,?,?,?,?,?,'geckoterminal','{}',?)`,
+    ).bind(
+      `candle-${index}`, MINT, "PoolAddress1111111111111111111111111111111",
+      candleTimes[index], closes[index] * 0.98, closes[index] * 1.02, closes[index] * 0.97,
+      closes[index], 1000 * (index + 1), "2026-12-30T05:00:00.000Z",
+    ).run();
+  }
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json) VALUES (?,?,?,?,?,?,?,?)",
+  ).bind("candle-risk-before", MINT, "2026-12-30T00:30:00.000Z", 20, "low", "[]", "[]", "{}").run();
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json) VALUES (?,?,?,?,?,?,?,?)",
+  ).bind("candle-risk-after", MINT, "2026-12-30T05:00:00.000Z", 95, "high", "[]", "[]", "{}").run();
+
+  const result = await BacktestService.executeBacktest(db, {
+    name: "OHLCV replay", minMomentum: 0, maxRiskScore: 50,
+    takeProfitPct: 500, stopLossPct: -90, maxHoldingHours: 48,
+    tradeSizeUsd: 100, initialCapitalUsd: 1000, slippageBps: 50, feeBps: 10,
+  });
+  assert.equal(result.summary.datasetSourceIsOhlcv, 1);
+  assert.equal(result.summary.momentumUsesDerivedCandleProxy, 1);
+  assert.equal(result.summary.datasetSnapshotCount, 4);
+  assert.equal(result.summary.snapshotsMissingRequiredSignals, 1, "first candle has no past-only momentum history");
+  assert.ok(result.totalTrades > 0);
+});
