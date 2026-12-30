@@ -2179,6 +2179,12 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         let closedAt: string | null = null;
         let durationSeconds = Math.max(0, Number(body.durationSeconds) || 0);
         let feesUsd = 0;
+        let positionStatus: "open" | "closed" = "closed";
+        let currentPriceUsd: number | null = null;
+        let currentValueUsd: number | null = null;
+        let marketCapUsd: number | null = null;
+        let currentObservedAt: string | null = null;
+        let totalPnlUsd = 0;
 
         // Verify authenticity against D1 records - never trust client metrics
         if (tradeType === "PAPER") {
@@ -2187,28 +2193,63 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           }
           const pos = await env.DB.prepare("SELECT * FROM paper_positions WHERE id = ?").bind(body.positionId).first<any>();
           if (!pos) throw new ApiError("Paper position record not found in database", 404);
-          if (pos.status !== "closed") {
-            throw new ApiError("A paper PnL card can only be generated after the position is fully closed", 409);
+          if (pos.status !== "open" && pos.status !== "closed") {
+            throw new ApiError("Paper position is not in a reportable state", 409);
           }
           const [buyTrade, sellTradesResult] = await Promise.all([
             env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='buy' ORDER BY executed_at ASC LIMIT 1").bind(body.positionId).first<any>(),
             env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='sell' ORDER BY executed_at ASC").bind(body.positionId).all<any>(),
           ]);
           const sellTrades = sellTradesResult.results || [];
-          if (!buyTrade || !sellTrades.length) throw new ApiError("The paper trade ledger is incomplete; no PnL card was generated", 409);
+          if (!buyTrade) throw new ApiError("The paper trade ledger is incomplete; no PnL card was generated", 409);
           mint = pos.mint;
-          quantity = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.quantity) || 0), 0);
+          const soldQuantity = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.quantity) || 0), 0);
           const grossProceeds = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.notional_usd) || 0), 0);
-          buyPrice = Number(buyTrade.simulated_price_usd) || Number(pos.entry_price_usd) || 0;
+          const originalQuantity = Number(buyTrade.quantity) || (Number(pos.quantity) || 0) + soldQuantity;
           invested = Number(buyTrade.notional_usd) || Number(pos.entry_value_usd) || 0;
-          realizedPnl = Number(pos.realized_pnl_usd) || 0;
-          sellPrice = quantity > 0 ? grossProceeds / quantity : Number(pos.exit_price_usd) || buyPrice;
-          roiPct = invested > 0 ? (realizedPnl / invested) * 100 : 0;
+          buyPrice = Number(buyTrade.simulated_price_usd) || Number(pos.entry_price_usd) || 0;
           openedAt = buyTrade.executed_at || pos.opened_at || null;
-          closedAt = sellTrades[sellTrades.length - 1]?.executed_at || pos.closed_at || null;
           feesUsd = Number(buyTrade.fees_usd) || 0;
           feesUsd += sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.fees_usd) || 0), 0);
-          durationSeconds = openedAt && closedAt ? Math.max(0, Math.floor((Date.parse(closedAt) - Date.parse(openedAt)) / 1000)) : 0;
+
+          if (pos.status === "open") {
+            const snapshot = await env.DB.prepare(
+              "SELECT price_usd, market_cap_usd, observed_at FROM token_snapshots WHERE mint=? ORDER BY observed_at DESC LIMIT 1"
+            ).bind(mint).first<any>();
+            const maxAgeMinutes = Math.max(1, Math.min(60, Number((env as any).PAPER_MAX_PRICE_AGE_MINUTES) || 15));
+            const snapshotPrice = Number(snapshot?.price_usd) || 0;
+            const ageMs = snapshot?.observed_at ? Date.now() - Date.parse(snapshot.observed_at) : Number.POSITIVE_INFINITY;
+            if (snapshotPrice <= 0 || !Number.isFinite(ageMs) || ageMs < 0 || ageMs > maxAgeMinutes * 60_000) {
+              throw new ApiError("The latest market price is missing or stale. Refresh the scanner before generating an open-position PnL card.", 409);
+            }
+            quantity = Number(pos.quantity) || Math.max(0, originalQuantity - soldQuantity);
+            const remainingCostBasis = Number(pos.entry_value_usd) || 0;
+            if (quantity <= 0 || remainingCostBasis <= 0) {
+              throw new ApiError("This open paper position has no remaining token quantity or cost basis.", 409);
+            }
+            currentPriceUsd = snapshotPrice;
+            currentValueUsd = quantity * snapshotPrice;
+            marketCapUsd = Number(snapshot.market_cap_usd) > 0 ? Number(snapshot.market_cap_usd) : null;
+            currentObservedAt = snapshot.observed_at || null;
+            unrealizedPnl = currentValueUsd - remainingCostBasis;
+            realizedPnl = Number(pos.realized_pnl_usd) || 0;
+            totalPnlUsd = realizedPnl + unrealizedPnl;
+            sellPrice = snapshotPrice;
+            closedAt = null;
+            positionStatus = "open";
+            durationSeconds = openedAt ? Math.max(0, Math.floor((Date.now() - Date.parse(openedAt)) / 1000)) : 0;
+          } else {
+            if (!sellTrades.length) throw new ApiError("The closed paper trade ledger has no recorded sell; no PnL card was generated", 409);
+            quantity = soldQuantity;
+            if (quantity <= 0) throw new ApiError("The closed paper trade has no verified sold quantity.", 409);
+            realizedPnl = Number(pos.realized_pnl_usd) || 0;
+            sellPrice = grossProceeds / quantity;
+            closedAt = sellTrades[sellTrades.length - 1]?.executed_at || pos.closed_at || null;
+            durationSeconds = openedAt && closedAt ? Math.max(0, Math.floor((Date.parse(closedAt) - Date.parse(openedAt)) / 1000)) : 0;
+            totalPnlUsd = realizedPnl;
+            positionStatus = "closed";
+          }
+          roiPct = invested > 0 ? (totalPnlUsd / invested) * 100 : 0;
         } else if (tradeType === "LIVE") {
           if (!txSignature) {
             throw new ApiError("Confirmed transaction signature required for live PnL card", 400);
@@ -2259,6 +2300,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           openedAt = liveTx.confirmed_at || liveTx.submitted_at || null;
           closedAt = exitTx.confirmed_at || exitTx.submitted_at || null;
           durationSeconds = openedAt && closedAt ? Math.max(0, Math.floor((Date.parse(closedAt) - Date.parse(openedAt)) / 1000)) : 0;
+          totalPnlUsd = realizedPnl;
+          positionStatus = "closed";
         }
 
         const tokenMeta = mint
@@ -2271,7 +2314,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         const details = {
           openedAt, closedAt, durationSeconds, feesUsd,
           buyPriceUsd: buyPrice, sellPriceUsd: sellPrice, quantity,
-          exitTxSignature,
+          exitTxSignature, positionStatus, currentPriceUsd, currentValueUsd, marketCapUsd,
+          currentObservedAt, realizedPnlUsd: realizedPnl, unrealizedPnlUsd: unrealizedPnl, totalPnlUsd,
           source: tradeType === "PAPER" ? "paper_trade_ledger" : "confirmed_wallet_transaction_pair",
         };
 
@@ -2314,6 +2358,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           investedUsd: invested,
           realizedPnlUsd: realizedPnl,
           unrealizedPnlUsd: unrealizedPnl,
+          totalPnlUsd,
+          positionStatus,
+          currentPriceUsd,
+          currentValueUsd,
+          marketCapUsd,
           roiPct: Number(roiPct.toFixed(2)),
           txSignature,
           createdAt,
