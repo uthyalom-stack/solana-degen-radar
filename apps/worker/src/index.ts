@@ -246,12 +246,18 @@ async function runMarketScan(env: Env) {
       ...boostMints.slice(0, 10),
       ...xSocialMints.slice(0, 10),
     ])).slice(0, 100);
+    errors.push(...dexClient.getErrors().filter(message => !errors.includes(message)));
+
+    if (candidates.length === 0) {
+      errors.push("No token candidates were discovered from PumpPortal, DEX Screener, Solana RPC, or social observations during this scan.");
+    }
 
     if (candidates.length > 0) {
       const [pairs, solUsdPrice] = await Promise.all([
         dexClient.getPairsForMints(candidates),
         dexClient.getSolPriceUsd(),
       ]);
+      errors.push(...dexClient.getErrors().filter(message => !errors.includes(message)));
       const bestPairs = new Map<string, Pair>();
 
       for (const pair of pairs) {
@@ -943,8 +949,13 @@ async function runMarketScan(env: Env) {
     }
 
     const status = errors.length ? (saved > 0 ? "partial" : "error") : "success";
+    const scanMessage = status === "success"
+      ? `Scan completed: discovered ${candidates.length} candidate(s) and saved ${saved} token observation(s).`
+      : status === "partial"
+        ? `Scan partially completed: saved ${saved} observation(s), but one or more data sources or enrichment steps failed.`
+        : `Scan failed: ${errors[0] || "No usable token candidates or market observations were returned."}`;
     const finishedAt = now();
-    const details = JSON.stringify({ candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary });
+    const details = JSON.stringify({ candidateCount: candidates.length, saved, errors, scanMessage, outcomeSummary, opportunitySummary });
     if (runId != null) {
       await env.DB.prepare("UPDATE scanner_runs SET status=?,finished_at=?,details_json=? WHERE id=?")
         .bind(status, finishedAt, details, runId).run();
@@ -954,7 +965,7 @@ async function runMarketScan(env: Env) {
       ).bind("market-discovery-solana", status, started, finishedAt, details).run();
     }
 
-    return { status, candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary };
+    return { status, candidateCount: candidates.length, saved, errors, message: scanMessage, outcomeSummary, opportunitySummary };
   } catch (err) {
     errors.push(String(err));
     const finishedAt = now();
