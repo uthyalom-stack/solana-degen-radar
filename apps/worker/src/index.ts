@@ -181,7 +181,11 @@ async function runMarketScan(env: Env) {
     const rpcClient = new SolanaRpcClient(env);
 
     // Discover mint initialization directly from Tokenkeg and Token-2022 program history.
-    const rawRpcMints = await rpcClient.discoverRecentMintInitializations(6).catch(() => []);
+    const rawRpcMints = await rpcClient.discoverRecentMintInitializations(6).catch(error => {
+      errors.push(`Solana RPC mint discovery failed: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    });
+    errors.push(...rpcClient.getErrors().filter(message => !errors.includes(message)));
     for (const item of rawRpcMints) {
       const observedAt = item.blockTime ? new Date(item.blockTime * 1000).toISOString() : now();
       await env.DB.prepare(
