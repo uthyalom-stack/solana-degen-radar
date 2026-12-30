@@ -860,7 +860,7 @@ async function runMarketScan(env: Env) {
       opportunitySummary = await OpportunityService.runOpportunityScan(
         env.DB,
         env,
-        Math.max(1, Math.min(20, Number(env.OPPORTUNITY_SCAN_LIMIT) || 5)),
+        Math.max(1, Math.min(20, Number(env.OPPORTUNITY_SCAN_LIMIT) || 20)),
       );
     } catch (error) {
       errors.push(`Opportunity scan: ${String(error)}`);
