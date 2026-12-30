@@ -29,9 +29,9 @@ export async function recordOperationalError(
   const occurredAt = input.occurredAt || new Date().toISOString();
   try {
     await db.prepare(
-      \`INSERT INTO operational_errors
+      `INSERT INTO operational_errors
         (id,scope,name,message,stack,route,job_name,metadata_json,created_at)
-       VALUES (?,?,?,?,?,?,?,?,?)\`,
+       VALUES (?,?,?,?,?,?,?,?,?)`,
     ).bind(
       crypto.randomUUID(),
       input.scope,
