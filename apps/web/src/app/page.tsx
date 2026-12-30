@@ -20,6 +20,7 @@ type Token = {
   migration_target?: string;
   lp_burned_percent?: number;
   price_usd?: number;
+  price_sol?: number;
   liquidity_usd?: number;
   volume_1h_usd?: number;
   volume_5m_usd?: number;
@@ -886,6 +887,7 @@ export default function Home() {
         ...(prev || t),
         ...(detail.token || {}),
         price_usd: snapshot.price_usd ?? prev?.price_usd,
+        price_sol: snapshot.price_sol ?? prev?.price_sol,
         liquidity_usd: snapshot.liquidity_usd ?? prev?.liquidity_usd,
         volume_1h_usd: snapshot.volume_1h_usd ?? prev?.volume_1h_usd,
         volume_5m_usd: snapshot.volume_5m_usd ?? prev?.volume_5m_usd,
@@ -1680,7 +1682,7 @@ export default function Home() {
                           <div>{t.market_cap_usd != null ? money(t.market_cap_usd) : t.market_cap_sol != null ? `${Number(t.market_cap_sol).toFixed(2)} SOL` : "—"}</div>
                           <div className="muted tiny">{t.market_cap_source === "pumpportal_bonding_curve" ? "PumpPortal curve estimate" : t.market_cap_source === "dexscreener_pair" ? "DEX pair" : "Market cap unavailable"}</div>
                         </td>
-                        <td>{money(t.price_usd)}</td>
+                        <td>{t.price_usd != null ? money(t.price_usd) : t.price_sol != null ? `${Number(t.price_sol).toExponential(4)} SOL` : "—"}</td>
                         <td>{money(t.liquidity_usd)}</td>
                         <td>
                           <div>{money(t.volume_1h_usd)}</div>
