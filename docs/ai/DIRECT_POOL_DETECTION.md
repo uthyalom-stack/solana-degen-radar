@@ -6,7 +6,7 @@ This module recognizes a deliberately narrow set of direct on-chain pool creatio
 
 | Protocol | Program | Instructions | Pool account | Mint accounts |
 |---|---|---|---:|---:|
-| Raydium CPMM | `CPMMooL3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C` | `initialize`, `initialize_v2` | 3 | 4, 5 |
+| Raydium CPMM | `CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C` | `initialize`, `initialize_v2` | 3 | 4, 5 |
 | Meteora DLMM | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` | `initialize_lb_pair`, `initialize_lb_pair2`, `initialize_customizable_permissionless_lb_pair`, `initialize_customizable_permissionless_lb_pair2` | 0 | 2, 3 |
 
 The parser checks both the program ID and the eight-byte Anchor discriminator before reading account positions. It supports parsed account-address arrays and compiled account-index arrays. Unknown instructions and mismatched program/discriminator combinations are ignored.
