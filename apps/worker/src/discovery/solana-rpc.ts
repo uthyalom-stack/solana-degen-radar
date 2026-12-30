@@ -106,7 +106,7 @@ export class SolanaRpcClient {
   private readonly errors: string[] = [];
 
   getErrors(): string[] {
-    return [...this.errors];
+    return Array.from(new Set(this.errors));
   }
 
   constructor(env: Env) {
