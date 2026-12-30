@@ -14,6 +14,7 @@ export interface Env {
   SOCIAL_INGEST_SECRET?: string;
   SOCIAL_RSS_FEEDS?: string;
   SOLANA_RPC_URL?: string;
+  SOLANA_RPC_FALLBACK_URL?: string;
   RUGCHECK_API_URL?: string;
   HELIUS_API_KEY?: string;
   PUMPPORTAL_API_KEY?: string;
