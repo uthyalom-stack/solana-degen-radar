@@ -20,6 +20,7 @@ type Token = {
   migration_target?: string;
   lp_burned_percent?: number;
   price_usd?: number;
+  price_sol?: number;
   liquidity_usd?: number;
   volume_1h_usd?: number;
   volume_5m_usd?: number;
@@ -895,6 +896,7 @@ export default function Home() {
         ...(prev || t),
         ...(detail.token || {}),
         price_usd: snapshot.price_usd ?? prev?.price_usd,
+        price_sol: snapshot.price_sol ?? prev?.price_sol,
         liquidity_usd: snapshot.liquidity_usd ?? prev?.liquidity_usd,
         volume_1h_usd: snapshot.volume_1h_usd ?? prev?.volume_1h_usd,
         volume_5m_usd: snapshot.volume_5m_usd ?? prev?.volume_5m_usd,
@@ -1457,10 +1459,22 @@ export default function Home() {
               </button>
             )}
 
-            <button className="button primary" style={{ padding: "6px 12px", fontSize: 12 }} onClick={scanMarket} disabled={busy}>
-              {busy ? "Scanning…" : "Scan Market"}
+            <button
+              className="button primary"
+              style={{ padding: "6px 12px", fontSize: 12 }}
+              onClick={scanMarket}
+              disabled={busy || (!operatorAccessVerified && !internalAccessVerified)}
+              title={!operatorAccessVerified && !internalAccessVerified ? "Verify ADMIN_SECRET or INTERNAL_WORKER_SECRET in Settings → Operator Access before scanning" : undefined}
+            >
+              {busy ? "Scanning…" : operatorAccessVerified || internalAccessVerified ? "Scan Market" : "Verify Access to Scan"}
             </button>
-            <button className="button outline" style={{ padding: "6px 12px", fontSize: 12 }} onClick={scanSocials} disabled={busy}>
+            <button
+              className="button outline"
+              style={{ padding: "6px 12px", fontSize: 12 }}
+              onClick={scanSocials}
+              disabled={busy || (!operatorAccessVerified && !internalAccessVerified)}
+              title={!operatorAccessVerified && !internalAccessVerified ? "Verify operator access in Settings → Operator Access before scanning" : undefined}
+            >
               Scan Socials
             </button>
           </div>
@@ -1678,7 +1692,7 @@ export default function Home() {
                           <div className="muted tiny">{t.market_cap_usd != null || t.market_cap_sol != null ? t.market_cap_source === "pumpportal_bonding_curve" ? "PumpPortal curve estimate" : t.market_cap_source === "dexscreener_pair" ? "DEX pair" : "Market cap estimate" : "Market cap unavailable"}</div>
                           {t.market_cap_observed_at && <div className="muted tiny">Updated {marketCapAge(t.market_cap_observed_at)}</div>}
                         </td>
-                        <td>{money(t.price_usd)}</td>
+                        <td>{t.price_usd != null ? money(t.price_usd) : t.price_sol != null ? `${Number(t.price_sol).toExponential(4)} SOL` : "—"}</td>
                         <td>{money(t.liquidity_usd)}</td>
                         <td>
                           <div>{money(t.volume_1h_usd)}</div>
