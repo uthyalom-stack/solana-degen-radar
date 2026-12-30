@@ -1,4 +1,6 @@
 {
+  // Production dashboard Worker; API origin is supplied at build time.
+
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "solana-degen-radar-dashboard",
   "workers_dev": true,
