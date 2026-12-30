@@ -383,7 +383,9 @@ export default function Home() {
     wallet?: any;
     tokensInvolved?: any[];
     relationships?: any[];
-    coverage?: { activityRows: number; holderSnapshotRows: number; creatorLaunchRows: number; note: string };
+    tokenTransfers?: Array<{ mint: string; signature: string; rawDelta: string; decimals: number; uiDelta: number; direction: string; observedAt: string }>;
+    nativeTransfers?: Array<{ signature: string; counterparty: string; lamports: string; direction: string; observedAt: string; lamportsExact: boolean }>;
+    coverage?: { activityRows: number; holderSnapshotRows: number; creatorLaunchRows: number; tokenTransferRows: number; nativeTransferRows: number; note: string };
     pagination?: { limit: number; offset: number; returned: number; hasMore: boolean; nextOffset: number | null };
   } | null>(null);
   const [walletSearchBusy, setWalletSearchBusy] = useState(false);
@@ -1913,11 +1915,33 @@ export default function Home() {
                   <div className="callout" style={{ marginTop: 14, marginBottom: 14 }}>
                     <strong>Evidence coverage</strong>
                     <div className="muted small">
-                      {walletHistoryData.coverage.activityRows} recorded activity rows · {walletHistoryData.coverage.holderSnapshotRows} holder snapshots · {walletHistoryData.coverage.creatorLaunchRows} creator launches
+                      {walletHistoryData.coverage.activityRows} activity rows · {walletHistoryData.coverage.holderSnapshotRows} holder snapshots · {walletHistoryData.coverage.creatorLaunchRows} creator launches · {walletHistoryData.coverage.tokenTransferRows} SPL deltas · {walletHistoryData.coverage.nativeTransferRows} SOL transfers
                     </div>
                     <div className="muted tiny">{walletHistoryData.coverage.note}</div>
                   </div>
                 )}
+                {(walletHistoryData.tokenTransfers?.length || walletHistoryData.nativeTransfers?.length) ? (
+                  <div className="grid-2" style={{ marginTop: 14, marginBottom: 14 }}>
+                    <div className="card">
+                      <h4>Recent SPL Balance Changes</h4>
+                      {(walletHistoryData.tokenTransfers || []).slice(0, 10).map((transfer, index) => (
+                        <div key={transfer.signature + transfer.mint + index} className="list-row">
+                          <span>{transfer.direction === "inflow" ? "Inflow" : "Outflow"} · {transfer.uiDelta.toFixed(4)}</span>
+                          <span className="muted tiny">{transfer.mint.slice(0, 6)}… · {new Date(transfer.observedAt).toLocaleString()}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="card">
+                      <h4>Recent Native SOL Transfers</h4>
+                      {(walletHistoryData.nativeTransfers || []).slice(0, 10).map((transfer, index) => (
+                        <div key={transfer.signature + transfer.counterparty + index} className="list-row">
+                          <span>{transfer.direction === "inflow" ? "Inflow" : "Outflow"} · {(Number(transfer.lamports) / 1_000_000_000).toFixed(4)} SOL</span>
+                          <span className="muted tiny">{transfer.counterparty.slice(0, 6)}… · {transfer.lamportsExact ? "exact raw amount" : "RPC number precision limited"}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
                 <h4>Involved Tokens & Historical Outcomes</h4>
                 <div className="table-wrap">
                   <table>
