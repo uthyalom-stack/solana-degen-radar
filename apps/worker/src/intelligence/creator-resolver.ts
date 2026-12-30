@@ -546,6 +546,23 @@ export async function recordCreatorAttribution(
     mint,
   ).run();
 
+  const resolutionFingerprintPayload = {
+    creatorAddress: resolution.creatorAddress,
+    method: resolution.method,
+    confidence: resolution.confidence,
+    signature: resolution.signature ?? null,
+    slot: resolution.slot ?? null,
+    feePayer: resolution.feePayer ?? null,
+    mintAuthority: resolution.mintAuthority ?? null,
+    evidence: resolution.evidence,
+    limitations: resolution.limitations,
+  };
+  const fingerprintDigest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(resolutionFingerprintPayload)),
+  );
+  const resolutionFingerprint = Array.from(new Uint8Array(fingerprintDigest), byte => byte.toString(16).padStart(2, "0")).join("").slice(0, 20);
+
   await EvidenceLedger.record(db, {
     entityType: "token",
     entityId: mint,
@@ -574,7 +591,7 @@ export async function recordCreatorAttribution(
     confidenceReason: resolution.creatorAddress
       ? "Creator attribution is derived from the recorded mint initialization evidence; fee payer or mint authority does not independently prove beneficial ownership."
       : "Creator could not be resolved from the inspected RPC history; absence of evidence is not evidence of absence.",
-    idempotencyKey: `creator-resolution:${mint}:${resolution.signature || resolution.method}:${resolution.confidence}`,
+    idempotencyKey: `creator-resolution:${mint}:${resolution.signature || resolution.method}:${resolution.confidence}:${resolutionFingerprint}`,
   });
 
   if (resolution.creatorAddress) {
