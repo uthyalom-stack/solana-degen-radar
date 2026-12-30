@@ -103,6 +103,11 @@ export class SolanaRpcClient {
   private quoteBase: string;
   private primaryRateLimitedUntil = 0;
   private fallbackRateLimitedUntil = 0;
+  private readonly errors: string[] = [];
+
+  getErrors(): string[] {
+    return [...this.errors];
+  }
 
   constructor(env: Env) {
     this.endpoint = env.HELIUS_API_KEY
@@ -165,6 +170,11 @@ export class SolanaRpcClient {
         if (endpoint.primary) continue;
         return last;
       }
+    }
+    if (last.error || last.status === 0 || last.status >= 400) {
+      const detail = typeof last.error === "string" ? last.error : JSON.stringify(last.error || {});
+      const message = `Solana RPC ${method} failed across available endpoints (HTTP/status ${last.status}): ${detail.slice(0, 300)}`;
+      if (!this.errors.includes(message)) this.errors.push(message);
     }
     return last;
   }
