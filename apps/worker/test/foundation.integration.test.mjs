@@ -16,6 +16,7 @@ import { HistoricalFeatureReconstructionService } from "../src/intelligence/hist
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { BacktestService } from "../src/intelligence/backtest-service.ts";
 import { getProviderConfigurationStatus } from "../src/provider-configuration.ts";
+import { runDirectPoolDiscovery } from "../src/discovery/pool-discovery.ts";
 
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -1356,4 +1357,47 @@ test("wallet history uses exact holder membership and point-in-time market and r
   assert.equal(history.tokensInvolved[0].riskScore, 20, "future risk assessments must not leak into an earlier wallet observation");
   assert.equal(history.tokensInvolved[0].isRuggedOrCollapsed, false, "low liquidity alone is not proof of a rug or collapse");
   assert.equal(history.coverage.holderSnapshotRows, 0);
+});
+
+
+test("direct pool discovery persists verified Raydium and Meteora init evidence idempotently", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    let result;
+    if (request.method === "getSignaturesForAddress") {
+      result = [{ signature: request.params[0] === raydium ? "ray-signature" : "meteora-signature", slot: 123, blockTime: 1798700000, err: null }];
+    } else if (request.method === "getTransaction") {
+      const isRaydium = request.params[0] === "ray-signature";
+      result = {
+        slot: 123, blockTime: 1798700000,
+        transaction: { message: { accountKeys: [], instructions: [{
+          programId: isRaydium ? raydium : meteora,
+          data: isRaydium ? "CJorg9T28PZ" : "8dRo4Fj8tuq",
+          accounts: isRaydium
+            ? ["creator", "config", "authority", "ray-pool", "mint-x", "mint-y"]
+            : ["dlmm-pool", "bitmap", "mint-a", "mint-b"],
+        }] } },
+        meta: { innerInstructions: [], preTokenBalances: [], postTokenBalances: [] },
+      };
+    } else {
+      result = null;
+    }
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, SOLANA_RPC_URL: "https://rpc.test" };
+    const first = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const second = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const rows = await db.prepare("SELECT protocol,pool_address,mint_a,mint_b FROM pool_creation_events ORDER BY protocol").all();
+    assert.equal(first.eventsInserted, 2);
+    assert.equal(second.eventsInserted, 0, "replaying a signature must not duplicate pool events");
+    assert.equal(rows.results.length, 2);
+    assert.deepEqual(rows.results.map(row => row.protocol), ["meteora_dlmm", "raydium_cpmm"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
