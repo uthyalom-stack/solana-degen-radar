@@ -62,7 +62,7 @@ export type TokenBalanceDelta = { owner: string; mint: string; rawDelta: string;
  */
 export function parseTokenBalanceChanges(preRows: any[] = [], postRows: any[] = []): TokenBalanceDelta[] {
   const read = (rows: any[]) => new Map<string, { owner: string; mint: string; amount: bigint; decimals: number }>(
-    rows.filter(row => row?.owner && row?.mint && /^\\d+$/.test(String(row?.uiTokenAmount?.amount ?? ""))).map(row => [
+    rows.filter(row => row?.owner && row?.mint && /^\d+$/.test(String(row?.uiTokenAmount?.amount ?? ""))).map(row => [
       `${row.owner}:${row.mint}`,
       { owner: row.owner, mint: row.mint, amount: BigInt(row.uiTokenAmount.amount), decimals: Number(row.uiTokenAmount.decimals) || 0 },
     ])
