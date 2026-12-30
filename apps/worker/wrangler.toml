@@ -1,4 +1,4 @@
-# Production deployment: dedicated D1 binding for the Aishatadewole523 account.
+# Production deployment: Cloudflare Builds deploys this file explicitly; D1 is dedicated to Aishatadewole523.
 name = "solana-degen-radar"
 main = "src/index.ts"
 compatibility_date = "2026-11-04"
