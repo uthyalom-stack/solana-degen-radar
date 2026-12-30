@@ -16,6 +16,7 @@ type AnalystResult = {
     mint?: string | null;
     token?: unknown;
     evidence?: unknown[];
+    evidenceReferences?: Array<{ id: string; family: string; type: string; provider: string; observedAt: string; confidence: string }>;
     knowledgeMatches?: Array<{ chunkId: string; title: string; source: string; score: number; content: string }>;
   };
 };
@@ -84,6 +85,18 @@ export default function AnalystPage() {
             </div>
             {result.message && <p style={{ color: "#e7c58b", lineHeight: 1.6 }}>{result.message}</p>}
             {result.answer && <article style={{ whiteSpace: "pre-wrap", lineHeight: 1.75, marginTop: 18 }}>{result.answer}</article>}
+            {result.context?.evidenceReferences?.length ? (
+              <div style={{ marginTop: 20, borderTop: "1px solid #273348", paddingTop: 14 }}>
+                <strong>Evidence references</strong>
+                <div style={{ marginTop: 10, display: "grid", gap: 8 }}>
+                  {result.context.evidenceReferences.map(reference => (
+                    <div key={reference.id} style={{ color: "#9aa8bc", fontSize: 12 }}>
+                      <span style={{ color: "#a9c8ff" }}>{reference.id}</span> · {reference.family}/{reference.type} · {reference.provider} · {reference.confidence} · {reference.observedAt}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             {result.context?.knowledgeMatches?.length ? (
               <div style={{ marginTop: 22, borderTop: "1px solid #273348", paddingTop: 16 }}>
                 <strong>Retrieved knowledge passages</strong>
