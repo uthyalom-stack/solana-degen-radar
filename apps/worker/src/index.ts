@@ -17,7 +17,7 @@ import { XAdapter } from "./adapters/x.ts";
 import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
 import { derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
-import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
+import type { GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
 import type { RugCheckReport } from "./discovery/rugcheck.ts";
@@ -261,20 +261,17 @@ async function runMarketScan(env: Env) {
       });
     }
 
-    const geckoClient = new GeckoTerminalClient(env);
-    const [profileMints, boostMints, launchMints, xSocialMints, geckoNew, geckoTrending] = await Promise.all([
+    const [profileMints, boostMints, launchMints, xSocialMints] = await Promise.all([
       dexClient.getLatestProfiles().catch(() => []),
       dexClient.getBoostedTokens().catch(() => []),
       PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 50).catch(() => []),
       env.DB.prepare("SELECT mint FROM tokens WHERE source='x_social' ORDER BY first_seen_at DESC LIMIT 20")
         .all<{ mint: string }>().then(result => (result.results || []).map(row => row.mint)).catch(() => []),
-      // GeckoTerminal has returned HTTP 429 for this account. Keep it optional and
-      // disabled here until the free endpoint is available again; DEX Screener and
-      // PumpPortal continue to power launch discovery without making the scan fail.
-      Promise.resolve([] as GeckoPoolCandidate[]),
-      Promise.resolve([] as GeckoPoolCandidate[]),
     ]);
-
+    // GeckoTerminal's free discovery endpoints are currently rate-limited; do not
+    // let that optional provider block the core DEX Screener + PumpPortal scan.
+    const geckoNew: GeckoPoolCandidate[] = [];
+    const geckoTrending: GeckoPoolCandidate[] = [];
     const geckoByMint = new Map<string, GeckoPoolCandidate>();
     for (const pool of [...geckoNew, ...geckoTrending]) {
       if (!geckoByMint.has(pool.mint)) geckoByMint.set(pool.mint, pool);
@@ -739,7 +736,7 @@ async function runMarketScan(env: Env) {
             num(pair.fdv),
             momentum,
             JSON.stringify(pair.txns?.m5 || {}),
-            JSON.stringify(pair)
+            JSON.stringify({ ...pair, marketDataSource: "dexscreener_pair" })
           )
           .run();
 
