@@ -26,7 +26,7 @@ PR #10 added the first historical feature reconstruction pipeline. PRs #11–#14
 | PR #13 — wallet evidence integrity | Merged | Point-in-time wallet enrichment, exact holder-address membership and removal of low-liquidity-only rug classification. |
 | PR #14 — offline engineering completion | Merged | Wallet transfer backfill, direct Raydium CPMM/CLMM and Meteora DLMM pool parsing, incremental scan cursors/retries, hourly OHLCV collection/backfill, candle-aware price-data replay, AI Analyst, local lexical Knowledge Base and mocked Phantom browser regression. |
 
-PR #10 is now merged as `e950b31ea29e645e24d44fb77c1780eb335b56d3`. The final PR head passed all 54 tests, typechecking and worker/web production builds in GitHub Actions run `52613071809`. A post-merge main-branch CI run `52613371708` passed all tests, typecheck and Worker/web production builds.
+PR #14 is merged as `77cc2c303ca6a432a2a4c8a51e4a1ea89f941038`. Its final PR-head CI run `52710386224` passed 85 tests (13 shared, 68 Worker, 4 web wallet-guard), monorepo typecheck, shared build, Worker build and web production build. The separate mocked-Phantom Playwright browser workflow `52710386208` also passed. The post-merge main-branch verification is tracked in GitHub Actions; production Cloudflare/D1 runtime checks remain intentionally unperformed.
 
 ## 2. Live provider smoke test
 
