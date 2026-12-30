@@ -2319,6 +2319,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           createdAt,
           durationSeconds,
           details,
+          isPublic: Boolean(isPublic),
           verificationUrl: `/verify/${cardId}`,
         }, 201);
       } else {
