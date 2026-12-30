@@ -385,6 +385,8 @@ export default function Home() {
     relationships?: any[];
   } | null>(null);
   const [walletSearchBusy, setWalletSearchBusy] = useState(false);
+  const [walletBackfillBusy, setWalletBackfillBusy] = useState(false);
+  const [walletBackfillSummary, setWalletBackfillSummary] = useState<any>(null);
   const [creatorAddressQuery, setCreatorAddressQuery] = useState("");
   const [creatorDirectory, setCreatorDirectory] = useState<any[]>([]);
   const [creatorTraceBusy, setCreatorTraceBusy] = useState(false);
@@ -826,6 +828,26 @@ export default function Home() {
       setError(e instanceof Error ? e.message : "Failed to fetch wallet intelligence");
     } finally {
       setWalletSearchBusy(false);
+    }
+  }
+
+  async function backfillWalletHistory() {
+    const address = targetWallet.trim();
+    if (!address) return;
+    setWalletBackfillBusy(true);
+    setWalletBackfillSummary(null);
+    setError("");
+    try {
+      const result = await apiRequest<any>(`/api/wallets/${address}/backfill`, {
+        method: "POST",
+        body: JSON.stringify({ maxPages: 2, pageSize: 25, maxTransactions: 50 }),
+      });
+      setWalletBackfillSummary(result);
+      await searchWalletHistory();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Wallet history backfill failed");
+    } finally {
+      setWalletBackfillBusy(false);
     }
   }
 
@@ -1846,7 +1868,22 @@ export default function Home() {
               <button className="button primary" disabled={walletSearchBusy || !targetWallet.trim()} onClick={searchWalletHistory}>
                 {walletSearchBusy ? "Investigating..." : "Investigate Wallet"}
               </button>
+              <button className="button outline" disabled={walletBackfillBusy || walletSearchBusy || !targetWallet.trim()} onClick={backfillWalletHistory}>
+                {walletBackfillBusy ? "Reconstructing…" : "Backfill On-Chain History"}
+              </button>
             </div>
+
+            {walletBackfillSummary && (
+              <div className="callout" style={{ marginTop: 12 }}>
+                <strong>{walletBackfillSummary.complete ? "History page completed" : "Partial history reconstruction"}</strong>
+                <div className="muted small">
+                  {walletBackfillSummary.signaturesScanned || 0} signatures · {walletBackfillSummary.transactionsParsed || 0} parsed transactions ·
+                  {walletBackfillSummary.tokenObservationsInserted || 0} SPL balance deltas · {walletBackfillSummary.nativeObservationsInserted || 0} SOL transfers
+                </div>
+                {walletBackfillSummary.nextBefore && <div className="muted tiny">Continue from signature: {walletBackfillSummary.nextBefore}</div>}
+                <div className="muted tiny">SPL deltas are net wallet+mint balance changes, not proof of buys, sells or common ownership.</div>
+              </div>
+            )}
 
             {walletHistoryData && (
               <div>
