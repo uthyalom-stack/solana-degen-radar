@@ -1969,3 +1969,29 @@ test("status never advertises live trading while the Worker configuration disabl
   assert.equal(status.supportsLiveTrading, false);
   assert.equal(status.liveTradingEnabled, false);
 });
+
+
+test("AI Analyst uses the configured Cloudflare Workers AI binding without an external paid API key", async () => {
+  const db = createDatabase();
+  let requestedModel = "";
+  let requestedMessages = [];
+  const AI = {
+    async run(model, input) {
+      requestedModel = model;
+      requestedMessages = input.messages;
+      return { response: "The evidence supports a cautious observation, not a trade instruction." };
+    },
+  };
+  const answer = await AiAnalystService.answer({ DB: db, AI, AI_DAILY_REQUEST_LIMIT: "5" }, {
+    question: "Summarise the current evidence and unknowns.",
+  });
+  assert.equal(answer.status, "answered");
+  assert.equal(answer.provider, "Cloudflare Workers AI");
+  assert.equal(answer.model, "@cf/zai-org/glm-4.7-flash");
+  assert.match(answer.answer, /cautious observation/);
+  assert.equal(answer.dailyUsage.used, 1);
+  assert.equal(answer.dailyUsage.limit, 5);
+  assert.equal(requestedModel, "@cf/zai-org/glm-4.7-flash");
+  assert.equal(requestedMessages.length, 2);
+  assert.match(requestedMessages[0].content, /Do not recommend or execute trades/);
+});
