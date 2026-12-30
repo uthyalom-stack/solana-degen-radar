@@ -6,7 +6,7 @@ The Worker can collect bounded hourly OHLCV candles from GeckoTerminal for a sma
 
 - Uses the public GeckoTerminal V2 pool OHLCV endpoint.
 - Requests hourly candles with USD volume and the tracked mint selected as the price token.
-- Limits each collection batch to at most five pools and at most 1,000 candles per pool; defaults are three pools and 250 candles.
+- Limits each collection batch to at most five pools and at most 1,000 candles per request; defaults are three pools and 250 candles per request.
 - Stores candle time, OHLC, USD volume, pool address, mint, timeframe, aggregation, provider and observation time.
 - Uses a uniqueness constraint on mint + pool + timeframe + aggregation + candle timestamp so repeat scans do not duplicate candles.
 - Exposes stored rows through `GET /api/research/ohlcv/{mint}`.
