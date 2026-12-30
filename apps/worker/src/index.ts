@@ -161,9 +161,14 @@ async function dispatchPendingAlerts(env: Env) {
 async function runMarketScan(env: Env) {
   const started = now();
   let saved = 0;
+  let runId: number | null = null;
   const errors: string[] = [];
 
   try {
+    const runInsert = await env.DB.prepare(
+      "INSERT INTO scanner_runs (job_name,status,started_at,details_json) VALUES (?,?,?,?)",
+    ).bind("market-discovery-solana", "running", started, JSON.stringify({ phase: "started" })).run();
+    runId = Number(runInsert.meta?.last_row_id) || null;
     const dexClient = new DexScreenerClient(env);
     const rpcClient = new SolanaRpcClient(env);
 
@@ -867,26 +872,30 @@ async function runMarketScan(env: Env) {
     }
 
     const status = errors.length ? (saved > 0 ? "partial" : "error") : "success";
-    await env.DB.prepare(
-      "INSERT INTO scanner_runs (job_name, status, started_at, finished_at, details_json) VALUES (?, ?, ?, ?, ?)"
-    )
-      .bind(
-        "market-discovery-solana",
-        status,
-        started,
-        now(),
-        JSON.stringify({ candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary })
-      )
-      .run();
+    const finishedAt = now();
+    const details = JSON.stringify({ candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary });
+    if (runId != null) {
+      await env.DB.prepare("UPDATE scanner_runs SET status=?,finished_at=?,details_json=? WHERE id=?")
+        .bind(status, finishedAt, details, runId).run();
+    } else {
+      await env.DB.prepare(
+        "INSERT INTO scanner_runs (job_name,status,started_at,finished_at,details_json) VALUES (?,?,?,?,?)",
+      ).bind("market-discovery-solana", status, started, finishedAt, details).run();
+    }
 
     return { status, candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary };
   } catch (err) {
     errors.push(String(err));
-    await env.DB.prepare(
-      "INSERT INTO scanner_runs (job_name, status, started_at, finished_at, details_json) VALUES (?, ?, ?, ?, ?)"
-    )
-      .bind("market-discovery-solana", "error", started, now(), JSON.stringify({ errors }))
-      .run();
+    const finishedAt = now();
+    const details = JSON.stringify({ errors });
+    if (runId != null) {
+      await env.DB.prepare("UPDATE scanner_runs SET status='error',finished_at=?,details_json=? WHERE id=?")
+        .bind(finishedAt, details, runId).run();
+    } else {
+      await env.DB.prepare(
+        "INSERT INTO scanner_runs (job_name,status,started_at,finished_at,details_json) VALUES (?,?,?,?,?)",
+      ).bind("market-discovery-solana", "error", started, finishedAt, details).run();
+    }
     return { status: "error", saved: 0, errors };
   }
 }
