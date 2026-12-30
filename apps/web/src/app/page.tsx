@@ -34,6 +34,9 @@ type Token = {
   matched_narratives?: string;
   top10_holder_percent?: number;
   observed_at?: string;
+  first_seen_at?: string;
+  source?: string;
+  raw_json?: string;
 };
 
 type Alert = {
@@ -1591,6 +1594,17 @@ export default function Home() {
                   {filteredTokens.map(t => {
                     const flags = parseList(t.flags_json);
                     const unknowns = parseList(t.unknowns_json);
+                    let marketRaw: any = {};
+                    try { marketRaw = JSON.parse(t.raw_json || "{}"); } catch { marketRaw = {}; }
+                    const firstSeenMs = t.first_seen_at ? Date.parse(t.first_seen_at) : NaN;
+                    const marketObservedMs = t.observed_at ? Date.parse(t.observed_at) : NaN;
+                    const pairCreatedValue = marketRaw?.pairCreatedAt;
+                    const pairCreatedMs = typeof pairCreatedValue === "number"
+                      ? pairCreatedValue
+                      : typeof pairCreatedValue === "string" ? Date.parse(pairCreatedValue) : NaN;
+                    const ageLabel = (timestamp: number) => Number.isFinite(timestamp)
+                      ? `${Math.max(0, Math.floor((Date.now() - timestamp) / 60_000))}m ago`
+                      : "unknown";
                     return (
                       <tr key={t.mint}>
                         <td>
@@ -1599,6 +1613,8 @@ export default function Home() {
                             {t.launchpad && <span className={`badge ${t.launchpad}`}>{t.launchpad}</span>}
                           </div>
                           <div className="muted small">{t.name || "Unnamed"}</div>
+                          <div className="muted tiny">First seen by Radar: {Number.isFinite(firstSeenMs) ? new Date(firstSeenMs).toLocaleString() : "unknown"} ({ageLabel(firstSeenMs)})</div>
+                          <div className="muted tiny">Market data: {Number.isFinite(marketObservedMs) ? ageLabel(marketObservedMs) : "not available"}{Number.isFinite(pairCreatedMs) ? ` · pool created ${new Date(pairCreatedMs).toLocaleString()}` : ""}</div>
                           {t.matched_narratives && (
                             <div className="muted tiny" style={{ color: "#6ee7b7" }}>
                               🏷️ {t.matched_narratives}
