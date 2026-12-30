@@ -1392,7 +1392,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       headers: {
         ...(origin ? { "access-control-allow-origin": origin } : {}),
         "access-control-allow-methods": "GET,POST,OPTIONS",
-        "access-control-allow-headers": "content-type,x-radar-secret,x-idempotency-key,x-telegram-bot-api-secret-token",
+        "access-control-allow-headers": "content-type,x-radar-secret,x-radar-internal-secret,x-idempotency-key,x-telegram-bot-api-secret-token",
         "access-control-allow-credentials": "true",
       },
     });
@@ -1417,6 +1417,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return json({ error: "Unauthorized: Missing or invalid radar credentials" }, 401);
     }
     return json({ ok: true, role: "operator", capabilities: ["manual_scans", "paper_trading", "operator_settings"] });
+  }
+
+  if (path === "/api/operator/verify-internal") {
+    if (method !== "GET") return json({ error: "Method not allowed" }, 405);
+    if (!authenticateInternalRequest(request, env)) {
+      return json({ error: "Unauthorized: Missing or invalid INTERNAL_WORKER_SECRET" }, 401);
+    }
+    return json({ ok: true, role: "internal_operator", capabilities: ["manual_scans"] });
   }
 
   // Route-specific credential separation:
@@ -2732,12 +2740,11 @@ function authenticateAdminRequest(request: Request, env: Env): boolean {
 }
 
 function authenticateInternalRequest(request: Request, env: Env): boolean {
-  // Strict separation: INTERNAL_WORKER_SECRET must be configured independently and never fall back to ADMIN_SECRET
+  // Keep the internal credential in its own header so it cannot be confused
+  // with ADMIN_SECRET. The generic header remains supported for older clients.
   const expectedSecret = env.INTERNAL_WORKER_SECRET;
-  if (!expectedSecret || expectedSecret.trim() === "") {
-    return false; // Fail closed if internal credential is not configured
-  }
-  const provided = extractBearerOrSecret(request);
+  if (!expectedSecret || expectedSecret.trim() === "") return false;
+  const provided = request.headers.get("x-radar-internal-secret")?.trim() || extractBearerOrSecret(request);
   return Boolean(provided && provided === expectedSecret);
 }
 
@@ -2757,7 +2764,7 @@ function applyCors(response: Response, request: Request, env: Env): Response {
     headers.set("access-control-allow-origin", allowedOrigin);
     headers.set("access-control-allow-credentials", "true");
     headers.set("access-control-allow-methods", "GET,POST,OPTIONS");
-    headers.set("access-control-allow-headers", "content-type,x-radar-secret,x-idempotency-key,x-telegram-bot-api-secret-token");
+    headers.set("access-control-allow-headers", "content-type,x-radar-secret,x-radar-internal-secret,x-idempotency-key,x-telegram-bot-api-secret-token");
     headers.append("vary", "Origin");
   } else {
     headers.delete("access-control-allow-origin");
