@@ -7,6 +7,30 @@ const PROGRAMS = [
   "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
 ];
 
+async function recordPoolScanFailure(
+  env: Env, programId: string, signature: string, error: unknown, observedAt: string,
+): Promise<number> {
+  await env.DB.prepare(
+    `INSERT INTO pool_creation_scan_failures
+      (program_id,signature,attempt_count,status,first_seen_at,last_seen_at,last_error)
+     VALUES (?,?,1,'pending',?,?,?)
+     ON CONFLICT(program_id,signature) DO UPDATE SET
+       attempt_count=pool_creation_scan_failures.attempt_count+1,
+       last_seen_at=excluded.last_seen_at,
+       last_error=excluded.last_error`,
+  ).bind(programId, signature, observedAt, observedAt, String(error).slice(0, 500)).run();
+  const row = await env.DB.prepare(
+    "SELECT attempt_count FROM pool_creation_scan_failures WHERE program_id=? AND signature=?",
+  ).bind(programId, signature).first<any>();
+  const attempts = Number(row?.attempt_count || 1);
+  if (attempts >= 3) {
+    await env.DB.prepare(
+      "UPDATE pool_creation_scan_failures SET status='skipped_unavailable' WHERE program_id=? AND signature=?",
+    ).bind(programId, signature).run();
+  }
+  return attempts;
+}
+
 /**
  * Incremental, bounded pool-program scan. The first run establishes a recent baseline;
  * later runs catch up between signatures with explicit pending cursors.
@@ -66,11 +90,20 @@ export async function runDirectPoolDiscovery(env: Env, options: { limitPerProgra
         latestSignature = signatures[0].signature;
       }
 
+      let pageHadRetryableFailure = false;
       for (const signature of signatures) {
         if (signature.err) continue;
         try {
           const transaction = await rpc.getParsedTransaction(signature.signature);
-          if (!transaction) continue;
+          if (!transaction) {
+            const attempts = await recordPoolScanFailure(env, programId, signature.signature, "Transaction unavailable from RPC", observedAt);
+            if (attempts < 3) pageHadRetryableFailure = true;
+            errors.push(`${signature.signature}: transaction unavailable (attempt ${attempts}/3)`);
+            continue;
+          }
+          await env.DB.prepare(
+            "UPDATE pool_creation_scan_failures SET status='resolved',last_seen_at=? WHERE program_id=? AND signature=?",
+          ).bind(observedAt, programId, signature.signature).run();
           transactionsParsed++;
           for (const event of transaction.poolCreations || []) {
             const expectedProgram = event.protocol === "raydium_cpmm" ? PROGRAMS[0]
@@ -93,8 +126,15 @@ export async function runDirectPoolDiscovery(env: Env, options: { limitPerProgra
             eventSignatures.add(signature.signature);
           }
         } catch (error) {
-          errors.push(`${signature.signature}:${String(error).slice(0, 200)}`);
+          const attempts = await recordPoolScanFailure(env, programId, signature.signature, error, observedAt);
+          if (attempts < 3) pageHadRetryableFailure = true;
+          errors.push(`${signature.signature}: ${String(error).slice(0, 180)} (attempt ${attempts}/3)`);
         }
+      }
+
+      if (pageHadRetryableFailure) {
+        programsWithPendingCatchup++;
+        continue;
       }
 
       await env.DB.prepare(
