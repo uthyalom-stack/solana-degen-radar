@@ -1,14 +1,14 @@
 # Solana Degen Radar — Project Status and Remaining Work
 
-**Audit date:** 2026-12-29  
+**Audit date:** 2026-12-30  
 **Repository:** `uthyalom-stack/solana-degen-radar`  
-**Baseline:** `main` at merge commit `e950b31ea29e645e24d44fb77c1780eb335b56d3`.
+**Baseline:** `main` after PR #14 merge commit `77cc2c303ca6a432a2a4c8a51e4a1ea89f941038`.
 
 ## Executive finding
 
 The project has moved beyond a schema-only foundation. The merged code now has an append-only evidence ledger, provider-attributed observations, immutable outcome-label revisions, a durable discovered-token outcome cohort, point-in-time feature snapshot storage and strict calibration gates.
 
-PR #10 adds the first historical feature reconstruction pipeline and fixes a real wallet-activity persistence bug. These changes are now part of `main`.
+PR #10 added the first historical feature reconstruction pipeline. PRs #11–#14 then completed the offline engineering layer: wallet lifecycle safety and transfer history, direct pool discovery, OHLCV history/backfill, candle-aware price-data replay, and the AI Analyst/Knowledge Base. These changes are now part of main.
 
 **The biggest delay is no longer the architecture. It is the absence of a configured runtime and a sufficiently broad, continuously collected historical dataset.** The repository's Wrangler config still contains a placeholder D1 database ID, disables `workers.dev`, and sets the dashboard origin to localhost. There is therefore no verified production Worker/D1 environment in which to prove the scheduled ingestion, migrations, credentials or accumulated feature dataset.
 
@@ -22,6 +22,9 @@ PR #10 adds the first historical feature reconstruction pipeline and fixes a rea
 | PR #7 | Closed/superseded | Its evidence-ledger changes were incorporated into the combined PR #8 review surface. |
 | PR #10 — historical feature reconstruction | Merged | Versioned point-in-time feature reconstruction, scheduled bounded batches, protected API endpoints, creator/funding feature links, wallet activity schema fix, provider smoke workflow and research documentation. |
 | PR #11 — offline readiness and wallet/provider diagnostics | Merged | Phantom account-generation safety, SOL/SPL balance reconciliation, provider configuration-vs-health semantics, and chronological portfolio snapshot replay. |
+| PR #12 — wallet history pagination | Merged | Bounded pagination and retained-evidence coverage for wallet history. |
+| PR #13 — wallet evidence integrity | Merged | Point-in-time wallet enrichment, exact holder-address membership and removal of low-liquidity-only rug classification. |
+| PR #14 — offline engineering completion | Merged | Wallet transfer backfill, direct Raydium CPMM/CLMM and Meteora DLMM pool parsing, incremental scan cursors/retries, hourly OHLCV collection/backfill, candle-aware price-data replay, AI Analyst, local lexical Knowledge Base and mocked Phantom browser regression. |
 
 PR #10 is now merged as `e950b31ea29e645e24d44fb77c1780eb335b56d3`. The final PR head passed all 54 tests, typechecking and worker/web production builds in GitHub Actions run `52613071809`. A post-merge main-branch CI run `52613371708` passed all tests, typecheck and Worker/web production builds.
 
