@@ -16,7 +16,7 @@ import { TikTokAdapter } from "./adapters/tiktok.ts";
 import { XAdapter } from "./adapters/x.ts";
 import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
-import { derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
+import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
 import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
@@ -324,6 +324,9 @@ async function runMarketScan(env: Env) {
           signature: event?.signature || null,
           note: "Indicative spot estimate from PumpPortal virtual bonding-curve reserves. Virtual reserves are not withdrawable liquidity; no DEX pool, real liquidity, volume, or executable route is implied.",
         };
+        // Keep the evidence for a source event immutable. USD conversion changes
+        // as the SOL/USD quote changes and belongs in the time-stamped snapshot.
+        const sourceEvidencePayload = buildPumpPortalSourceEvidence(event || {}, estimate);
         await env.DB.prepare(
           `INSERT INTO token_snapshots
             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
@@ -348,7 +351,7 @@ async function runMarketScan(env: Env) {
           sourceRecordId: typeof event?.signature === "string" ? event.signature : null,
           sourceEventAt: null,
           observedAt: row.observed_at,
-          payload,
+          payload: sourceEvidencePayload,
           schemaVersion: "1",
           parserVersion: "pumpportal-bonding-curve-v1",
           qualityStatus: "observed",
@@ -363,7 +366,7 @@ async function runMarketScan(env: Env) {
           typeof event?.signature === "string" ? event.signature : mint,
           "bonding_curve_launch_observation",
           "strong",
-          payload,
+          sourceEvidencePayload,
           row.observed_at,
         );
         saved++;
@@ -1349,7 +1352,8 @@ async function getSystemOverview(db: D1Database, env: Env) {
 
   return {
     mode: "simulation",
-    supportsLiveTrading: true,
+    supportsLiveTrading: env.LIVE_TRADING_ENABLED === "true",
+    liveTradingEnabled: env.LIVE_TRADING_ENABLED === "true",
     walletSupported: "Phantom",
     counts: {
       tokens: tokensCount?.count ?? 0,
@@ -1518,19 +1522,22 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 100));
 
       const rows = await env.DB.prepare(
-        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd,
-           COALESCE(s.market_cap_usd,(SELECT x.market_cap_usd FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1)) AS market_cap_usd,
-           COALESCE(s.market_cap_sol,(SELECT x.market_cap_sol FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_sol IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1)) AS market_cap_sol,
+        `SELECT t.*,
+           COALESCE(s.price_usd, json_extract(s.raw_json,'$.priceUsd')) AS price_usd,
+           json_extract(s.raw_json,'$.priceSol') AS price_sol,
+           s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd,
+           COALESCE(s.market_cap_usd,(SELECT x.market_cap_usd FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),json_extract(s.raw_json,'$.marketCapUsd'),json_extract(t.metadata_json,'$.raw.marketCapUsd')) AS market_cap_usd,
+           COALESCE(s.market_cap_sol,(SELECT x.market_cap_sol FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_sol IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),json_extract(s.raw_json,'$.marketCapSol'),json_extract(t.metadata_json,'$.raw.marketCapSol')) AS market_cap_sol,
            COALESCE(s.fdv_usd,(SELECT x.fdv_usd FROM token_snapshots x WHERE x.mint=t.mint AND x.fdv_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1)) AS fdv_usd,
            s.momentum_score, s.observed_at, s.raw_json,
            COALESCE(
-             CASE WHEN s.market_cap_usd IS NOT NULL OR s.market_cap_sol IS NOT NULL THEN json_extract(s.raw_json,'$.marketDataSource') END,
+             CASE WHEN s.market_cap_usd IS NOT NULL OR s.market_cap_sol IS NOT NULL OR json_extract(s.raw_json,'$.marketCapSol') IS NOT NULL THEN COALESCE(json_extract(s.raw_json,'$.marketDataSource'),json_extract(s.raw_json,'$.source')) END,
              (SELECT json_extract(x.raw_json,'$.marketDataSource') FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),
              (SELECT json_extract(x.raw_json,'$.marketDataSource') FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_sol IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),
              'market_pair_observation'
            ) AS market_cap_source,
            COALESCE(
-             CASE WHEN s.market_cap_usd IS NOT NULL OR s.market_cap_sol IS NOT NULL THEN s.observed_at END,
+             CASE WHEN s.market_cap_usd IS NOT NULL OR s.market_cap_sol IS NOT NULL OR json_extract(s.raw_json,'$.marketCapSol') IS NOT NULL THEN s.observed_at END,
              (SELECT x.observed_at FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_usd IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1),
              (SELECT x.observed_at FROM token_snapshots x WHERE x.mint=t.mint AND x.market_cap_sol IS NOT NULL AND julianday(x.observed_at)>=julianday('now','-30 minutes') ORDER BY x.observed_at DESC LIMIT 1)
            ) AS market_cap_observed_at,
@@ -1608,8 +1615,27 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const rows = await env.DB.prepare(
         `SELECT dc.mint,dc.first_discovered_at,dc.last_discovered_at,dc.discovery_score,dc.source_count,
           dc.source_summary_json,t.name,t.symbol,t.launchpad,t.creator_address,
-          (SELECT price_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY observed_at DESC LIMIT 1) AS price_usd,
-          (SELECT liquidity_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY observed_at DESC LIMIT 1) AS liquidity_usd,
+          (SELECT COALESCE(ts.price_usd,json_extract(ts.raw_json,'$.priceUsd')) FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS price_usd,
+          (SELECT json_extract(ts.raw_json,'$.priceSol') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS price_sol,
+          (SELECT ts.liquidity_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS liquidity_usd,
+          COALESCE(
+            (SELECT ts.market_cap_usd FROM token_snapshots ts WHERE ts.mint=dc.mint AND ts.market_cap_usd IS NOT NULL AND julianday(ts.observed_at)>=julianday('now','-30 minutes') ORDER BY ts.observed_at DESC LIMIT 1),
+            (SELECT json_extract(ts.raw_json,'$.marketCapUsd') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
+            json_extract(t.metadata_json,'$.raw.marketCapUsd')
+          ) AS market_cap_usd,
+          COALESCE(
+            (SELECT ts.market_cap_sol FROM token_snapshots ts WHERE ts.mint=dc.mint AND ts.market_cap_sol IS NOT NULL AND julianday(ts.observed_at)>=julianday('now','-30 minutes') ORDER BY ts.observed_at DESC LIMIT 1),
+            (SELECT json_extract(ts.raw_json,'$.marketCapSol') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
+            json_extract(t.metadata_json,'$.raw.marketCapSol')
+          ) AS market_cap_sol,
+          COALESCE(
+            (SELECT COALESCE(json_extract(ts.raw_json,'$.marketDataSource'),json_extract(ts.raw_json,'$.source')) FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
+            CASE WHEN json_extract(t.metadata_json,'$.raw.marketCapSol') IS NOT NULL THEN 'pumpportal_bonding_curve' END,
+            'market_pair_observation'
+          ) AS market_cap_source,
+          (SELECT ts.observed_at FROM token_snapshots ts WHERE ts.mint=dc.mint
+            AND (ts.market_cap_usd IS NOT NULL OR ts.market_cap_sol IS NOT NULL OR json_extract(ts.raw_json,'$.marketCapUsd') IS NOT NULL OR json_extract(ts.raw_json,'$.marketCapSol') IS NOT NULL)
+            ORDER BY ts.observed_at DESC LIMIT 1) AS market_cap_observed_at,
           (SELECT risk_score FROM risk_assessments ra WHERE ra.mint=dc.mint ORDER BY assessed_at DESC LIMIT 1) AS risk_score
          FROM discovery_candidates dc JOIN tokens t ON t.mint=dc.mint
          ORDER BY dc.discovery_score DESC,dc.last_discovered_at DESC LIMIT ?`

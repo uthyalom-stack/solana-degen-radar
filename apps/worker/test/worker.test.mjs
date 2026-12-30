@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
+import { calculatePaperMarkToMarket } from "../src/paper-trading.ts";
 import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
 import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
-import { derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
+import { DexScreenerClient } from "../src/discovery/dexscreener.ts";
+import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
 import { filterTransactionsForWallet } from "../../web/src/lib/wallet-scope.ts";
@@ -22,6 +24,74 @@ import {
   formatUsd,
   shortenAddress,
 } from "@radar/shared";
+
+test("SOL/USD conversion falls back to a public spot quote when DEX pair data is unavailable", async () => {
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async input => {
+    const url = String(input);
+    requested.push(url);
+    if (url.startsWith("https://dex.example/")) {
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === "https://api.coinbase.com/v2/prices/SOL-USD/spot") {
+      return new Response(JSON.stringify({ data: { amount: "123.45" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    throw new Error(`Unexpected provider request: ${url}`);
+  };
+  try {
+    const client = new DexScreenerClient({ DEXSCREENER_BASE_URL: "https://dex.example" });
+    assert.equal(await client.getSolPriceUsd(), 123.45);
+    assert.ok(requested.some(url => url.startsWith("https://dex.example/tokens/v1/solana/")));
+    assert.ok(requested.includes("https://api.coinbase.com/v2/prices/SOL-USD/spot"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("PumpPortal source evidence stays idempotent when SOL/USD conversion changes", () => {
+  const event = {
+    mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr",
+    signature: "pumpportal-source-event-signature",
+    bondingCurveKey: "BondingCurveKey111111111111111111111111111",
+    vSolInBondingCurve: 30.1,
+    vTokensInBondingCurve: 1_070_000_000,
+    marketCapSol: 28.1,
+  };
+  const withoutUsd = derivePumpPortalMarketEstimate(event, null);
+  const withUsd = derivePumpPortalMarketEstimate(event, 125);
+  assert.notEqual(withoutUsd.marketCapUsd, withUsd.marketCapUsd);
+  assert.deepEqual(
+    buildPumpPortalSourceEvidence(event, withoutUsd),
+    buildPumpPortalSourceEvidence(event, withUsd),
+  );
+});
+
+test("DEX Screener opens a short circuit after HTTP 429 instead of retrying every discovery lane", async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return new Response(JSON.stringify({ message: "rate limited" }), {
+      status: 429,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  try {
+    const client = new DexScreenerClient({});
+    assert.deepEqual(await client.getLatestProfiles(), []);
+    assert.deepEqual(await client.getPairsForMints(["So11111111111111111111111111111111111111112"]), []);
+    assert.equal(calls, 1);
+    const health = await client.checkHealth();
+    assert.equal(health.status, "degraded");
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("PumpFunDiscovery accurately classifies launchpads", () => {
   assert.equal(PumpFunDiscovery.identifyLaunchpad({ dexId: "pumpfun", url: "https://pump.fun/coin/123" }), "pumpfun");
@@ -148,6 +218,39 @@ test("Formatting helpers format Solana addresses and currency amounts cleanly", 
   assert.equal(formatUsd(15.42), "$15.42");
   assert.equal(formatUsd(0.00001234), "$0.00001234");
   assert.equal(shortenAddress("7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", 4), "7GCi...W2hr");
+});
+
+test("Paper portfolio excludes stale and unknown prices from equity and unrealized PnL", () => {
+  const position = { status: "open", quantity: 100, entry_value_usd: 10 };
+  const nowMs = Date.parse("2026-12-30T12:00:00.000Z");
+  const fresh = calculatePaperMarkToMarket(
+    position,
+    { price_usd: 0.12, observed_at: "2026-12-30T11:59:00.000Z" },
+    nowMs,
+    5 * 60_000,
+  );
+  assert.equal(fresh.priceStatus, "fresh");
+  assert.equal(fresh.currentPriceUsd, 0.12);
+  assert.equal(fresh.currentValueUsd, 12);
+  assert.equal(fresh.unrealizedPnlUsd, 2);
+  assert.equal(fresh.unrealizedPnlPct, 20);
+
+  const stale = calculatePaperMarkToMarket(
+    position,
+    { price_usd: 0.50, observed_at: "2026-12-30T11:00:00.000Z" },
+    nowMs,
+    5 * 60_000,
+  );
+  assert.equal(stale.priceStatus, "stale");
+  assert.equal(stale.currentPriceUsd, null);
+  assert.equal(stale.currentValueUsd, 0);
+  assert.equal(stale.unrealizedPnlUsd, 0);
+
+  const unknown = calculatePaperMarkToMarket(position, {}, nowMs, 5 * 60_000);
+  assert.equal(unknown.priceStatus, "unknown");
+  assert.equal(unknown.currentPriceUsd, null);
+  assert.equal(unknown.currentValueUsd, 0);
+  assert.equal(unknown.unrealizedPnlUsd, 0);
 });
 
 test("Paper trading mark-to-market valuations reflect actual price gains and losses", () => {

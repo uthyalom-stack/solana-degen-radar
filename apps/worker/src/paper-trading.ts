@@ -5,6 +5,47 @@ import { normalizeSessionId } from "./lib/session.ts";
 const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 
+export interface PaperMarkToMarket {
+  currentPriceUsd: number | null;
+  currentValueUsd: number;
+  unrealizedPnlUsd: number;
+  unrealizedPnlPct: number;
+  priceStatus: "fresh" | "stale" | "unknown";
+}
+
+/** Only fresh, timestamped observations contribute to open-position equity or unrealized PnL. */
+export function calculatePaperMarkToMarket(
+  position: { status: string; quantity: number; entry_value_usd: number },
+  snapshot: { price_usd?: number | null; observed_at?: string | null },
+  nowMs = Date.now(),
+  maxAgeMs = 30 * 60_000,
+): PaperMarkToMarket {
+  const price = Number(snapshot.price_usd);
+  const observedAtMs = snapshot.observed_at ? Date.parse(snapshot.observed_at) : Number.NaN;
+  const hasPrice = Number.isFinite(price) && price > 0;
+  const hasValidTimestamp = Number.isFinite(observedAtMs) && observedAtMs <= nowMs;
+  const priceStatus: PaperMarkToMarket["priceStatus"] = !hasPrice || !hasValidTimestamp
+    ? "unknown"
+    : nowMs - observedAtMs > maxAgeMs ? "stale" : "fresh";
+  const currentPriceUsd = priceStatus === "fresh" ? price : null;
+  const isOpen = position.status === "open";
+  const currentValueUsd = isOpen && currentPriceUsd != null
+    ? Math.max(0, Number(position.quantity) || 0) * currentPriceUsd
+    : 0;
+  const unrealizedPnlUsd = isOpen && currentPriceUsd != null
+    ? currentValueUsd - (Number(position.entry_value_usd) || 0)
+    : 0;
+  const costBasis = Number(position.entry_value_usd) || 0;
+  const unrealizedPnlPct = costBasis > 0 ? (unrealizedPnlUsd / costBasis) * 100 : 0;
+  return {
+    currentPriceUsd,
+    currentValueUsd,
+    unrealizedPnlUsd,
+    unrealizedPnlPct: Number(unrealizedPnlPct.toFixed(2)),
+    priceStatus,
+  };
+}
+
 export class PaperTradingEngine {
   static normalizeSessionId(raw: unknown): string {
     const normalized = normalizeSessionId(raw);
@@ -95,17 +136,17 @@ export class PaperTradingEngine {
     const maxAgeMs = this.maxPriceAgeMinutes(env) * 60 * 1000;
 
     for (const p of positionsResult.results || []) {
-      const hasObservedPrice = p.price_usd != null && Number(p.price_usd) > 0;
-      const priceAgeMs = p.price_observed_at ? nowMs - Date.parse(p.price_observed_at) : Number.POSITIVE_INFINITY;
-      const priceStatus: "fresh" | "stale" | "unknown" = !hasObservedPrice
-        ? "unknown"
-        : priceAgeMs > maxAgeMs ? "stale" : "fresh";
-      const currentPrice = hasObservedPrice ? Number(p.price_usd) : p.entry_price_usd;
-      const currentValue = p.status === "open" ? p.quantity * currentPrice : 0;
-      const unrealizedPnl = p.status === "open" && hasObservedPrice ? currentValue - p.entry_value_usd : 0;
-      const unrealizedPnlPct = p.status === "open" && hasObservedPrice && p.entry_value_usd > 0
-        ? (unrealizedPnl / p.entry_value_usd) * 100
-        : 0;
+      const mark = calculatePaperMarkToMarket(
+        p,
+        { price_usd: p.price_usd, observed_at: p.price_observed_at },
+        nowMs,
+        maxAgeMs,
+      );
+      const currentPrice = mark.currentPriceUsd;
+      const currentValue = mark.currentValueUsd;
+      const unrealizedPnl = mark.unrealizedPnlUsd;
+      const unrealizedPnlPct = mark.unrealizedPnlPct;
+      const priceStatus = mark.priceStatus;
 
       if (p.status === "open") {
         if (priceStatus === "stale") stalePricePositions++;
@@ -130,7 +171,7 @@ export class PaperTradingEngine {
         closed_at: p.closed_at,
         exit_price_usd: p.exit_price_usd,
         realized_pnl_usd: p.realized_pnl_usd,
-        current_price_usd: currentPrice,
+        current_price_usd: currentPrice ?? undefined,
         unrealized_pnl_usd: unrealizedPnl,
         unrealized_pnl_pct: Number(unrealizedPnlPct.toFixed(2)),
         price_updated_at: p.price_observed_at || p.opened_at,

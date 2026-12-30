@@ -9,6 +9,17 @@ import PnlWorkspace from "../components/pnl-workspace";
 import XDiscoveryWorkspace from "../components/x-discovery-workspace";
 import { WalletOperationGuard } from "../lib/wallet-operation-guard";
 
+function safeJsonStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
+  if (typeof value !== "string" || !value.trim()) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 type Token = {
   mint: string;
   name?: string;
@@ -20,6 +31,7 @@ type Token = {
   migration_target?: string;
   lp_burned_percent?: number;
   price_usd?: number;
+  price_sol?: number;
   liquidity_usd?: number;
   volume_1h_usd?: number;
   volume_5m_usd?: number;
@@ -895,6 +907,7 @@ export default function Home() {
         ...(prev || t),
         ...(detail.token || {}),
         price_usd: snapshot.price_usd ?? prev?.price_usd,
+        price_sol: snapshot.price_sol ?? prev?.price_sol,
         liquidity_usd: snapshot.liquidity_usd ?? prev?.liquidity_usd,
         volume_1h_usd: snapshot.volume_1h_usd ?? prev?.volume_1h_usd,
         volume_5m_usd: snapshot.volume_5m_usd ?? prev?.volume_5m_usd,
@@ -1457,10 +1470,22 @@ export default function Home() {
               </button>
             )}
 
-            <button className="button primary" style={{ padding: "6px 12px", fontSize: 12 }} onClick={scanMarket} disabled={busy}>
-              {busy ? "Scanning…" : "Scan Market"}
+            <button
+              className="button primary"
+              style={{ padding: "6px 12px", fontSize: 12 }}
+              onClick={scanMarket}
+              disabled={busy || (!operatorAccessVerified && !internalAccessVerified)}
+              title={!operatorAccessVerified && !internalAccessVerified ? "Verify ADMIN_SECRET or INTERNAL_WORKER_SECRET in Settings → Operator Access before scanning" : undefined}
+            >
+              {busy ? "Scanning…" : operatorAccessVerified || internalAccessVerified ? "Scan Market" : "Verify Access to Scan"}
             </button>
-            <button className="button outline" style={{ padding: "6px 12px", fontSize: 12 }} onClick={scanSocials} disabled={busy}>
+            <button
+              className="button outline"
+              style={{ padding: "6px 12px", fontSize: 12 }}
+              onClick={scanSocials}
+              disabled={busy || (!operatorAccessVerified && !internalAccessVerified)}
+              title={!operatorAccessVerified && !internalAccessVerified ? "Verify operator access in Settings → Operator Access before scanning" : undefined}
+            >
               Scan Socials
             </button>
           </div>
@@ -1562,19 +1587,23 @@ export default function Home() {
             </div>
             <div className="table-wrap discovery-table-wrap">
               <table>
-                <thead><tr><th>Token</th><th>Discovery score</th><th>Sources</th><th>Liquidity</th><th>Risk</th><th>Last observed</th></tr></thead>
+                <thead><tr><th>Token</th><th>Discovery score</th><th>Sources</th><th>Market Cap</th><th>Liquidity</th><th>Risk</th><th>Last observed</th></tr></thead>
                 <tbody>
                   {discoveryCandidates.map(candidate => (
                     <tr key={candidate.mint}>
                       <td><strong>{candidate.symbol || "UNKNOWN"}</strong><div className="muted small">{candidate.name || candidate.mint}</div><div className="muted tiny">{candidate.mint}</div></td>
                       <td>{candidate.discovery_score ?? 0}</td>
-                      <td>{candidate.source_count ?? 0}<div className="muted tiny">{(JSON.parse(candidate.source_summary_json || "[]") as string[]).join(" · ")}</div></td>
+                      <td>{candidate.source_count ?? 0}<div className="muted tiny">{safeJsonStringArray(candidate.source_summary_json).join(" · ")}</div></td>
+                      <td title={candidate.market_cap_source || "Market-cap source unavailable"}>
+                        {candidate.market_cap_usd != null ? money(candidate.market_cap_usd) : candidate.market_cap_sol != null ? `${Number(candidate.market_cap_sol).toFixed(2)} SOL` : "—"}
+                        {candidate.market_cap_observed_at && <div className="muted tiny">{marketCapAge(candidate.market_cap_observed_at)}</div>}
+                      </td>
                       <td>{candidate.liquidity_usd == null ? "—" : money(candidate.liquidity_usd)}</td>
                       <td>{candidate.risk_score == null ? "UNKNOWN" : String(candidate.risk_score) + "/100"}</td>
                       <td>{candidate.last_discovered_at ? new Date(candidate.last_discovered_at).toLocaleString() : "—"}</td>
                     </tr>
                   ))}
-                  {!discoveryCandidates.length && <tr><td colSpan={6} className="muted">No evidence-backed candidates yet. Run a market scan and check that the Worker migration is applied.</td></tr>}
+                  {!discoveryCandidates.length && <tr><td colSpan={7} className="muted">No evidence-backed candidates yet. Run a market scan and check that the Worker migration is applied.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -1678,7 +1707,7 @@ export default function Home() {
                           <div className="muted tiny">{t.market_cap_usd != null || t.market_cap_sol != null ? t.market_cap_source === "pumpportal_bonding_curve" ? "PumpPortal curve estimate" : t.market_cap_source === "dexscreener_pair" ? "DEX pair" : "Market cap estimate" : "Market cap unavailable"}</div>
                           {t.market_cap_observed_at && <div className="muted tiny">Updated {marketCapAge(t.market_cap_observed_at)}</div>}
                         </td>
-                        <td>{money(t.price_usd)}</td>
+                        <td>{t.price_usd != null ? money(t.price_usd) : t.price_sol != null ? `${Number(t.price_sol).toExponential(4)} SOL` : "—"}</td>
                         <td>{money(t.liquidity_usd)}</td>
                         <td>
                           <div>{money(t.volume_1h_usd)}</div>

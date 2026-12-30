@@ -99,48 +99,74 @@ export function parseTokenBalanceChanges(preRows: any[] = [], postRows: any[] = 
 
 export class SolanaRpcClient {
   private endpoint: string;
+  private fallbackEndpoint: string;
   private quoteBase: string;
+  private primaryRateLimitedUntil = 0;
+  private fallbackRateLimitedUntil = 0;
 
   constructor(env: Env) {
     this.endpoint = env.HELIUS_API_KEY
       ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
       : (env.SOLANA_RPC_URL || "https://solana-rpc.publicnode.com");
+    this.fallbackEndpoint = env.SOLANA_RPC_FALLBACK_URL || "https://api.mainnet-beta.solana.com";
     this.quoteBase = (env.JUPITER_QUOTE_URL || "https://api.jup.ag/swap/v1").replace(/\/$/, "");
   }
 
-  private rateLimitedUntil = 0;
-
   async rpcCallRaw<T>(method: string, params: unknown[]): Promise<{ result: T | null; error: unknown; status: number }> {
-    if (Date.now() < this.rateLimitedUntil) {
+    const nowMs = Date.now();
+    const endpoints = [
+      ...(nowMs >= this.primaryRateLimitedUntil ? [{ url: this.endpoint, primary: true }] : []),
+      ...(this.fallbackEndpoint !== this.endpoint && nowMs >= this.fallbackRateLimitedUntil
+        ? [{ url: this.fallbackEndpoint, primary: false }]
+        : []),
+    ];
+    if (!endpoints.length) {
       return { result: null, error: { message: "rpc_rate_limit_circuit_open" }, status: 429 };
     }
-    try {
-      const { data, response, errorText } = await fetchJson<{ result?: T; error?: unknown }>(
-        this.endpoint,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: Math.floor(Math.random() * 100000),
-            method,
-            params,
-          }),
-        },
-        { provider: "solana-rpc", timeoutMs: 6_000, retries: 0 },
-      );
-      const rpcError = data?.error ?? (errorText ? { message: errorText } : null);
-      if (response.status === 429 || /rate limit|too many requests/i.test(JSON.stringify(rpcError || ""))) {
-        this.rateLimitedUntil = Date.now() + 60_000;
+
+    let last: { result: T | null; error: unknown; status: number } = {
+      result: null,
+      error: { message: "rpc_unavailable" },
+      status: 503,
+    };
+    for (const endpoint of endpoints) {
+      try {
+        const { data, response, errorText } = await fetchJson<{ result?: T; error?: unknown }>(
+          endpoint.url,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: Math.floor(Math.random() * 100000),
+              method,
+              params,
+            }),
+          },
+          { provider: endpoint.primary ? "solana-rpc" : "solana-rpc-fallback", timeoutMs: 6_000, retries: 0 },
+        );
+        const rpcError = data?.error ?? (errorText ? { message: errorText } : null);
+        const rateLimited = response.status === 429 || response.status === 403 ||
+          /rate limit|too many requests|indexed requests require/i.test(JSON.stringify(rpcError || ""));
+        last = {
+          result: (data?.result ?? null) as T | null,
+          error: rpcError,
+          status: response.status,
+        };
+        if (rateLimited) {
+          if (endpoint.primary) this.primaryRateLimitedUntil = Date.now() + 60_000;
+          else this.fallbackRateLimitedUntil = Date.now() + 60_000;
+          continue;
+        }
+        if (response.status >= 500 && endpoint.primary && this.fallbackEndpoint !== this.endpoint) continue;
+        return last;
+      } catch (error) {
+        last = { result: null, error, status: 0 };
+        if (endpoint.primary) continue;
+        return last;
       }
-      return {
-        result: (data?.result ?? null) as T | null,
-        error: rpcError,
-        status: response.status,
-      };
-    } catch (error) {
-      return { result: null, error, status: 0 };
     }
+    return last;
   }
 
   private async rpcCall<T>(method: string, params: unknown[]): Promise<T | null> {
