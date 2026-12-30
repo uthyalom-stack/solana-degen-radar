@@ -72,6 +72,10 @@ npx wrangler secret put SOCIAL_INGEST_SECRET
 
 Optional integrations remain disabled until deliberately configured. Do not paste secret values into chat or GitHub. `AI_API_KEY` and `AI_MODEL` are optional; no AI provider call is made unless both are configured. X API access is not part of the free/no-credential baseline.
 
+## Automated production build
+
+The Aishatadewole523 Workers Builds connection now tracks the repository's `main` branch. It runs `npm run build`, then deploys the API and dashboard in sequence with `npm run deploy:worker && npm run deploy:web`. The build-time variables `RADAR_API_URL` and `NEXT_PUBLIC_RADAR_API_URL` point to the API Worker URL. A successful build must still be followed by live health, dashboard/API, CORS, secret-presence, D1 persistence and scheduled-ingestion checks.
+
 ## Deployment order
 
 Only after the database ID, all migrations, exact origins and required secrets are configured:
