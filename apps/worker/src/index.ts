@@ -36,6 +36,7 @@ import { PerformanceService } from "./intelligence/performance-service.ts";
 import { EvidenceLedger } from "./intelligence/evidence-ledger.ts";
 import { HistoricalFeatureReconstructionService } from "./intelligence/historical-feature-reconstruction.ts";
 import { AiAnalystService } from "./intelligence/ai-analyst.ts";
+import { backfillWalletTransferHistory } from "./intelligence/wallet-backfill.ts";
 import { LiveSwapService } from "./trading/live-swap-service.ts";
 import type { Env, Pair, SocialAdapter } from "./types.ts";
 import { normalizeSessionId } from "./lib/session.ts";
@@ -1710,6 +1711,20 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100) throw new ApiError("Wallet history limit must be an integer between 1 and 100");
       if (!Number.isInteger(requestedOffset) || requestedOffset < 0 || requestedOffset > 100000) throw new ApiError("Wallet history offset must be an integer between 0 and 100000");
       return json(await WalletIntelligenceEngine.getWalletCrossTokenHistory(env.DB, address, { limit: requestedLimit, offset: requestedOffset }));
+    }
+
+    if (path.startsWith("/api/wallets/") && path.endsWith("/backfill") && method === "POST") {
+      if (!authenticateAdminRequest(request, env)) {
+        return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      }
+      const address = path.split("/")[3]?.trim();
+      if (!address || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) throw new ApiError("Valid Solana wallet address required", 400);
+      const body: any = await parseJson(request).catch(() => ({}));
+      return json(await backfillWalletTransferHistory(env, address, {
+        maxPages: num(body.maxPages) ?? undefined,
+        pageSize: num(body.pageSize) ?? undefined,
+        maxTransactions: num(body.maxTransactions) ?? undefined,
+      }));
     }
 
     if (path.startsWith("/api/tokens/") && path.endsWith("/holders") && method === "GET") {
