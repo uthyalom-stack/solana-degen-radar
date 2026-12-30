@@ -2616,8 +2616,13 @@ export default {
     return applyCors(await routeRequest(request, env), request, env);
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    const pumpPortal = env.PUMPPORTAL_STREAM.get(env.PUMPPORTAL_STREAM.idFromName("pumpportal-new-token-stream"));
     ctx.waitUntil(
       Promise.all([
+        pumpPortal.fetch("https://pumpportal.internal/start", { method: "POST" }).then(async response => {
+          if (!response.ok) throw new Error(`PumpPortal stream start failed: HTTP ${response.status}`);
+          return response.json();
+        }).catch(error => ({ state: "error", error: String(error) })),
         runMarketScan(env),
         runSocialScan(env),
         runMultiSourceDiscovery(env),
