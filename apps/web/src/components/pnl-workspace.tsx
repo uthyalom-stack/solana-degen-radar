@@ -8,8 +8,11 @@ type PaperPosition = {
   id: string; mint: string; symbol?: string; name?: string; status: "open" | "closed";
   quantity: number; entry_price_usd: number; entry_value_usd: number; fees_usd?: number;
   opened_at?: string; closed_at?: string; exit_price_usd?: number; realized_pnl_usd?: number;
+  current_price_usd?: number; unrealized_pnl_usd?: number; unrealized_pnl_pct?: number;
+  price_status?: "fresh" | "stale" | "unknown"; price_updated_at?: string;
 };
-type Portfolio = { positions?: PaperPosition[] };
+type PaperTrade = { position_id: string; side: "buy" | "sell"; notional_usd: number; quantity: number; executed_at: string };
+type Portfolio = { positions?: PaperPosition[]; trades?: PaperTrade[] };
 type LiveTransaction = {
   signature: string; walletAddress: string; inputMint: string; outputMint: string;
   inputAmount: number; outputAmount: number; status: "submitted" | "confirming" | "confirmed" | "failed" | "expired";
@@ -17,9 +20,11 @@ type LiveTransaction = {
 };
 type GeneratedCard = {
   cardId: string; tradeType: "PAPER" | "LIVE"; symbol?: string; name?: string; mint?: string;
-  investedUsd: number; realizedPnlUsd: number; roiPct: number; createdAt: string;
+  investedUsd: number; realizedPnlUsd: number; unrealizedPnlUsd?: number; totalPnlUsd?: number;
+  positionStatus?: "open" | "closed"; currentPriceUsd?: number; currentValueUsd?: number; marketCapUsd?: number;
+  roiPct: number; createdAt: string;
   buyPriceUsd?: number; sellPriceUsd?: number; quantity?: number; durationSeconds?: number;
-  details?: { openedAt?: string; closedAt?: string; feesUsd?: number; durationSeconds?: number; buyPriceUsd?: number; sellPriceUsd?: number; quantity?: number; exitTxSignature?: string | null };
+  details?: { openedAt?: string; closedAt?: string; feesUsd?: number; durationSeconds?: number; buyPriceUsd?: number; sellPriceUsd?: number; quantity?: number; exitTxSignature?: string | null; positionStatus?: "open" | "closed"; currentPriceUsd?: number; currentValueUsd?: number; marketCapUsd?: number; currentObservedAt?: string; realizedPnlUsd?: number; unrealizedPnlUsd?: number; totalPnlUsd?: number };
   isPublic?: boolean;
   txSignature?: string; verificationUrl?: string;
 };
@@ -45,6 +50,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export default function PnlWorkspace({ walletAddress, sessionId = "default" }: { walletAddress?: string | null; sessionId?: string }) {
   const [positions, setPositions] = useState<PaperPosition[]>([]);
+  const [paperTrades, setPaperTrades] = useState<PaperTrade[]>([]);
   const [liveTransactions, setLiveTransactions] = useState<LiveTransaction[]>([]);
   const [mode, setMode] = useState<"PAPER" | "LIVE">("PAPER");
   const [selectedId, setSelectedId] = useState("");
@@ -59,10 +65,12 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
     // Clear the previous session and wallet immediately. If the next request fails,
     // stale positions or another account's transactions must never remain visible.
     setPositions([]);
+    setPaperTrades([]);
     setLiveTransactions([]);
     try {
       const portfolio = await request<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(sessionId)}`);
-      setPositions((portfolio.positions || []).filter(position => position.status === "closed"));
+      setPositions(portfolio.positions || []);
+      setPaperTrades(portfolio.trades || []);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load paper trades.");
     }
@@ -125,12 +133,19 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
         mint: generated.mint,
         investedUsd: generated.investedUsd,
         realizedPnlUsd: generated.realizedPnlUsd,
+        unrealizedPnlUsd: generated.unrealizedPnlUsd,
+        totalPnlUsd: generated.totalPnlUsd,
+        positionStatus: generated.positionStatus || generated.details?.positionStatus,
+        currentPriceUsd: generated.currentPriceUsd ?? generated.details?.currentPriceUsd,
+        currentValueUsd: generated.currentValueUsd ?? generated.details?.currentValueUsd,
+        marketCapUsd: generated.marketCapUsd ?? generated.details?.marketCapUsd,
         roiPct: generated.roiPct,
         buyPriceUsd: generated.buyPriceUsd ?? generated.details?.buyPriceUsd,
         sellPriceUsd: generated.sellPriceUsd ?? generated.details?.sellPriceUsd,
         quantity: generated.quantity ?? generated.details?.quantity,
         openedAt: generated.details?.openedAt,
         closedAt: generated.details?.closedAt,
+        currentObservedAt: generated.details?.currentObservedAt,
         durationSeconds: generated.durationSeconds ?? generated.details?.durationSeconds,
         verificationUrl: generated.isPublic && generated.verificationUrl ? new URL(generated.verificationUrl, window.location.origin).toString() : undefined,
         txSignature: generated.txSignature,
@@ -169,9 +184,12 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
     }
   }
 
-  const paperPnl = Number(selectedPaper?.realized_pnl_usd || 0);
-  const paperRoi = selectedPaper && Number(selectedPaper.entry_value_usd) > 0
-    ? paperPnl / Number(selectedPaper.entry_value_usd) * 100 : 0;
+  const selectedPaperBuy = selectedPaper ? paperTrades.find(trade => trade.position_id === selectedPaper.id && trade.side === "buy") : undefined;
+  const paperInvested = Number(selectedPaperBuy?.notional_usd || selectedPaper?.entry_value_usd || 0);
+  const paperRealizedPnl = Number(selectedPaper?.realized_pnl_usd || 0);
+  const paperUnrealizedPnl = Number(selectedPaper?.unrealized_pnl_usd || 0);
+  const paperPnl = paperRealizedPnl + paperUnrealizedPnl;
+  const paperRoi = paperInvested > 0 ? paperPnl / paperInvested * 100 : 0;
 
   return (
     <section className="pnl-workspace">
@@ -190,21 +208,33 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
 
       <div className="panel" style={{marginTop:12}}>
         {mode === "PAPER" ? <>
-          <label htmlFor="pnl-trade-select" className="muted small">SELECT A COMPLETED PAPER TRADE</label>
+          <label htmlFor="pnl-trade-select" className="muted small">SELECT A PAPER POSITION</label>
           <select id="pnl-trade-select" value={selectedId} onChange={event => {setSelectedId(event.target.value);setGenerated(null);}} style={{display:"block",width:"100%",marginTop:8,padding:12,borderRadius:10,background:"var(--panel, #111827)",color:"inherit",border:"1px solid var(--border, #334155)"}}>
-            <option value=""> {positions.length ? "Choose a completed paper trade" : "No completed paper trades yet"} </option>
-            {positions.map(position => <option key={position.id} value={position.id}>{position.symbol || position.mint.slice(0,8)} · {new Date(position.closed_at || position.opened_at || "").toLocaleString()} · {money(position.realized_pnl_usd)}</option>)}
+            <option value=""> {positions.length ? "Choose a paper position" : "No paper positions yet"} </option>
+            {positions.map(position => {
+              const total = Number(position.realized_pnl_usd || 0) + Number(position.unrealized_pnl_usd || 0);
+              return <option key={position.id} value={position.id}>{position.symbol || position.mint.slice(0,8)} · {position.status.toUpperCase()} · {new Date(position.opened_at || position.closed_at || "").toLocaleString()} · {money(total)}</option>;
+            })}
           </select>
           {selectedPaper && <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:12,marginTop:16}}>
             <div><div className="muted tiny">TOKEN</div><strong>{selectedPaper.symbol || selectedPaper.mint.slice(0,8)}</strong><div className="muted tiny">{selectedPaper.mint.slice(0,18)}…</div></div>
-            <div><div className="muted tiny">INVESTED</div><strong>{money(selectedPaper.entry_value_usd)}</strong></div>
-            <div><div className="muted tiny">REALIZED PNL</div><strong style={{color:paperPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperPnl >= 0 ? "+" : ""}{money(paperPnl)}</strong></div>
+            <div><div className="muted tiny">STATUS</div><strong>{selectedPaper.status.toUpperCase()}</strong></div>
+            <div><div className="muted tiny">INITIAL INVESTED</div><strong>{money(paperInvested)}</strong></div>
+            <div><div className="muted tiny">REALIZED PNL</div><strong style={{color:paperRealizedPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperRealizedPnl >= 0 ? "+" : ""}{money(paperRealizedPnl)}</strong></div>
+            {selectedPaper.status === "open" && <div><div className="muted tiny">UNREALIZED PNL</div><strong style={{color:paperUnrealizedPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperUnrealizedPnl >= 0 ? "+" : ""}{money(paperUnrealizedPnl)}</strong></div>}
+            <div><div className="muted tiny">TOTAL PNL</div><strong style={{color:paperPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperPnl >= 0 ? "+" : ""}{money(paperPnl)}</strong></div>
             <div><div className="muted tiny">ROI</div><strong style={{color:paperRoi >= 0 ? "#4ade80" : "#f87171"}}>{paperRoi >= 0 ? "+" : ""}{paperRoi.toFixed(2)}%</strong></div>
+            {selectedPaper.status === "open" && <div><div className="muted tiny">CURRENT PRICE</div><strong>{money(selectedPaper.current_price_usd)}</strong><div className="muted tiny">Price: {selectedPaper.price_status || "unknown"}</div></div>}
           </div>}
-          <div style={{marginTop:18}}><h3>Completed paper trades ({positions.length})</h3>
-            {positions.length === 0 ? <div className="muted small">Closed paper positions will appear here. Open positions are not counted as realized PnL.</div> :
-              <div className="table-wrap"><table><thead><tr><th>Token</th><th>Closed</th><th>Invested</th><th>Realized PnL</th><th>Action</th></tr></thead><tbody>
-                {positions.map(position => <tr key={position.id}><td><strong>{position.symbol || position.mint.slice(0,8)}</strong><div className="muted tiny">{position.mint.slice(0,14)}…</div></td><td>{position.closed_at ? new Date(position.closed_at).toLocaleString() : "—"}</td><td>{money(position.entry_value_usd)}</td><td style={{color:Number(position.realized_pnl_usd || 0) >= 0 ? "#4ade80" : "#f87171"}}>{money(position.realized_pnl_usd)}</td><td><button className="button outline" style={{padding:"6px 10px",fontSize:11}} onClick={() => {setSelectedId(position.id);window.scrollTo({top:0,behavior:"smooth"});}}>Select trade</button></td></tr>)}
+          <div style={{marginTop:18}}><h3>Paper positions ({positions.length})</h3>
+            {positions.length === 0 ? <div className="muted small">Open and closed paper positions will appear here.</div> :
+              <div className="table-wrap"><table><thead><tr><th>Token</th><th>Status</th><th>Entry / Exit</th><th>Initial Invested</th><th>Total PnL</th><th>Action</th></tr></thead><tbody>
+                {positions.map(position => {
+                  const buy = paperTrades.find(trade => trade.position_id === position.id && trade.side === "buy");
+                  const invested = Number(buy?.notional_usd || position.entry_value_usd || 0);
+                  const total = Number(position.realized_pnl_usd || 0) + Number(position.unrealized_pnl_usd || 0);
+                  return <tr key={position.id}><td><strong>{position.symbol || position.mint.slice(0,8)}</strong><div className="muted tiny">{position.mint.slice(0,14)}…</div></td><td>{position.status.toUpperCase()}</td><td>{position.status === "open" ? (position.opened_at ? new Date(position.opened_at).toLocaleString() : "—") : (position.closed_at ? new Date(position.closed_at).toLocaleString() : "—")}</td><td>{money(invested)}</td><td style={{color:total >= 0 ? "#4ade80" : "#f87171"}}>{total >= 0 ? "+" : ""}{money(total)}</td><td><button className="button outline" style={{padding:"6px 10px",fontSize:11}} onClick={() => {setSelectedId(position.id);setGenerated(null);window.scrollTo({top:0,behavior:"smooth"});}}>Select position</button></td></tr>;
+                })}
               </tbody></table></div>}
           </div>
         </> : <>
@@ -242,7 +272,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
         <div style={{fontSize:34,fontWeight:800,letterSpacing:"-1px",color:generated.realizedPnlUsd >= 0 ? "#4ade80" : "#f87171"}}>{generated.realizedPnlUsd >= 0 ? "+" : ""}{money(generated.realizedPnlUsd)}</div>
         <div className="muted small">{generated.roiPct >= 0 ? "+" : ""}{Number(generated.roiPct).toFixed(2)}% ROI · {generated.tradeType} TRADE</div>
         <div className="muted tiny" style={{marginTop:14}}>Invested {money(generated.investedUsd)} · Entry {generated.details?.openedAt ? new Date(generated.details.openedAt).toLocaleString() : "—"} · Exit {generated.details?.closedAt ? new Date(generated.details.closedAt).toLocaleString() : "—"} · Hold {Math.floor((generated.durationSeconds || generated.details?.durationSeconds || 0) / 60)} min</div>
-        <img alt={`${generated.symbol || "Token"} PnL share card`} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildPnlCardSvg({ cardId: generated.cardId, tradeType: generated.tradeType, symbol: generated.symbol, name: generated.name, mint: generated.mint, investedUsd: generated.investedUsd, realizedPnlUsd: generated.realizedPnlUsd, roiPct: generated.roiPct, buyPriceUsd: generated.buyPriceUsd ?? generated.details?.buyPriceUsd, sellPriceUsd: generated.sellPriceUsd ?? generated.details?.sellPriceUsd, quantity: generated.quantity ?? generated.details?.quantity, openedAt: generated.details?.openedAt, closedAt: generated.details?.closedAt, durationSeconds: generated.durationSeconds ?? generated.details?.durationSeconds, verificationUrl: generated.isPublic ? generated.verificationUrl : undefined, txSignature: generated.txSignature }))}`} style={{display:"block",width:"100%",height:"auto",borderRadius:14,marginTop:18,border:"1px solid var(--border, #334155)"}} />
+        <img alt={`${generated.symbol || "Token"} PnL share card`} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildPnlCardSvg({ cardId: generated.cardId, tradeType: generated.tradeType, symbol: generated.symbol, name: generated.name, mint: generated.mint, investedUsd: generated.investedUsd, realizedPnlUsd: generated.realizedPnlUsd, unrealizedPnlUsd: generated.unrealizedPnlUsd, totalPnlUsd: generated.totalPnlUsd, positionStatus: generated.positionStatus || generated.details?.positionStatus, currentPriceUsd: generated.currentPriceUsd ?? generated.details?.currentPriceUsd, currentValueUsd: generated.currentValueUsd ?? generated.details?.currentValueUsd, marketCapUsd: generated.marketCapUsd ?? generated.details?.marketCapUsd, roiPct: generated.roiPct, buyPriceUsd: generated.buyPriceUsd ?? generated.details?.buyPriceUsd, sellPriceUsd: generated.sellPriceUsd ?? generated.details?.sellPriceUsd, quantity: generated.quantity ?? generated.details?.quantity, openedAt: generated.details?.openedAt, closedAt: generated.details?.closedAt, currentObservedAt: generated.details?.currentObservedAt, durationSeconds: generated.durationSeconds ?? generated.details?.durationSeconds, verificationUrl: generated.isPublic ? generated.verificationUrl : undefined, txSignature: generated.txSignature }))}`} style={{display:"block",width:"100%",height:"auto",borderRadius:14,marginTop:18,border:"1px solid var(--border, #334155)"}} />
         <div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:16}}>
           <button className="button primary" onClick={() => void sharePnlImage()}>Share / Download PNG</button>
           <button className="button outline" onClick={() => void copyShareLink()} disabled={!generated.isPublic}>Copy verification link</button>
