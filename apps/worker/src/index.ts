@@ -1278,7 +1278,8 @@ async function getSystemOverview(db: D1Database, env: Env) {
 
   return {
     mode: "simulation",
-    supportsLiveTrading: true,
+    supportsLiveTrading: env.LIVE_TRADING_ENABLED === "true",
+    liveTradingEnabled: env.LIVE_TRADING_ENABLED === "true",
     walletSupported: "Phantom",
     counts: {
       tokens: tokensCount?.count ?? 0,
