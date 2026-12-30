@@ -35,6 +35,8 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
   - Detects shared funding sources, repeated transfer patterns, and coordinated buying/exiting behavior.
   - Retains underlying transaction evidence and calculates confidence scores (0–100).
 - **Cross-Token Wallet History**:
+  - Reconstructs bounded SPL/Token-2022 owner+mint balance deltas and parsed native SOL transfers from transaction history; raw token amounts are retained as strings and transfer evidence is not mislabeled as buys/sells or proof of common ownership.
+  - Offers an authenticated, bounded on-demand history backfill with pagination, continuation cursors and retained-evidence coverage.
   - Answers: *"This wallet is buying token X. What other tokens has it participated in, and did those tokens collapse?"*
 
 ### 4. Evidence-Based Rug-Pull & Manipulation Detection
@@ -66,11 +68,22 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
 - **Position Sizing Inputs**: Suggested paper position, maximum loss and invalidation level are exposed as inputs, not instructions.
 
 ### 7. Historical Backtesting Engine
-- **Deterministic Backtesting**: Evaluates user-defined trading strategies against historical snapshot records stored in Cloudflare D1 without look-ahead bias.
+- **Deterministic Backtesting**: Evaluates user-defined trading strategies against historical hourly OHLCV candles when available, using token snapshots for mints without candle history. Risk assessments are joined point-in-time.
+- **Past-Only Candle Features**: Candle momentum is derived from prior closes and volume observations only; the run summary records dataset source, truncation and missing signals.
 - **Configurable Parameters**: Entry momentum threshold, maximum risk score, take-profit %, stop-loss %, maximum holding period, trade size, bankroll, fee rate, and slippage.
 - **Performance Analytics**: Win rate %, net return %, profit factor, maximum drawdown %, and trade-by-trade audit logs with mark-to-market dataset exit handling.
 
-### 8. Dual-Mode Trading Terminal
+### 8. AI Analyst & Knowledge Base
+- **Evidence-Grounded Analyst**: Protected API and research workspace retrieve bounded canonical evidence and show evidence IDs and knowledge citations with each answer.
+- **Local Knowledge Base**: Ingests text into overlapping chunks, deduplicates source versions and performs transparent lexical retrieval without an embedding provider.
+- **Optional Model Adapter**: OpenAI-compatible hosted model integration remains disabled unless a Worker API key and model are explicitly configured; no model request is made by default.
+
+### 9. Direct Pool Creation Evidence
+- Parses verified Raydium CPMM, Raydium CLMM and Meteora DLMM initialization instructions.
+- Uses per-program signature cursors, retry accounting and idempotent event persistence.
+- This is a bounded subset of Solana pool programs, not a comprehensive DEX indexer. See docs/ai/DIRECT_POOL_DETECTION.md.
+
+### 10. Dual-Mode Trading Terminal
 - **Simulation Mode (Default)**:
   - Configurable virtual bankroll ($10 to $10,000, or custom).
   - Session-based paper trading support with atomic buy and sell execution.
@@ -86,7 +99,7 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
     5. Swap reconciliation recorded in D1 (`live_transactions`).
   - 1-click external swap fallbacks: Jupiter Swap, Raydium, DEX Screener, Photon, and BullX.
 
-### 9. Mobile-First Responsive Terminal UI (21 Navigation Views)
+### 11. Mobile-First Responsive Terminal UI (21 Navigation Views)
 - **Overview**: Terminal summary, market counts, active signals, top tokens.
 - **Launches**: Fresh launchpad streams with filterable launchpads (Pump.fun, Raydium, Meteora).
 - **Trending**: Tokens sorted by 1h volume, price momentum, and market cap.
@@ -103,6 +116,8 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
 - **Backtesting**: Strategy builder, historical simulation runner, and performance history.
 - **Providers**: Live health and latency matrix across all 8 integrated services.
 - **Settings**: RPC endpoint configuration, slippage tolerance, and terminal preferences.
+- **AI Analyst**: Separate evidence-grounded research workspace.
+- **Knowledge Base**: Research document ingestion and local retrieval workspace.
 
 ---
 
@@ -121,6 +136,7 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
   - `0011_token_market_evidence.sql`: market evidence extensions.
   - `0012_canonical_evidence_ledger.sql`: append-only evidence events and point-in-time feature snapshots.
   - `0013_outcome_research_integrity.sql`: durable launch cohorts, immutable outcome-label revisions and explicit calibration gates.
+  - `0014_pool_creation_events.sql`–`0020_pool_creation_scan_failures.sql`: direct pool events/cursors, OHLCV candles/backfill, wallet SPL/SOL transfer observations, local knowledge chunks and bounded scan retries.
 
 ---
 
@@ -132,7 +148,7 @@ Requires Node.js 20+ and npm.
 # 1. Install dependencies across monorepo
 npm install
 
-# 2. Run automated test suites (shared + worker, including real SQLite migration and service integration tests)
+# 2. Run automated test suites (shared + worker + web wallet guard tests, including SQLite migration/service integration tests)
 npm test
 
 # 3. Typecheck all workspaces (shared, web, worker)
@@ -173,12 +189,20 @@ npm run dev
 - `GET /api/research/features/summary` — Historical feature-set coverage summary.
 - `GET /api/creators/:address` — Creator profile, dossier, launch outcomes and funding edges
 - `POST /api/creators/:address/trace` — Bounded funding trace (admin/internal)
-- `GET /api/wallets/:address` — Cross-token wallet involvement history and relationships
+- `GET /api/wallets/:address` — Cross-token wallet involvement, reconstructed SPL/SOL transfers, evidence coverage and relationships
+- `POST /api/wallets/:address/backfill` — Bounded on-demand wallet transaction history reconstruction (admin auth required)
+- `GET /api/research/pool-creations` — Recorded direct pool initialization events
+- `GET /api/research/ohlcv/:mint` — Stored hourly OHLCV history
 - `GET /api/narratives` — Trending meme narratives and scores
 - `GET /api/alerts` — Real-time alerts feed
 - `GET /api/social/feed` — Multi-platform social observation stream
 - `POST /api/scan` — Trigger live market discovery scan
 - `POST /api/social/scan` — Trigger social intelligence scan
+
+### AI Analyst & Knowledge Base
+- `POST /api/ai/analyst` — Evidence-grounded analysis using the optional configured OpenAI-compatible model adapter (admin auth required)
+- `POST /api/knowledge` — Ingest a text research document into local chunks (admin auth required)
+- `GET /api/knowledge/search?q=...` — Search locally indexed knowledge chunks (admin auth required)
 
 ### Breakouts & Backtesting
 - `GET /api/breakouts` — Active breakout signals
