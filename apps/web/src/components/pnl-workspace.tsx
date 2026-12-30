@@ -55,6 +55,10 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
 
   const load = useCallback(async () => {
     setError("");
+    // Clear the previous session and wallet immediately. If the next request fails,
+    // stale positions or another account's transactions must never remain visible.
+    setPositions([]);
+    setLiveTransactions([]);
     try {
       const portfolio = await request<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(sessionId)}`);
       setPositions((portfolio.positions || []).filter(position => position.status === "closed"));
@@ -64,16 +68,19 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
     if (walletAddress) {
       try {
         const history = await request<LiveTransaction[]>(`/api/swap/history?wallet=${encodeURIComponent(walletAddress)}`);
-        setLiveTransactions(history);
+        const wallet = walletAddress.toLowerCase();
+        setLiveTransactions(history.filter(tx => String(tx.walletAddress || "").toLowerCase() === wallet));
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "Could not load live wallet transactions.");
       }
-    } else {
-      setLiveTransactions([]);
     }
   }, [walletAddress, sessionId]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    setSelectedId("");
+    setGenerated(null);
+    void load();
+  }, [load]);
 
   const liveBuys = liveTransactions.filter(tx =>
     tx.status === "confirmed" && tx.inputMint === SOL_MINT && tx.outputMint !== SOL_MINT
