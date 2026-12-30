@@ -1365,7 +1365,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
 
       const rows = await env.DB.prepare(
-        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.fdv_usd, s.momentum_score, s.observed_at,
+        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.fdv_usd, s.momentum_score, s.observed_at, s.raw_json,
            r.risk_score, r.status risk_status, r.flags_json, r.unknowns_json, r.evidence_json,
            (SELECT GROUP_CONCAT(n.title, ', ') FROM token_narratives tn JOIN narratives n ON n.id = tn.narrative_id WHERE tn.mint = t.mint) matched_narratives
          FROM tokens t
