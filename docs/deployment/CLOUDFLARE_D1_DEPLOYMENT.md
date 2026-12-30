@@ -1,6 +1,6 @@
 # Cloudflare deployment preparation (Worker + D1 + dashboard)
 
-Status: Production API Worker and dashboard Worker deployed successfully to the account's workers.dev subdomain. Production D1 is bound to the API Worker; migrations 0001–0020 are applied. Live HTTP/browser smoke tests and scheduled-ingestion health still require verification. This document records the deployment state; it does not create resources.
+Status: Production API Worker and dashboard Worker deployed successfully to the account's workers.dev subdomain. Production D1 is bound to the API Worker; migrations 0001–0021 are applied. Live HTTP/browser smoke tests and scheduled-ingestion health still require verification. This document records the deployment state; it does not create resources.
 
 ## Deployment layout
 
@@ -23,8 +23,8 @@ The API Worker now enables `workers_dev = true`. The dashboard config already ha
 - D1 database: `solana-degen-radar`
 - D1 UUID: `469ebb76-bb06-4bb5-be63-e8dc21f48f1d`
 - Primary region: `WEUR`
-- Migrations `0001` through `0020`: applied and verified in `d1_migrations`
-- Schema verification: 76 non-internal tables, including all evidence, outcome, pool, OHLCV, wallet-transfer and knowledge-base tables.
+- Migrations `0001` through `0021`: applied and verified in `d1_migrations`
+- Schema verification: 77 non-internal tables, including all evidence, outcome, pool, OHLCV, wallet-transfer and knowledge-base tables.
 
 Keep live trading disabled. Do not add a wallet private key or enable live swaps. Do not configure paid/credentialed providers (X, Helius, PumpPortal, hosted AI, Telegram) unless separately approved. Public DEX Screener, GeckoTerminal, RugCheck and public RPC defaults can be tested without adding those credentials; availability and quotas still depend on the provider.
 
@@ -40,7 +40,7 @@ npx wrangler d1 migrations apply solana-degen-radar --remote --config apps/worke
 npx wrangler d1 migrations list solana-degen-radar --remote --config apps/worker/wrangler.toml
 ```
 
-The remote database was verified directly: all 20 migration names are present in `d1_migrations`, and 76 non-internal tables exist. Never use the local database flag for production migration application.
+The remote database was verified directly: all 21 migration names are present in `d1_migrations`, and 76 non-internal tables exist. Never use the local database flag for production migration application.
 
 ## Configure the API and dashboard origins
 
