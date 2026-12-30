@@ -7,6 +7,7 @@ import PerformanceWorkspace from "../components/performance-workspace";
 import StreaksWorkspace from "../components/streaks-workspace";
 import PnlWorkspace from "../components/pnl-workspace";
 import XDiscoveryWorkspace from "../components/x-discovery-workspace";
+import { WalletOperationGuard } from "../lib/wallet-operation-guard";
 
 type Token = {
   mint: string;
@@ -417,7 +418,8 @@ export default function Home() {
   const [txSignature, setTxSignature] = useState<string | null>(null);
   const [txStatus, setTxStatus] = useState<string | null>(null);
   // Generation invalidates asynchronous wallet work after account changes/disconnects.
-  const walletGenerationRef = useRef(0);
+  const walletGuardRef = useRef<WalletOperationGuard | null>(null);
+  if (!walletGuardRef.current) walletGuardRef.current = new WalletOperationGuard();
   const walletProviderRef = useRef<any>(null);
   const walletAccountHandlerRef = useRef<((publicKey: any) => void) | null>(null);
 
@@ -510,10 +512,10 @@ export default function Home() {
       return;
     }
 
-    const generation = ++walletGenerationRef.current;
+    const generation = walletGuardRef.current!.invalidate();
     try {
       const resp = await provider.connect();
-      if (generation !== walletGenerationRef.current) return;
+      if (generation !== walletGuardRef.current!.generation) return;
 
       const previousProvider = walletProviderRef.current;
       const previousHandler = walletAccountHandlerRef.current;
@@ -525,7 +527,7 @@ export default function Home() {
       const addr = resp.publicKey.toString();
       walletProviderRef.current = provider;
       const accountChanged = (publicKey: any) => {
-        const nextGeneration = ++walletGenerationRef.current;
+        const nextGeneration = walletGuardRef.current!.invalidate();
         setLiveQuote(null);
         setTxSignature(null);
         setTxStatus(null);
@@ -557,17 +559,17 @@ export default function Home() {
       setTxStatus(null);
       setPhantomAddress(addr);
       await fetchWalletBalances(addr, generation);
-      if (generation === walletGenerationRef.current) {
+      if (generation === walletGuardRef.current!.generation) {
         setMessage(`Connected Phantom: ${addr.slice(0, 4)}...${addr.slice(-4)}`);
       }
     } catch (e) {
-      if (generation === walletGenerationRef.current) {
+      if (generation === walletGuardRef.current!.generation) {
         setError(e instanceof Error ? e.message : "Failed to connect Phantom wallet");
       }
     }
   }
 
-  async function fetchWalletBalances(addr: string, generation = walletGenerationRef.current) {
+  async function fetchWalletBalances(addr: string, generation = walletGuardRef.current!.generation) {
     setWalletBalancesBusy(true);
     setWalletBalancesNotice("");
     const rpcUrl = customRpcUrl || "https://solana-rpc.publicnode.com";
@@ -593,7 +595,7 @@ export default function Home() {
         rpc("getTokenAccountsByOwner", [addr, { programId: tokenPrograms[0] }, { encoding: "jsonParsed", commitment: "confirmed" }]),
         rpc("getTokenAccountsByOwner", [addr, { programId: tokenPrograms[1] }, { encoding: "jsonParsed", commitment: "confirmed" }]),
       ]);
-      if (generation !== walletGenerationRef.current) return;
+      if (generation !== walletGuardRef.current!.generation) return;
 
       if (solResult.status === "fulfilled" && solResult.value?.value != null) {
         setSolBalance(Number(solResult.value.value) / 1_000_000_000);
@@ -643,16 +645,16 @@ export default function Home() {
         setWalletBalancesNotice("SPL balances loaded, but the SOL balance request failed.");
       }
     } catch (error) {
-      if (generation === walletGenerationRef.current) {
+      if (generation === walletGuardRef.current!.generation) {
         setWalletBalancesNotice(error instanceof Error ? error.message : "Unable to refresh wallet balances.");
       }
     } finally {
-      if (generation === walletGenerationRef.current) setWalletBalancesBusy(false);
+      if (generation === walletGuardRef.current!.generation) setWalletBalancesBusy(false);
     }
   }
 
   function disconnectPhantom() {
-    ++walletGenerationRef.current;
+    walletGuardRef.current!.invalidate();
     const provider = walletProviderRef.current || (window as any).phantom?.solana || (window as any).solana;
     const handler = walletAccountHandlerRef.current;
     if (provider && handler) {
@@ -676,7 +678,7 @@ export default function Home() {
   }
 
   useEffect(() => () => {
-    ++walletGenerationRef.current;
+    walletGuardRef.current!.invalidate();
     const provider = walletProviderRef.current;
     const handler = walletAccountHandlerRef.current;
     if (provider && handler) {
@@ -897,7 +899,7 @@ export default function Home() {
   async function executeDirectSwap() {
     if (!phantomAddress || !liveQuote || !liveSwapMint) return;
     const signerAddress = phantomAddress;
-    const operationGeneration = walletGenerationRef.current;
+    const operationGeneration = walletGuardRef.current!.generation;
     const quote = liveQuote;
     const inputAmount = Number(liveSwapAmount);
     const operationSlippageBps = slippageToleranceBps;
@@ -928,10 +930,10 @@ export default function Home() {
       const transaction = VersionedTransaction.deserialize(swapTransactionBuf);
 
       // Re-check the signer immediately before opening Phantom's signing prompt.
+      const signerOperation = walletGuardRef.current!.captureSigner(signerAddress);
       if (
-        operationGeneration !== walletGenerationRef.current ||
         !walletProviderRef.current ||
-        walletProviderRef.current.publicKey?.toString() !== signerAddress
+        !walletGuardRef.current!.isSignerCurrent(signerOperation, walletProviderRef.current.publicKey?.toString())
       ) {
         throw new Error("Phantom account changed before signing. The transaction was not submitted; request a fresh quote.");
       }
@@ -939,7 +941,7 @@ export default function Home() {
       setMessage("Please approve the swap transaction in your Phantom wallet...");
       const { signature } = await provider.signAndSendTransaction(transaction);
 
-      if (operationGeneration === walletGenerationRef.current) {
+      if (operationGeneration === walletGuardRef.current!.generation) {
         setTxSignature(signature);
         setTxStatus("confirming");
         setMessage(`Transaction broadcast! Signature: ${signature.slice(0, 8)}... Tracking on-chain confirmation...`);
@@ -970,7 +972,7 @@ export default function Home() {
         await new Promise(r => setTimeout(r, 2000));
         const statusRes = await apiRequest<any>(`/api/swap/status/${signature}`);
         if (statusRes.status === "confirmed") {
-          if (operationGeneration === walletGenerationRef.current) {
+          if (operationGeneration === walletGuardRef.current!.generation) {
             setTxStatus("confirmed");
             setMessage(`Swap confirmed on-chain. View on Solscan: https://solscan.io/tx/${signature}`);
             await fetchWalletBalances(signerAddress, operationGeneration);
@@ -978,7 +980,7 @@ export default function Home() {
           break;
         }
         if (statusRes.status === "failed") {
-          if (operationGeneration === walletGenerationRef.current) {
+          if (operationGeneration === walletGuardRef.current!.generation) {
             setTxStatus("failed");
             setError(`Swap transaction failed on-chain: ${JSON.stringify(statusRes.err)}`);
           }
@@ -986,7 +988,7 @@ export default function Home() {
         }
       }
     } catch (e) {
-      if (operationGeneration === walletGenerationRef.current) {
+      if (operationGeneration === walletGuardRef.current!.generation) {
         setError(e instanceof Error ? e.message : "Swap transaction failed");
         setTxStatus("failed");
       }
