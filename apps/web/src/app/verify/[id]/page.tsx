@@ -21,7 +21,7 @@ interface PnlCard {
   tx_signature?: string;
   is_public: number;
   created_at: string;
-  details?: { openedAt?: string; closedAt?: string; durationSeconds?: number; feesUsd?: number; quantity?: number; exitTxSignature?: string | null } | null;
+  details?: { openedAt?: string; closedAt?: string; durationSeconds?: number; feesUsd?: number; quantity?: number; exitTxSignature?: string | null; positionStatus?: "open" | "closed"; currentPriceUsd?: number; currentValueUsd?: number; marketCapUsd?: number; currentObservedAt?: string; totalPnlUsd?: number } | null;
   portfolioSummary?: any;
 }
 
@@ -81,7 +81,9 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
   }
 
   const isLive = card.trade_type === "LIVE";
-  const isPositive = card.roi_pct >= 0;
+  const isOpen = card.details?.positionStatus === "open";
+  const totalPnlUsd = Number(card.details?.totalPnlUsd ?? (Number(card.realized_pnl_usd || 0) + Number(card.unrealized_pnl_usd || 0)));
+  const isPositive = totalPnlUsd >= 0;
 
   return (
     <div style={{ minHeight: "100vh", background: "#06090e", color: "#fff", padding: "40px 20px", display: "flex", flexDirection: "column", alignItems: "center" }}>
@@ -130,7 +132,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
               {isPositive ? "+" : ""}{card.roi_pct.toFixed(2)}%
             </div>
             <div style={{ fontSize: 16, fontWeight: 700, color: isPositive ? "#86efac" : "#fca5a5" }}>
-              {isPositive ? "+" : ""}${Math.abs(card.realized_pnl_usd ?? card.unrealized_pnl_usd ?? 0).toFixed(2)} USD
+              {totalPnlUsd >= 0 ? "+" : "−"}${Math.abs(totalPnlUsd).toFixed(2)} USD
             </div>
           </div>
 
@@ -143,7 +145,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
             )}
             {card.sell_price_usd != null && (
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
-                <span style={{ color: "#8b99ac", fontSize: 11 }}>Exit Price</span>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>{isOpen ? "Current Price" : "Exit Price"}</span>
                 <div style={{ fontWeight: 700 }}>${card.sell_price_usd.toFixed(6)}</div>
               </div>
             )}
@@ -155,7 +157,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
             )}
             {card.quantity != null && (
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
-                <span style={{ color: "#8b99ac", fontSize: 11 }}>Quantity Sold</span>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>{isOpen ? "Remaining Quantity" : "Quantity Sold"}</span>
                 <div style={{ fontWeight: 700 }}>{Number(card.quantity).toLocaleString("en-US", { maximumFractionDigits: 4 })}</div>
               </div>
             )}
@@ -165,10 +167,28 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
                 <div style={{ fontWeight: 700 }}>{new Date(card.details.openedAt).toLocaleString()}</div>
               </div>
             )}
-            {card.details?.closedAt && (
+            {isOpen && card.details?.currentObservedAt && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Current Price Snapshot</span>
+                <div style={{ fontWeight: 700 }}>{new Date(card.details.currentObservedAt).toLocaleString()}</div>
+              </div>
+            )}
+            {!isOpen && card.details?.closedAt && (
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
                 <span style={{ color: "#8b99ac", fontSize: 11 }}>Exit Time</span>
                 <div style={{ fontWeight: 700 }}>{new Date(card.details.closedAt).toLocaleString()}</div>
+              </div>
+            )}
+            {isOpen && card.details?.currentValueUsd != null && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Current Value</span>
+                <div style={{ fontWeight: 700 }}>${Number(card.details.currentValueUsd).toFixed(2)}</div>
+              </div>
+            )}
+            {isOpen && card.details?.marketCapUsd != null && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Current Market Cap</span>
+                <div style={{ fontWeight: 700 }}>${Number(card.details.marketCapUsd).toLocaleString("en-US", { maximumFractionDigits: 0 })}</div>
               </div>
             )}
             {card.duration_seconds != null && (
