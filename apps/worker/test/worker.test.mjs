@@ -7,6 +7,7 @@ import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
 import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
 import { derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
+import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
 import { XAdapter } from "../src/adapters/x.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import {
@@ -509,4 +510,22 @@ test("Evidence payload serialization safely normalizes optional provider values"
   assert.equal(parsed.amount, "123");
   assert.equal(parsed.observedAt, "2026-12-30T10:00:00.000Z");
   assert.deepEqual(parsed.list, [null, null]);
+});
+
+
+test("PnL card SVG contains a shareable result with entry, exit, hold time and mint", () => {
+  const svg = buildPnlCardSvg({
+    cardId: "pnl-test1234", tradeType: "PAPER", symbol: "EARLY", name: "Early Token",
+    mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", investedUsd: 10,
+    realizedPnlUsd: 15, roiPct: 150, buyPriceUsd: 0.00001, sellPriceUsd: 0.000025,
+    quantity: 400000, openedAt: "2026-12-30T10:00:00.000Z", closedAt: "2026-12-30T11:30:00.000Z",
+    durationSeconds: 5400, verificationUrl: "/verify/pnl-test1234",
+  });
+  assert.match(svg, /width="1200" height="675"/);
+  assert.match(svg, /\+150\.00% ROI/);
+  assert.match(svg, /ENTRY/);
+  assert.match(svg, /EXIT/);
+  assert.match(svg, /1h 30m/);
+  assert.match(svg, /7GCihgDB8fe6/);
+  assert.match(svg, /pnl-test1234/);
 });
