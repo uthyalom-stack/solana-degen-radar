@@ -1819,7 +1819,7 @@ test("PnL API generates verifiable open-position and closed-trade cards from the
   const db = createDatabase();
   const testEnv = { ...env, DB: db, ADMIN_SECRET: "test-admin-secret", DASHBOARD_ORIGIN: "*" };
   await insertToken(db, MINT, { symbol: "PNLTEST", name: "PnL Integration Token" });
-  await insertSnapshot(db, MINT, new Date().toISOString(), 0.001, 60_000, { marketCap: 25_000 });
+  await insertSnapshot(db, MINT, new Date(Date.now() - 5_000).toISOString(), 0.001, 60_000, { marketCap: 25_000 });
   await PaperTradingEngine.createSession(db, testEnv, "pnl-integration-01", 500, "PnL Integration");
 
   const buy = await PaperTradingEngine.buy(db, testEnv, MINT, 50, 50, "pnl-integration-01", "pnl-integration-test");
