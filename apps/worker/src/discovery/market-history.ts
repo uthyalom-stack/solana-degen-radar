@@ -13,7 +13,12 @@ export async function collectPoolOhlcv(
        (SELECT s.pair_address FROM token_snapshots s WHERE s.mint=t.mint AND s.pair_address IS NOT NULL AND s.pair_address<>'' ORDER BY s.observed_at DESC LIMIT 1) AS pool_address
      FROM tokens t
      WHERE EXISTS (SELECT 1 FROM token_snapshots s WHERE s.mint=t.mint AND s.pair_address IS NOT NULL AND s.pair_address<>'')
-     ORDER BY t.first_seen_at DESC LIMIT ?`,
+     ORDER BY COALESCE((
+       SELECT cursor.updated_at FROM pool_ohlcv_backfill_cursors cursor
+       WHERE cursor.pool_address=(SELECT latest.pair_address FROM token_snapshots latest
+         WHERE latest.mint=t.mint AND latest.pair_address IS NOT NULL AND latest.pair_address<>''
+         ORDER BY latest.observed_at DESC LIMIT 1)
+     ),'1970-01-01T00:00:00.000Z') ASC,t.first_seen_at DESC LIMIT ?`,
   ).bind(poolLimit).all<{ mint: string; pool_address: string }>();
   const client = new GeckoTerminalClient(env);
   const errors: string[] = [];
@@ -79,6 +84,8 @@ export async function collectPoolOhlcv(
           if (complete) backfillsComplete++;
         }
       } else {
+        await env.DB.prepare("UPDATE pool_ohlcv_backfill_cursors SET updated_at=? WHERE pool_address=?")
+          .bind(observedAt, pool.pool_address).run();
         backfillsComplete++;
       }
     } catch (error) {
