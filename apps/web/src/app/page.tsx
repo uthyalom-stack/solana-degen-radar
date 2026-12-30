@@ -24,6 +24,10 @@ type Token = {
   volume_1h_usd?: number;
   volume_5m_usd?: number;
   market_cap_usd?: number;
+  market_cap_sol?: number;
+  market_cap_source?: string;
+  first_seen_at?: string;
+  pair_created_at?: string | number;
   fdv_usd?: number;
   momentum_score?: number;
   risk_score?: number;
@@ -109,6 +113,13 @@ type Portfolio = {
 type OpportunityRecord = {
   id: string;
   mint: string;
+  name?: string | null;
+  symbol?: string | null;
+  firstSeenAt?: string | null;
+  marketCapUsd?: number | null;
+  marketCapSol?: number | null;
+  priceUsd?: number | null;
+  liquidityUsd?: number | null;
   generatedAt: string;
   verdict: string;
   noTrade: boolean;
@@ -1601,12 +1612,14 @@ export default function Home() {
                 <thead>
                   <tr>
                     <th>Token</th>
+                    <th>Market Cap</th>
                     <th>Price</th>
                     <th>Liquidity</th>
                     <th>1h Vol / 5m</th>
                     <th>{tab === "launches" ? "Launch Momentum" : "Momentum Score"}</th>
                     <th>Risk Assessment</th>
                     <th>Whale %</th>
+                    <th>First seen</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -1627,6 +1640,10 @@ export default function Home() {
                               🏷️ {t.matched_narratives}
                             </div>
                           )}
+                        </td>
+                        <td>
+                          <div>{t.market_cap_usd != null ? money(t.market_cap_usd) : t.market_cap_sol != null ? `${Number(t.market_cap_sol).toFixed(2)} SOL` : "—"}</div>
+                          <div className="muted tiny">{t.market_cap_source === "pumpportal_bonding_curve" ? "PumpPortal curve estimate" : t.market_cap_source === "dexscreener_pair" ? "DEX pair" : "Market cap unavailable"}</div>
                         </td>
                         <td>{money(t.price_usd)}</td>
                         <td>{money(t.liquidity_usd)}</td>
@@ -1664,6 +1681,10 @@ export default function Home() {
                           </div>
                         </td>
                         <td>{t.top10_holder_percent != null ? `${t.top10_holder_percent.toFixed(1)}%` : "—"}</td>
+                        <td>
+                          <div>{t.first_seen_at ? new Date(t.first_seen_at).toLocaleString() : "—"}</div>
+                          <div className="muted tiny">{t.first_seen_at ? "First detected by Radar" : "Launch time unknown"}</div>
+                        </td>
                         <td>
                           <div style={{ display: "flex", gap: 8 }}>
                             <button className="button outline" style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => inspectToken(t)}>
@@ -1715,7 +1736,9 @@ export default function Home() {
                 <thead>
                   <tr>
                     <th>Token</th>
-                    <th>Verdict</th>
+                    <th>Market Cap</th>
+                    <th>First seen</th>
+                    <th>Verdict / blockers</th>
                     <th>Risk</th>
                     <th>Momentum</th>
                     <th>Scenario range</th>
@@ -1731,12 +1754,17 @@ export default function Home() {
                     const range = multiples.length ? `${Math.min(...multiples).toFixed(2)}x – ${Math.max(...multiples).toFixed(2)}x` : "—";
                     return (
                       <tr key={record.id}>
-                        <td className="font-mono tiny">{record.mint}</td>
+                        <td>
+                          <strong>{record.symbol || record.name || record.mint.slice(0, 8)}</strong>
+                          <div className="muted tiny font-mono">{record.mint}</div>
+                        </td>
+                        <td>{record.marketCapUsd != null ? money(record.marketCapUsd) : record.marketCapSol != null ? `${Number(record.marketCapSol).toFixed(2)} SOL` : "—"}</td>
+                        <td>{record.firstSeenAt ? new Date(record.firstSeenAt).toLocaleString() : "—"}</td>
                         <td>
                           <span className={`risk ${record.noTrade ? "high" : record.verdict === "paper_entry_candidate" ? "low" : "mid"}`}>
                             {record.verdict.replace(/_/g, " ")}
                           </span>
-                          {record.noTrade && <div className="muted tiny">No trade</div>}
+                          {record.noTrade && <div className="muted tiny">{record.assessment?.blockers?.slice(0, 2).join(" · ") || "No trade until blockers are resolved"}</div>}
                         </td>
                         <td>{record.riskScore ?? "—"}</td>
                         <td>{record.momentumScore ?? "—"}</td>
