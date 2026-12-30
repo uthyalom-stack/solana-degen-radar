@@ -22,7 +22,7 @@ import { AiAnalystService } from "../src/intelligence/ai-analyst.ts";
 import { backfillWalletTransferHistory } from "../src/intelligence/wallet-backfill.ts";
 import { KnowledgeBaseService } from "../src/intelligence/knowledge-base.ts";
 import { recordOperationalError } from "../src/observability.ts";
-import { getScheduledJobNames } from "../src/schedule-policy.ts";
+import { getScheduledJobNames, recoverStaleScannerRuns } from "../src/schedule-policy.ts";
 
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -2034,6 +2034,28 @@ test("operational errors are persisted with bounded fields and retrievable metad
   assert.doesNotMatch(rows.results[0].stack, /anothersecret/);
   assert.doesNotMatch(rows.results[0].metadata_json, /hidden-token/);
   assert.deepEqual(JSON.parse(rows.results[0].metadata_json), { requestId: "request-123", stage: "test", token: "[redacted]" });
+});
+
+test("stale scanner runs are marked failed while recent runs remain active", async () => {
+  const db = createDatabase();
+  await db.prepare("INSERT INTO scanner_runs (job_name,status,started_at,details_json) VALUES (?,?,?,?)")
+    .bind("market-discovery-solana", "running", "2026-12-30T11:00:00.000Z", JSON.stringify({ phase: "started", keep: true })).run();
+  await db.prepare("INSERT INTO scanner_runs (job_name,status,started_at,details_json) VALUES (?,?,?,?)")
+    .bind("market-discovery-solana", "running", "2026-12-30T11:55:00.000Z", JSON.stringify({ phase: "started" })).run();
+
+  const recovered = await recoverStaleScannerRuns(db, new Date("2026-12-30T12:00:00.000Z"));
+  assert.equal(recovered, 1);
+
+  const rows = await db.prepare("SELECT status,finished_at,details_json FROM scanner_runs ORDER BY started_at").all();
+  assert.equal(rows.results[0].status, "error");
+  assert.equal(rows.results[0].finished_at, "2026-12-30T12:00:00.000Z");
+  assert.deepEqual(JSON.parse(rows.results[0].details_json), {
+    phase: "stale_recovered",
+    keep: true,
+    recoveryReason: "run_exceeded_30_minutes",
+  });
+  assert.equal(rows.results[1].status, "running");
+  assert.equal(rows.results[1].finished_at, null);
 });
 
 test("scheduled job policy keeps core discovery frequent and staggers expensive work", () => {
