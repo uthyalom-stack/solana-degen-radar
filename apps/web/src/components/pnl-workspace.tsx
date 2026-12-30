@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { buildPnlCardSvg } from "../lib/pnl-card";
 
 type PaperPosition = {
   id: string; mint: string; symbol?: string; name?: string; status: "open" | "closed";
@@ -14,8 +15,10 @@ type LiveTransaction = {
   submittedAt: string; confirmedAt?: string; errorMessage?: string;
 };
 type GeneratedCard = {
-  cardId: string; tradeType: "PAPER" | "LIVE"; symbol?: string; mint?: string;
+  cardId: string; tradeType: "PAPER" | "LIVE"; symbol?: string; name?: string; mint?: string;
   investedUsd: number; realizedPnlUsd: number; roiPct: number; createdAt: string;
+  buyPriceUsd?: number; sellPriceUsd?: number; quantity?: number; durationSeconds?: number;
+  details?: { openedAt?: string; closedAt?: string; feesUsd?: number; durationSeconds?: number; buyPriceUsd?: number; sellPriceUsd?: number; quantity?: number; exitTxSignature?: string | null };
   txSignature?: string; verificationUrl?: string;
 };
 
@@ -38,7 +41,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export default function PnlWorkspace({ walletAddress }: { walletAddress?: string | null }) {
+export default function PnlWorkspace({ walletAddress, sessionId = "default" }: { walletAddress?: string | null; sessionId?: string }) {
   const [positions, setPositions] = useState<PaperPosition[]>([]);
   const [liveTransactions, setLiveTransactions] = useState<LiveTransaction[]>([]);
   const [mode, setMode] = useState<"PAPER" | "LIVE">("PAPER");
@@ -52,7 +55,7 @@ export default function PnlWorkspace({ walletAddress }: { walletAddress?: string
   const load = useCallback(async () => {
     setError("");
     try {
-      const portfolio = await request<Portfolio>("/api/portfolio");
+      const portfolio = await request<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(sessionId)}`);
       setPositions((portfolio.positions || []).filter(position => position.status === "closed"));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load paper trades.");
@@ -67,7 +70,7 @@ export default function PnlWorkspace({ walletAddress }: { walletAddress?: string
     } else {
       setLiveTransactions([]);
     }
-  }, [walletAddress]);
+  }, [walletAddress, sessionId]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -100,6 +103,62 @@ export default function PnlWorkspace({ walletAddress }: { walletAddress?: string
       await navigator.clipboard.writeText(new URL(path, window.location.origin).toString());
       setNotice("Public verification page link copied.");
     } catch { setError("Clipboard access was blocked. Copy the link shown below."); }
+  }
+
+  async function sharePnlImage() {
+    if (!generated || typeof window === "undefined") return;
+    setError("");
+    try {
+      const svg = buildPnlCardSvg({
+        cardId: generated.cardId,
+        tradeType: generated.tradeType,
+        symbol: generated.symbol,
+        name: generated.name,
+        mint: generated.mint,
+        investedUsd: generated.investedUsd,
+        realizedPnlUsd: generated.realizedPnlUsd,
+        roiPct: generated.roiPct,
+        buyPriceUsd: generated.buyPriceUsd ?? generated.details?.buyPriceUsd,
+        sellPriceUsd: generated.sellPriceUsd ?? generated.details?.sellPriceUsd,
+        quantity: generated.quantity ?? generated.details?.quantity,
+        openedAt: generated.details?.openedAt,
+        closedAt: generated.details?.closedAt,
+        durationSeconds: generated.durationSeconds ?? generated.details?.durationSeconds,
+        verificationUrl: generated.verificationUrl ? new URL(generated.verificationUrl, window.location.origin).toString() : undefined,
+        txSignature: generated.txSignature,
+      });
+      const svgUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
+      try {
+        const image = new Image();
+        image.src = svgUrl;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = 1200;
+        canvas.height = 675;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Could not create the PnL image canvas");
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("PNG image export failed")), "image/png"));
+        const file = new File([png], `solana-degen-pnl-${generated.cardId}.png`, { type: "image/png" });
+        if (navigator.share && navigator.canShare?.({ files: [file] })) {
+          await navigator.share({ files: [file], title: `${generated.symbol || "Token"} PnL result` });
+          setNotice("PnL image shared.");
+        } else {
+          const pngUrl = URL.createObjectURL(png);
+          const link = document.createElement("a");
+          link.href = pngUrl;
+          link.download = file.name;
+          link.click();
+          URL.revokeObjectURL(pngUrl);
+          setNotice("PnL image downloaded as PNG.");
+        }
+      } finally {
+        URL.revokeObjectURL(svgUrl);
+      }
+    } catch (cause) {
+      if (cause instanceof Error && cause.name === "AbortError") return;
+      setError(cause instanceof Error ? cause.message : "Could not create the PnL image.");
+    }
   }
 
   const paperPnl = Number(selectedPaper?.realized_pnl_usd || 0);
@@ -169,13 +228,18 @@ export default function PnlWorkspace({ walletAddress }: { walletAddress?: string
         <button className="button primary" style={{marginTop:16}} disabled={busy || (mode === "PAPER" ? !selectedPaper : !selectedLive)} onClick={() => void generate()}>{busy ? "Generating…" : "Generate PnL card"}</button>
       </div>
 
-      {generated && <div className="panel" style={{marginTop:18,maxWidth:560,border:"1px solid rgba(34,197,94,.35)"}}>
+      {generated && <div className="panel" style={{marginTop:18,maxWidth:820}}>
         <div className="muted tiny">SOLANA DEGEN RADAR · {generated.cardId}</div>
         <h3 style={{margin:"10px 0 4px"}}>{generated.symbol || "Trade"} result</h3>
         <div style={{fontSize:34,fontWeight:800,letterSpacing:"-1px",color:generated.realizedPnlUsd >= 0 ? "#4ade80" : "#f87171"}}>{generated.realizedPnlUsd >= 0 ? "+" : ""}{money(generated.realizedPnlUsd)}</div>
         <div className="muted small">{generated.roiPct >= 0 ? "+" : ""}{Number(generated.roiPct).toFixed(2)}% ROI · {generated.tradeType} TRADE</div>
-        <div className="muted tiny" style={{marginTop:14}}>Invested {money(generated.investedUsd)} · Generated {new Date(generated.createdAt).toLocaleString()}</div>
-        <div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:16}}><button className="button outline" onClick={() => void copyShareLink()} disabled={!isPublic}>Copy verification link</button>{!isPublic && <span className="muted tiny" style={{alignSelf:"center"}}>Private card · link sharing disabled</span>}</div>
+        <div className="muted tiny" style={{marginTop:14}}>Invested {money(generated.investedUsd)} · Entry {generated.details?.openedAt ? new Date(generated.details.openedAt).toLocaleString() : "—"} · Exit {generated.details?.closedAt ? new Date(generated.details.closedAt).toLocaleString() : "—"} · Hold {Math.floor((generated.durationSeconds || generated.details?.durationSeconds || 0) / 60)} min</div>
+        <img alt={`${generated.symbol || "Token"} PnL share card`} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildPnlCardSvg({ cardId: generated.cardId, tradeType: generated.tradeType, symbol: generated.symbol, name: generated.name, mint: generated.mint, investedUsd: generated.investedUsd, realizedPnlUsd: generated.realizedPnlUsd, roiPct: generated.roiPct, buyPriceUsd: generated.buyPriceUsd ?? generated.details?.buyPriceUsd, sellPriceUsd: generated.sellPriceUsd ?? generated.details?.sellPriceUsd, quantity: generated.quantity ?? generated.details?.quantity, openedAt: generated.details?.openedAt, closedAt: generated.details?.closedAt, durationSeconds: generated.durationSeconds ?? generated.details?.durationSeconds, verificationUrl: generated.verificationUrl, txSignature: generated.txSignature }))}`} style={{display:"block",width:"100%",height:"auto",borderRadius:14,marginTop:18,border:"1px solid var(--border, #334155)"}} />
+        <div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:16}}>
+          <button className="button primary" onClick={() => void sharePnlImage()}>Share / Download PNG</button>
+          <button className="button outline" onClick={() => void copyShareLink()} disabled={!isPublic}>Copy verification link</button>
+          {!isPublic && <span className="muted tiny" style={{alignSelf:"center"}}>Private card · verification link is not public</span>}
+        </div>
         {isPublic && <p className="muted tiny" style={{marginTop:10,wordBreak:"break-all"}}>{typeof window !== "undefined" ? new URL(generated.verificationUrl || `/verify/${generated.cardId}`, window.location.origin).toString() : generated.verificationUrl}</p>}
       </div>}
     </section>
