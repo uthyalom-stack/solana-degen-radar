@@ -8,6 +8,11 @@ let cachedSolUsd: { price: number; expiresAt: number } | null = null;
 export class DexScreenerClient {
   private baseUrl: string;
   private rateLimitedUntil = 0;
+  private readonly errors: string[] = [];
+
+  getErrors(): string[] {
+    return [...this.errors];
+  }
 
   constructor(env: Env) {
     this.baseUrl = (env.DEXSCREENER_BASE_URL || "https://api.dexscreener.com").replace(/\/$/, "");
@@ -15,17 +20,31 @@ export class DexScreenerClient {
 
   private async get<T>(path: string): Promise<T> {
     if (Date.now() < this.rateLimitedUntil) {
-      throw new Error("DEX Screener rate-limit circuit open; using cached and alternate market sources");
+      const message = "DEX Screener rate-limit circuit open; using cached and alternate market sources";
+      this.errors.push(message);
+      throw new Error(message);
     }
-    const res = await fetchWithRetry(`${this.baseUrl}${path}`, {
-      headers: { Accept: "application/json", "User-Agent": "SolanaDegenRadar/1.0" },
-    }, { provider: "dexscreener", timeoutMs: 8_000, retries: 0 });
-    if (res.status === 429 || res.status === 403) {
-      this.rateLimitedUntil = Date.now() + 60_000;
-      throw new Error(`DEX Screener HTTP ${res.status} for ${path}; provider circuit opened for 60 seconds`);
+    try {
+      const res = await fetchWithRetry(`${this.baseUrl}${path}`, {
+        headers: { Accept: "application/json", "User-Agent": "SolanaDegenRadar/1.0" },
+      }, { provider: "dexscreener", timeoutMs: 8_000, retries: 0 });
+      if (res.status === 429 || res.status === 403) {
+        this.rateLimitedUntil = Date.now() + 60_000;
+        const message = `DEX Screener HTTP ${res.status} for ${path}; provider circuit opened for 60 seconds`;
+        this.errors.push(message);
+        throw new Error(message);
+      }
+      if (!res.ok) {
+        const message = `DEX Screener HTTP ${res.status} for ${path}`;
+        this.errors.push(message);
+        throw new Error(message);
+      }
+      return (await res.json()) as T;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!this.errors.includes(message)) this.errors.push(message);
+      throw error;
     }
-    if (!res.ok) throw new Error(`DEX Screener HTTP ${res.status} for ${path}`);
-    return (await res.json()) as T;
   }
 
   async getLatestProfiles(): Promise<string[]> {
