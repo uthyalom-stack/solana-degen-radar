@@ -16,6 +16,7 @@ import { TikTokAdapter } from "./adapters/tiktok.ts";
 import { XAdapter } from "./adapters/x.ts";
 import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
+import { derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
 import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
@@ -156,6 +157,58 @@ async function dispatchPendingAlerts(env: Env) {
   return { attempted: pending.results?.length ?? 0, delivered };
 }
 
+// Turn free PumpPortal create/migration events into a provisional market observation.
+// This fills early market-cap/price coverage before a DEX Screener pair is indexed.
+async function hydratePumpPortalMarketSnapshots(env: Env, dexClient: DexScreenerClient): Promise<number> {
+  const solUsdPrice = await dexClient.getSolPriceUsd().catch(() => null);
+  const events = await env.DB.prepare(
+    `SELECT p.id,p.mint,p.event_type,p.observed_at,p.raw_json
+     FROM pumpportal_events p
+     WHERE p.observed_at >= datetime('now','-24 hours')
+       AND p.observed_at=(SELECT MAX(latest.observed_at) FROM pumpportal_events latest WHERE latest.mint=p.mint)
+     ORDER BY p.observed_at DESC LIMIT 100`,
+  ).all<any>();
+  let inserted = 0;
+  for (const row of events.results || []) {
+    let envelope: any = {};
+    try { envelope = JSON.parse(row.raw_json || "{}"); } catch { continue; }
+    const event = envelope.raw && typeof envelope.raw === "object" ? envelope.raw : envelope;
+    const estimate = derivePumpPortalMarketEstimate(event, solUsdPrice);
+    if (!estimate.marketCapSol || !estimate.priceSol) continue;
+    const signature = String(event.signature || row.id).slice(0, 180);
+    const rawJson = JSON.stringify({
+      marketDataSource: "pumpportal_bonding_curve",
+      sourceProvider: "pumpportal",
+      eventType: row.event_type,
+      signature,
+      bondingCurveKey: event.bondingCurveKey || null,
+      marketCapSol: estimate.marketCapSol,
+      priceSol: estimate.priceSol,
+      solUsdPrice: estimate.solUsdPrice,
+      virtualSolReserve: estimate.virtualSolReserve,
+      virtualTokenReserve: estimate.virtualTokenReserve,
+      estimateLimitations: "Bonding-curve estimate only. Virtual reserves are not verified pool liquidity or proof of an executable sell route.",
+    });
+    const result = await env.DB.prepare(
+      `INSERT INTO token_snapshots
+       (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
+       VALUES (?, ?, NULL, ?, ?, NULL, NULL, NULL, ?, ?, ?, NULL, '{}', ?)
+       ON CONFLICT(id) DO UPDATE SET
+         price_usd=COALESCE(excluded.price_usd,token_snapshots.price_usd),
+         market_cap_usd=COALESCE(excluded.market_cap_usd,token_snapshots.market_cap_usd),
+         market_cap_sol=COALESCE(excluded.market_cap_sol,token_snapshots.market_cap_sol),
+         fdv_usd=COALESCE(excluded.fdv_usd,token_snapshots.fdv_usd),
+         raw_json=excluded.raw_json`,
+    ).bind(
+      `pumpportal:${signature}`, row.mint, row.observed_at,
+      estimate.priceUsd, estimate.marketCapUsd, estimate.marketCapSol,
+      estimate.marketCapUsd, rawJson,
+    ).run();
+    inserted += Number(result.meta?.changes || 0);
+  }
+  return inserted;
+}
+
 // Market scan implementation
 async function runMarketScan(env: Env) {
   const started = now();
@@ -164,6 +217,7 @@ async function runMarketScan(env: Env) {
 
   try {
     const dexClient = new DexScreenerClient(env);
+    saved += await hydratePumpPortalMarketSnapshots(env, dexClient);
     const rpcClient = new SolanaRpcClient(env);
 
     // Discover mint initialization directly from Tokenkeg and Token-2022 program history.
@@ -209,25 +263,16 @@ async function runMarketScan(env: Env) {
 
     const geckoClient = new GeckoTerminalClient(env);
     const [profileMints, boostMints, launchMints, xSocialMints, geckoNew, geckoTrending] = await Promise.all([
-      dexClient.getLatestProfiles().catch(e => {
-        errors.push(`Profiles error: ${e}`);
-        return [];
-      }),
-      dexClient.getBoostedTokens().catch(e => {
-        errors.push(`Boosts error: ${e}`);
-        return [];
-      }),
-      PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 20).catch(() => []),
+      dexClient.getLatestProfiles().catch(() => []),
+      dexClient.getBoostedTokens().catch(() => []),
+      PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 50).catch(() => []),
       env.DB.prepare("SELECT mint FROM tokens WHERE source='x_social' ORDER BY first_seen_at DESC LIMIT 20")
         .all<{ mint: string }>().then(result => (result.results || []).map(row => row.mint)).catch(() => []),
-      geckoClient.getNewPools(1).catch(e => {
-        errors.push(`GeckoTerminal new pools error: ${e}`);
-        return [] as GeckoPoolCandidate[];
-      }),
-      geckoClient.getTrendingPools("1h", 1).catch(e => {
-        errors.push(`GeckoTerminal trending pools error: ${e}`);
-        return [] as GeckoPoolCandidate[];
-      }),
+      // GeckoTerminal has returned HTTP 429 for this account. Keep it optional and
+      // disabled here until the free endpoint is available again; DEX Screener and
+      // PumpPortal continue to power launch discovery without making the scan fail.
+      Promise.resolve([] as GeckoPoolCandidate[]),
+      Promise.resolve([] as GeckoPoolCandidate[]),
     ]);
 
     const geckoByMint = new Map<string, GeckoPoolCandidate>();
@@ -241,9 +286,9 @@ async function runMarketScan(env: Env) {
       ...geckoTrending.slice(0, 10).map(pool => pool.mint),
       ...profileMints.slice(0, 15),
       ...boostMints.slice(0, 15),
-      ...launchMints.slice(0, 10),
+      ...launchMints.slice(0, 50),
       ...xSocialMints,
-    ])).slice(0, 60);
+    ])).slice(0, 100);
 
     if (candidates.length > 0) {
       const pairs = await dexClient.getPairsForMints(candidates);
