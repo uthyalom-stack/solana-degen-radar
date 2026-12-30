@@ -2234,6 +2234,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         let name = String(body.name || symbol);
         let mint = String(body.mint || "");
         let txSignature = body.txSignature ? String(body.txSignature) : null;
+        let exitTxSignature: string | null = null;
+        let openedAt: string | null = null;
+        let closedAt: string | null = null;
+        let durationSeconds = Math.max(0, Number(body.durationSeconds) || 0);
+        let feesUsd = 0;
 
         // Verify authenticity against D1 records - never trust client metrics
         if (tradeType === "PAPER") {
@@ -2241,19 +2246,29 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             throw new ApiError("Valid positionId required to generate authentic paper PnL card", 400);
           }
           const pos = await env.DB.prepare("SELECT * FROM paper_positions WHERE id = ?").bind(body.positionId).first<any>();
-          if (!pos) {
-            throw new ApiError("Paper position record not found in database", 404);
-          }
+          if (!pos) throw new ApiError("Paper position record not found in database", 404);
           if (pos.status !== "closed") {
             throw new ApiError("A paper PnL card can only be generated after the position is fully closed", 409);
           }
+          const [buyTrade, sellTradesResult] = await Promise.all([
+            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='buy' ORDER BY executed_at ASC LIMIT 1").bind(body.positionId).first<any>(),
+            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='sell' ORDER BY executed_at ASC").bind(body.positionId).all<any>(),
+          ]);
+          const sellTrades = sellTradesResult.results || [];
+          if (!buyTrade || !sellTrades.length) throw new ApiError("The paper trade ledger is incomplete; no PnL card was generated", 409);
           mint = pos.mint;
-          quantity = pos.quantity;
-          buyPrice = pos.entry_price_usd;
-          invested = pos.entry_value_usd;
-          realizedPnl = pos.realized_pnl_usd || 0;
-          sellPrice = pos.exit_price_usd || buyPrice;
+          quantity = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.quantity) || 0), 0);
+          const grossProceeds = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.notional_usd) || 0), 0);
+          buyPrice = Number(buyTrade.simulated_price_usd) || Number(pos.entry_price_usd) || 0;
+          invested = Number(buyTrade.notional_usd) || Number(pos.entry_value_usd) || 0;
+          realizedPnl = Number(pos.realized_pnl_usd) || 0;
+          sellPrice = quantity > 0 ? grossProceeds / quantity : Number(pos.exit_price_usd) || buyPrice;
           roiPct = invested > 0 ? (realizedPnl / invested) * 100 : 0;
+          openedAt = buyTrade.executed_at || pos.opened_at || null;
+          closedAt = sellTrades[sellTrades.length - 1]?.executed_at || pos.closed_at || null;
+          feesUsd = Number(buyTrade.fees_usd) || 0;
+          feesUsd += sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.fees_usd) || 0), 0);
+          durationSeconds = openedAt && closedAt ? Math.max(0, Math.floor((Date.parse(closedAt) - Date.parse(openedAt)) / 1000)) : 0;
         } else if (tradeType === "LIVE") {
           if (!txSignature) {
             throw new ApiError("Confirmed transaction signature required for live PnL card", 400);
@@ -2300,6 +2315,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           realizedPnl = proceeds - invested;
           roiPct = invested > 0 ? (realizedPnl / invested) * 100 : 0;
           txSignature = liveTx.signature;
+          exitTxSignature = exitTx.signature;
+          openedAt = liveTx.confirmed_at || liveTx.submitted_at || null;
+          closedAt = exitTx.confirmed_at || exitTx.submitted_at || null;
+          durationSeconds = openedAt && closedAt ? Math.max(0, Math.floor((Date.parse(closedAt) - Date.parse(openedAt)) / 1000)) : 0;
         }
 
         const tokenMeta = mint
@@ -2309,13 +2328,19 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         name = String(tokenMeta?.name || name || symbol);
 
         const isPublic = body.isPublic === 1 || body.isPublic === true ? 1 : 0;
+        const details = {
+          openedAt, closedAt, durationSeconds, feesUsd,
+          buyPriceUsd: buyPrice, sellPriceUsd: sellPrice, quantity,
+          exitTxSignature,
+          source: tradeType === "PAPER" ? "paper_trade_ledger" : "confirmed_wallet_transaction_pair",
+        };
 
         await env.DB.prepare(
           `INSERT INTO pnl_cards (
              id, card_type, trade_type, mint, symbol, name, buy_price_usd, sell_price_usd,
              invested_usd, quantity, realized_pnl_usd, unrealized_pnl_usd, roi_pct, duration_seconds,
-             tx_signature, is_public, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             tx_signature, is_public, created_at, details_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(
           cardId,
           cardType,
@@ -2330,10 +2355,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           realizedPnl,
           unrealizedPnl,
           Number(roiPct.toFixed(2)),
-          Number(body.durationSeconds) || 0,
+          durationSeconds,
           txSignature,
           isPublic,
-          createdAt
+          createdAt,
+          JSON.stringify(details)
         ).run();
 
         return json({
@@ -2351,6 +2377,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           roiPct: Number(roiPct.toFixed(2)),
           txSignature,
           createdAt,
+          durationSeconds,
+          details,
           verificationUrl: `/verify/${cardId}`,
         }, 201);
       } else {
@@ -2398,6 +2426,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return json({
         ...card,
         portfolioSummary: card.portfolio_summary_json ? JSON.parse(card.portfolio_summary_json) : null,
+        details: card.details_json ? JSON.parse(card.details_json) : null,
       });
     }
 
@@ -2411,6 +2440,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return json((cards.results || []).map(c => ({
         ...c,
         portfolioSummary: c.portfolio_summary_json ? JSON.parse(c.portfolio_summary_json) : null,
+        details: c.details_json ? JSON.parse(c.details_json) : null,
       })));
     }
 
