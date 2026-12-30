@@ -43,6 +43,7 @@ import { LiveSwapService } from "./trading/live-swap-service.ts";
 import type { Env, Pair, SocialAdapter } from "./types.ts";
 import { normalizeSessionId } from "./lib/session.ts";
 import { recordOperationalError } from "./observability.ts";
+import { getScheduledJobNames } from "./schedule-policy.ts";
 
 export { PumpPortalStream } from "./pumpportal.ts";
 
@@ -2979,8 +2980,9 @@ export default {
       return json({ error: "Internal server error", requestId }, 500);
     }
   },
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     const pumpPortal = env.PUMPPORTAL_STREAM.get(env.PUMPPORTAL_STREAM.idFromName("pumpportal-new-token-stream"));
+    const selected = new Set(getScheduledJobNames(new Date(controller.scheduledTime)));
     const jobs: Array<[string, () => Promise<unknown>]> = [
       ["pumpportal-stream-start", async () => {
         const response = await pumpPortal.fetch("https://pumpportal.internal/start", { method: "POST" });
@@ -2994,7 +2996,7 @@ export default {
       ["pool-ohlcv-collection", () => collectPoolOhlcv(env)],
       ["historical-feature-reconstruction", () => HistoricalFeatureReconstructionService.reconstruct(env.DB, { limit: 25 })],
       ["pending-alert-dispatch", () => dispatchPendingAlerts(env)],
-    ];
+    ].filter(([name]) => selected.has(name));
     ctx.waitUntil(Promise.allSettled(jobs.map(([name, task]) => runScheduledTask(env, name, task))));
   },
 };
