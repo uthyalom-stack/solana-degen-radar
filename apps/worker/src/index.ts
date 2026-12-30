@@ -1615,8 +1615,27 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const rows = await env.DB.prepare(
         `SELECT dc.mint,dc.first_discovered_at,dc.last_discovered_at,dc.discovery_score,dc.source_count,
           dc.source_summary_json,t.name,t.symbol,t.launchpad,t.creator_address,
-          (SELECT price_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY observed_at DESC LIMIT 1) AS price_usd,
-          (SELECT liquidity_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY observed_at DESC LIMIT 1) AS liquidity_usd,
+          (SELECT COALESCE(ts.price_usd,json_extract(ts.raw_json,'$.priceUsd')) FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS price_usd,
+          (SELECT json_extract(ts.raw_json,'$.priceSol') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS price_sol,
+          (SELECT ts.liquidity_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS liquidity_usd,
+          COALESCE(
+            (SELECT ts.market_cap_usd FROM token_snapshots ts WHERE ts.mint=dc.mint AND ts.market_cap_usd IS NOT NULL AND julianday(ts.observed_at)>=julianday('now','-30 minutes') ORDER BY ts.observed_at DESC LIMIT 1),
+            (SELECT json_extract(ts.raw_json,'$.marketCapUsd') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
+            json_extract(t.metadata_json,'$.raw.marketCapUsd')
+          ) AS market_cap_usd,
+          COALESCE(
+            (SELECT ts.market_cap_sol FROM token_snapshots ts WHERE ts.mint=dc.mint AND ts.market_cap_sol IS NOT NULL AND julianday(ts.observed_at)>=julianday('now','-30 minutes') ORDER BY ts.observed_at DESC LIMIT 1),
+            (SELECT json_extract(ts.raw_json,'$.marketCapSol') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
+            json_extract(t.metadata_json,'$.raw.marketCapSol')
+          ) AS market_cap_sol,
+          COALESCE(
+            (SELECT COALESCE(json_extract(ts.raw_json,'$.marketDataSource'),json_extract(ts.raw_json,'$.source')) FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
+            CASE WHEN json_extract(t.metadata_json,'$.raw.marketCapSol') IS NOT NULL THEN 'pumpportal_bonding_curve' END,
+            'market_pair_observation'
+          ) AS market_cap_source,
+          (SELECT ts.observed_at FROM token_snapshots ts WHERE ts.mint=dc.mint
+            AND (ts.market_cap_usd IS NOT NULL OR ts.market_cap_sol IS NOT NULL OR json_extract(ts.raw_json,'$.marketCapUsd') IS NOT NULL OR json_extract(ts.raw_json,'$.marketCapSol') IS NOT NULL)
+            ORDER BY ts.observed_at DESC LIMIT 1) AS market_cap_observed_at,
           (SELECT risk_score FROM risk_assessments ra WHERE ra.mint=dc.mint ORDER BY assessed_at DESC LIMIT 1) AS risk_score
          FROM discovery_candidates dc JOIN tokens t ON t.mint=dc.mint
          ORDER BY dc.discovery_score DESC,dc.last_discovered_at DESC LIMIT ?`
