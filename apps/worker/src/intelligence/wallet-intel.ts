@@ -387,156 +387,63 @@ export class WalletIntelligenceEngine {
    * Cross-token wallet query:
    * "This wallet is holding or buying this token. What other tokens has it been involved in, and what happened to those tokens?"
    */
-  static async getWalletCrossTokenHistory(db: D1Database, walletAddress: string): Promise<{
+  static async getWalletCrossTokenHistory(
+    db: D1Database, walletAddress: string, options: { limit?: number; offset?: number } = {},
+  ): Promise<{
     wallet: any;
-    tokensInvolved: Array<{
-      mint: string;
-      symbol: string;
-      name: string;
-      activityType: string;
-      observedAt: string;
-      currentPriceUsd?: number;
-      liquidityUsd?: number;
-      riskScore?: number;
-      isRuggedOrCollapsed: boolean;
-      launchOutcome?: string;
-      outcomeBasis?: string;
-    }>;
+    tokensInvolved: Array<{ mint: string; symbol: string; name: string; activityType: string; observedAt: string; currentPriceUsd?: number; liquidityUsd?: number; riskScore?: number; isRuggedOrCollapsed: boolean; launchOutcome?: string; outcomeBasis?: string }>;
     relationships: WalletRelationship[];
+    pagination: { limit: number; offset: number; returned: number; hasMore: boolean; nextOffset: number | null };
+    coverage: { activityRows: number; holderSnapshotRows: number; creatorLaunchRows: number; note: string };
   }> {
+    const limit = Math.max(1, Math.min(100, Math.trunc(options.limit ?? 25)));
+    const offset = Math.max(0, Math.min(100_000, Math.trunc(options.offset ?? 0)));
     const wallet = await db.prepare("SELECT * FROM wallets WHERE address = ?").bind(walletAddress).first<any>();
-
-    // Query all token snapshots or activity mentioning this wallet
-    const activities = await db
-      .prepare(
-        `SELECT wa.*, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score
-         FROM wallet_activities wa
-         JOIN tokens t ON t.mint = wa.mint
-         LEFT JOIN token_snapshots s ON s.id = (SELECT id FROM token_snapshots x WHERE x.mint = wa.mint ORDER BY observed_at DESC LIMIT 1)
-         LEFT JOIN risk_assessments r ON r.id = (SELECT id FROM risk_assessments y WHERE y.mint = wa.mint ORDER BY assessed_at DESC LIMIT 1)
-         WHERE wa.wallet_address = ?
-         ORDER BY wa.observed_at DESC LIMIT 50`
-      )
-      .bind(walletAddress)
-      .all<any>();
-
-    // Also check holder snapshots where wallet is in top 20
-    const snapshotRows = await db
-      .prepare(
-        `SELECT hs.mint, hs.observed_at, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score
-         FROM holder_snapshots hs
-         JOIN tokens t ON t.mint = hs.mint
-         LEFT JOIN token_snapshots s ON s.id = (SELECT id FROM token_snapshots x WHERE x.mint = hs.mint ORDER BY observed_at DESC LIMIT 1)
-         LEFT JOIN risk_assessments r ON r.id = (SELECT id FROM risk_assessments y WHERE y.mint = hs.mint ORDER BY assessed_at DESC LIMIT 1)
-         WHERE hs.top_holders_json LIKE '%' || ? || '%'
-         LIMIT 20`
-      )
-      .bind(walletAddress)
-      .all<any>();
-
-    const creatorRows = await db
-      .prepare(
-        `SELECT ct.mint, ct.created_at AS observed_at, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score,
-           o.status AS launch_outcome, o.status_basis
-         FROM creator_tokens ct
-         JOIN tokens t ON t.mint = ct.mint
-         LEFT JOIN token_snapshots s ON s.id = (SELECT id FROM token_snapshots x WHERE x.mint = ct.mint ORDER BY observed_at DESC LIMIT 1)
-         LEFT JOIN risk_assessments r ON r.id = (SELECT id FROM risk_assessments y WHERE y.mint = ct.mint ORDER BY assessed_at DESC LIMIT 1)
-         LEFT JOIN creator_launch_outcomes o ON o.mint = ct.mint AND o.creator_address = ct.creator_address
-         WHERE ct.creator_address = ?
-         ORDER BY ct.created_at DESC LIMIT 50`
-      )
-      .bind(walletAddress)
-      .all<any>();
-
-    const tokensInvolved = [
-      ...(activities.results || []).map(a => ({
-        mint: a.mint,
-        symbol: a.symbol || "UNKNOWN",
-        name: a.name || "Unknown",
-        activityType: a.activity_type,
-        observedAt: a.observed_at,
-        currentPriceUsd: a.price_usd,
-        liquidityUsd: a.liquidity_usd,
-        riskScore: a.risk_score,
-        isRuggedOrCollapsed: Boolean(a.liquidity_usd != null && a.liquidity_usd < 2000),
-      })),
-      ...(snapshotRows.results || []).map(s => ({
-        mint: s.mint,
-        symbol: s.symbol || "UNKNOWN",
-        name: s.name || "Unknown",
-        activityType: "large_holder",
-        observedAt: s.observed_at,
-        currentPriceUsd: s.price_usd,
-        liquidityUsd: s.liquidity_usd,
-        riskScore: s.risk_score,
-        isRuggedOrCollapsed: Boolean(s.liquidity_usd != null && s.liquidity_usd < 2000),
-      })),
-      ...(creatorRows.results || []).map(c => ({
-        mint: c.mint,
-        symbol: c.symbol || "UNKNOWN",
-        name: c.name || "Unknown",
-        activityType: "creator_launch",
-        observedAt: c.observed_at,
-        currentPriceUsd: c.price_usd,
-        liquidityUsd: c.liquidity_usd,
-        riskScore: c.risk_score,
-        isRuggedOrCollapsed:
-          ["suspicious", "collapsed", "abandoned"].includes(String(c.launch_outcome || "")) ||
-          Boolean(c.liquidity_usd != null && c.liquidity_usd < 2000),
-        launchOutcome: c.launch_outcome || "unknown",
-        outcomeBasis: c.status_basis || undefined,
-      })),
-    ];
-
-    // Deduplicate by mint
-    const uniqueTokens = Array.from(
-      new Map(tokensInvolved.map(item => [item.mint, item])).values()
-    );
-
-    // Relationships
-    const relRows = await db
-      .prepare(
-        `SELECT * FROM wallet_relationships
-         WHERE wallet_a = ? OR wallet_b = ?
-         ORDER BY confidence_score DESC LIMIT 20`
-      )
-      .bind(walletAddress, walletAddress)
-      .all<any>();
-
+    const rows = await db.prepare(
+      "SELECT * FROM (" +
+      " SELECT wa.id AS evidence_id, wa.mint, wa.activity_type, wa.observed_at, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score, NULL AS launch_outcome, NULL AS outcome_basis " +
+      " FROM wallet_activities wa JOIN tokens t ON t.mint=wa.mint " +
+      " LEFT JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots x WHERE x.mint=wa.mint ORDER BY observed_at DESC LIMIT 1) " +
+      " LEFT JOIN risk_assessments r ON r.id=(SELECT id FROM risk_assessments y WHERE y.mint=wa.mint ORDER BY assessed_at DESC LIMIT 1) WHERE wa.wallet_address=? " +
+      " UNION ALL " +
+      " SELECT hs.id AS evidence_id, hs.mint, 'large_holder' AS activity_type, hs.observed_at, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score, NULL AS launch_outcome, NULL AS outcome_basis " +
+      " FROM holder_snapshots hs JOIN tokens t ON t.mint=hs.mint " +
+      " LEFT JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots x WHERE x.mint=hs.mint ORDER BY observed_at DESC LIMIT 1) " +
+      " LEFT JOIN risk_assessments r ON r.id=(SELECT id FROM risk_assessments y WHERE y.mint=hs.mint ORDER BY assessed_at DESC LIMIT 1) WHERE hs.top_holders_json LIKE '%' || ? || '%' " +
+      " UNION ALL " +
+      " SELECT ct.creator_address || ':' || ct.mint AS evidence_id, ct.mint, 'creator_launch' AS activity_type, ct.created_at AS observed_at, t.symbol, t.name, s.price_usd, s.liquidity_usd, r.risk_score, o.status AS launch_outcome, o.status_basis AS outcome_basis " +
+      " FROM creator_tokens ct JOIN tokens t ON t.mint=ct.mint " +
+      " LEFT JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots x WHERE x.mint=ct.mint ORDER BY observed_at DESC LIMIT 1) " +
+      " LEFT JOIN risk_assessments r ON r.id=(SELECT id FROM risk_assessments y WHERE y.mint=ct.mint ORDER BY assessed_at DESC LIMIT 1) " +
+      " LEFT JOIN creator_launch_outcomes o ON o.mint=ct.mint AND o.creator_address=ct.creator_address WHERE ct.creator_address=? " +
+      ") ORDER BY observed_at DESC, mint ASC, activity_type ASC, evidence_id ASC LIMIT ? OFFSET ?"
+    ).bind(walletAddress, walletAddress, walletAddress, limit + 1, offset).all<any>();
+    const fetched = rows.results || [];
+    const hasMore = fetched.length > limit;
+    const tokensInvolved = fetched.slice(0, limit).map(row => ({
+      mint: row.mint, symbol: row.symbol || "UNKNOWN", name: row.name || "Unknown",
+      activityType: row.activity_type, observedAt: row.observed_at,
+      currentPriceUsd: row.price_usd == null ? undefined : Number(row.price_usd),
+      liquidityUsd: row.liquidity_usd == null ? undefined : Number(row.liquidity_usd),
+      riskScore: row.risk_score == null ? undefined : Number(row.risk_score),
+      isRuggedOrCollapsed: ["suspicious", "collapsed", "abandoned"].includes(String(row.launch_outcome || "")) || Boolean(row.liquidity_usd != null && Number(row.liquidity_usd) < 2000),
+      launchOutcome: row.launch_outcome || undefined, outcomeBasis: row.outcome_basis || undefined,
+    }));
+    const relRows = await db.prepare("SELECT * FROM wallet_relationships WHERE wallet_a=? OR wallet_b=? ORDER BY confidence_score DESC, wallet_a ASC, wallet_b ASC LIMIT 100").bind(walletAddress, walletAddress).all<any>();
     const relationships: WalletRelationship[] = (relRows.results || []).map(r => {
-      let ev: any = {};
-      try {
-        ev = JSON.parse(r.evidence_json);
-      } catch {
-        ev = {};
-      }
+      let ev: any = {}; try { ev = JSON.parse(r.evidence_json); } catch { ev = {}; }
       const conf = Number(r.confidence_score) || 50;
-      const cat = r.relationship_type === "shared_funding"
-        ? "Confirmed"
-        : conf >= 70
-        ? "Strong inference"
-        : conf >= 40
-        ? "Weak indicator"
-        : "Unknown";
-
-      return {
-        walletA: r.wallet_a,
-        walletB: r.wallet_b,
-        relationshipType: r.relationship_type,
-        confidenceScore: conf,
-        category: cat,
-        evidence: ev,
-      };
+      const category = r.relationship_type === "shared_funding" ? "Confirmed" : conf >= 70 ? "Strong inference" : conf >= 40 ? "Weak indicator" : "Unknown";
+      return { walletA: r.wallet_a, walletB: r.wallet_b, relationshipType: r.relationship_type, confidenceScore: conf, category, evidence: ev };
     });
-
+    const counts = await db.prepare("SELECT (SELECT COUNT(*) FROM wallet_activities WHERE wallet_address=?) AS activity_rows, (SELECT COUNT(*) FROM holder_snapshots WHERE top_holders_json LIKE '%' || ? || '%') AS holder_snapshot_rows, (SELECT COUNT(*) FROM creator_tokens WHERE creator_address=?) AS creator_launch_rows").bind(walletAddress, walletAddress, walletAddress).first<any>();
     return {
       wallet: wallet || { address: walletAddress, reputation_category: "unknown", reputation_score: 50 },
-      tokensInvolved: uniqueTokens,
-      relationships,
+      tokensInvolved, relationships,
+      pagination: { limit, offset, returned: tokensInvolved.length, hasMore, nextOffset: hasMore ? offset + limit : null },
+      coverage: { activityRows: Number(counts?.activity_rows || 0), holderSnapshotRows: Number(counts?.holder_snapshot_rows || 0), creatorLaunchRows: Number(counts?.creator_launch_rows || 0), note: "Counts describe retained database records, not complete on-chain history. Holder membership is limited to stored top-holder snapshots; missing records must not be interpreted as no activity." },
     };
   }
-
   /**
    * Identify wallet clusters based on shared funding or co-investing in multiple tokens
    */
