@@ -1,6 +1,6 @@
 # Cloudflare deployment preparation (Worker + D1 + dashboard)
 
-Status: D1 provisioned; Worker deployments pending. The dedicated production D1 database has been created in the Aishatadewole523 account and migrations 0001–0020 have been applied and verified. Cloudflare Workers Builds jobs have been queued, but neither application is confirmed live yet. This document itself does not create resources.
+Status: Production API Worker and dashboard Worker deployed successfully to the account's workers.dev subdomain. Production D1 is bound to the API Worker; migrations 0001–0020 are applied. Live HTTP/browser smoke tests and scheduled-ingestion health still require verification. This document records the deployment state; it does not create resources.
 
 ## Deployment layout
 
@@ -79,7 +79,7 @@ The Aishatadewole523 account has separate Workers Builds configurations tracking
 - API Worker: repository root `/`; build command `npm ci && npm run build`; deploy command `npx wrangler deploy --config apps/worker/wrangler.toml`.
 - Dashboard Worker: root directory `/apps/web`; build command `cd ../.. && npm ci && npm run build`; deploy command `cd ../.. && npm run deploy:web`.
 
-The dashboard build variables `RADAR_API_URL` and `NEXT_PUBLIC_RADAR_API_URL` point to the API Worker URL. The current production build jobs are queued in Cloudflare; no successful production deployment has been confirmed yet. A successful build must still be followed by live health, dashboard/API, CORS, secret-presence, D1 persistence and scheduled-ingestion checks.
+The dashboard build variables `RADAR_API_URL` and `NEXT_PUBLIC_RADAR_API_URL` point to the API Worker URL. Both production Workers have successful Cloudflare Workers Builds deployments. API Worker: `solana-degen-radar`; dashboard Worker: `solana-degen-radar-dashboard`. Deployment success confirms upload and trigger creation, not end-to-end runtime health. Still verify live health, dashboard/API, CORS, secret presence, D1 persistence and scheduled-ingestion outcomes.
 
 ## Deployment order
 
