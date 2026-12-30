@@ -30,6 +30,7 @@ const xml = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, characte
 const usd = (value?: number) => Number.isFinite(Number(value))
   ? new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 8 }).format(Number(value))
   : "—";
+const tokenPrice = (value?: number | null) => value == null || !Number.isFinite(Number(value)) ? "—" : `${Number(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 12 })}`;
 const date = (value?: string) => value && Number.isFinite(Date.parse(value))
   ? new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })
   : "—";
@@ -78,8 +79,8 @@ export function buildPnlCardSvg(card: PnlCardImageData): string {
     '<rect x="72" y="415" width="190" height="44" rx="24" fill="' + accent + '" fill-opacity=".13" stroke="' + accent + '" stroke-opacity=".45"/><text x="167" y="444" fill="' + accent + '" text-anchor="middle" font-family="Arial,sans-serif" font-size="22" font-weight="700">' + xml(roi) + ' ROI</text>',
     '<text x="70" y="500" fill="#9fb1c8" font-family="Arial,sans-serif" font-size="16">MINT</text><text x="70" y="528" fill="#dce7f5" font-family="monospace" font-size="16">' + (mint.length > 48 ? mint.slice(0, 48) + "…" : mint) + '</text>',
     '<rect x="660" y="205" width="450" height="345" rx="20" fill="#ffffff" fill-opacity=".045" stroke="#ffffff" stroke-opacity=".12"/><text x="700" y="250" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16" letter-spacing="2">POSITION BREAKDOWN</text>',
-    '<text x="700" y="294" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">ENTRY PRICE</text><text x="1065" y="294" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(usd(card.buyPriceUsd)) + '</text>',
-    '<text x="700" y="340" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">' + priceLabel + '</text><text x="1065" y="340" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(usd(priceValue)) + '</text>',
+    '<text x="700" y="294" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">ENTRY PRICE</text><text x="1065" y="294" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(tokenPrice(card.buyPriceUsd)) + '</text>',
+    '<text x="700" y="340" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">' + priceLabel + '</text><text x="1065" y="340" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(tokenPrice(priceValue)) + '</text>',
     '<text x="700" y="386" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">CAPITAL DEPLOYED</text><text x="1065" y="386" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(usd(card.investedUsd)) + '</text>',
     '<text x="700" y="432" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">' + valueLabel + '</text><text x="1065" y="432" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(valueText) + '</text>',
     '<text x="700" y="478" fill="#8fa5bf" font-family="Arial,sans-serif" font-size="16">' + quantityLabel + '</text><text x="1065" y="478" fill="#ffffff" text-anchor="end" font-family="Arial,sans-serif" font-size="21" font-weight="700">' + xml(quantity) + '</text>',
