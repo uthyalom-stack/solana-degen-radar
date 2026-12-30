@@ -11,14 +11,10 @@ export interface OperationalErrorInput {
 
 function redactSensitiveText(value: string, maxLength: number): string {
   return value
-    .replace(/(https?:\\/\\/[^\\s"'<>?#]+)\\?[^\\s"'<>#]*/gi, "$1?[redacted]")
-    .replace(/\\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password)\\b(\\s*[:=]\\s*)([^\\s,;]+)/gi, "$1$2[redacted]")
-    .replace(/\\bBearer\\s+[A-Za-z0-9._~+\\/-]+=*/gi, "Bearer [redacted]")
-    .slice(0, maxLength);
-}
-
-/**
- * Persist actionable operational failures without retaining request bodies,
+    .replace(/(https?:\/\/[^\s"'<>?#]+)\?[^\s"'<>#]*/gi, "$1?[redacted]")
+    .replace(/\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password)\b(\s*[:=]\s*)([^\s,;]+)/gi, "$1$2[redacted]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [redacted]")
+    .slice(0, maxLength);ist actionable operational failures without retaining request bodies,
  * authorization headers, or query-string secrets. Logging must never take down
  * the request/job that it is observing.
  */
