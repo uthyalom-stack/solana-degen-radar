@@ -1674,7 +1674,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (path.startsWith("/api/wallets/") && method === "GET") {
       const address = path.split("/")[3]?.trim();
       if (!address) throw new ApiError("Wallet address required");
-      return json(await WalletIntelligenceEngine.getWalletCrossTokenHistory(env.DB, address));
+      const requestedLimit = Number(url.searchParams.get("limit") ?? 25);
+      const requestedOffset = Number(url.searchParams.get("offset") ?? 0);
+      if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100) throw new ApiError("Wallet history limit must be an integer between 1 and 100");
+      if (!Number.isInteger(requestedOffset) || requestedOffset < 0 || requestedOffset > 100000) throw new ApiError("Wallet history offset must be an integer between 0 and 100000");
+      return json(await WalletIntelligenceEngine.getWalletCrossTokenHistory(env.DB, address, { limit: requestedLimit, offset: requestedOffset }));
     }
 
     if (path.startsWith("/api/tokens/") && path.endsWith("/holders") && method === "GET") {

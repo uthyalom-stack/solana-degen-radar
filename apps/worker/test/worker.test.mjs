@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
 import { XAdapter } from "../src/adapters/x.ts";
+import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import {
   assessTokenRisk,
   scoreMomentum,
@@ -251,4 +252,57 @@ test("X adapter skips search while the D1 cooldown window is active", async () =
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test("wallet cross-token history paginates globally and reports retained evidence coverage", async () => {
+  const calls = [];
+  const db = {
+    prepare(sql) {
+      const call = { sql, values: [] };
+      calls.push(call);
+      return {
+        bind(...values) { call.values = values; return this; },
+        async first() {
+          if (call.sql.includes("FROM wallets WHERE")) return { address: "wallet-1" };
+          return { activity_rows: 12, holder_snapshot_rows: 4, creator_launch_rows: 2 };
+        },
+        async all() {
+          if (call.sql.includes("wallet_relationships")) return { results: [] };
+          return { results: [
+            { evidence_id: "a", mint: "mint-a", activity_type: "buy", observed_at: "2026-12-30T08:00:00.000Z", symbol: "AAA", name: "Alpha", price_usd: "0.01", liquidity_usd: "5000", risk_score: 20, launch_outcome: null, outcome_basis: null },
+            { evidence_id: "b", mint: "mint-b", activity_type: "large_holder", observed_at: "2026-12-29T08:00:00.000Z", symbol: "BBB", name: "Beta", price_usd: null, liquidity_usd: null, risk_score: null, launch_outcome: null, outcome_basis: null },
+          ] };
+        },
+      };
+    },
+  };
+  const result = await WalletIntelligenceEngine.getWalletCrossTokenHistory(db, "wallet-1", { limit: 1, offset: 0 });
+  assert.equal(result.tokensInvolved.length, 1);
+  assert.equal(result.tokensInvolved[0].mint, "mint-a");
+  assert.deepEqual(result.pagination, { limit: 1, offset: 0, returned: 1, hasMore: true, nextOffset: 1 });
+  assert.deepEqual(result.coverage, {
+    activityRows: 12, holderSnapshotRows: 4, creatorLaunchRows: 2,
+    note: "Counts describe retained database records, not complete on-chain history. Holder membership is limited to stored top-holder snapshots; missing records must not be interpreted as no activity.",
+  });
+  const historyQuery = calls.find(call => call.sql.includes("SELECT * FROM ("));
+  assert.ok(historyQuery);
+  assert.deepEqual(historyQuery.values, ["wallet-1", "wallet-1", "wallet-1", 2, 0]);
+});
+
+test("wallet cross-token history enforces safe pagination bounds", async () => {
+  const db = {
+    prepare() {
+      return {
+        bind() { return this; },
+        async first() { return null; },
+        async all() { return { results: [] }; },
+      };
+    },
+  };
+  const result = await WalletIntelligenceEngine.getWalletCrossTokenHistory(db, "wallet-2", { limit: 500, offset: -9 });
+  assert.equal(result.pagination.limit, 100);
+  assert.equal(result.pagination.offset, 0);
+  assert.equal(result.pagination.hasMore, false);
+  assert.equal(result.pagination.nextOffset, null);
 });
