@@ -36,6 +36,7 @@ import { PerformanceService } from "./intelligence/performance-service.ts";
 import { EvidenceLedger } from "./intelligence/evidence-ledger.ts";
 import { HistoricalFeatureReconstructionService } from "./intelligence/historical-feature-reconstruction.ts";
 import { AiAnalystService } from "./intelligence/ai-analyst.ts";
+import { KnowledgeBaseService } from "./intelligence/knowledge-base.ts";
 import { backfillWalletTransferHistory } from "./intelligence/wallet-backfill.ts";
 import { LiveSwapService } from "./trading/live-swap-service.ts";
 import type { Env, Pair, SocialAdapter } from "./types.ts";
@@ -1608,6 +1609,21 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     if (path === "/api/research/features/summary" && method === "GET") {
       return json(await HistoricalFeatureReconstructionService.summary(env.DB));
+    }
+
+    if (path === "/api/knowledge" && method === "POST") {
+      if (!authenticateAdminRequest(request, env)) return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      const body = await parseJson<{ title?: string; source?: string; content?: string }>(request);
+      return json(await KnowledgeBaseService.ingest(env.DB, {
+        title: String(body.title || ""), source: String(body.source || ""), content: String(body.content || ""),
+      }), 201);
+    }
+
+    if (path === "/api/knowledge/search" && method === "GET") {
+      if (!authenticateAdminRequest(request, env)) return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      const query = url.searchParams.get("q") || "";
+      const limit = Math.max(1, Math.min(10, Number(url.searchParams.get("limit")) || 5));
+      return json(await KnowledgeBaseService.search(env.DB, query, limit));
     }
 
     if (path === "/api/ai/analyst" && method === "POST") {
