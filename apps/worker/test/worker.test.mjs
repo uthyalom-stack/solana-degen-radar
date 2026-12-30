@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
+import { calculatePaperMarkToMarket } from "../src/paper-trading.ts";
 import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
@@ -148,6 +149,39 @@ test("Formatting helpers format Solana addresses and currency amounts cleanly", 
   assert.equal(formatUsd(15.42), "$15.42");
   assert.equal(formatUsd(0.00001234), "$0.00001234");
   assert.equal(shortenAddress("7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", 4), "7GCi...W2hr");
+});
+
+test("Paper portfolio excludes stale and unknown prices from equity and unrealized PnL", () => {
+  const position = { status: "open", quantity: 100, entry_value_usd: 10 };
+  const nowMs = Date.parse("2026-12-30T12:00:00.000Z");
+  const fresh = calculatePaperMarkToMarket(
+    position,
+    { price_usd: 0.12, observed_at: "2026-12-30T11:59:00.000Z" },
+    nowMs,
+    5 * 60_000,
+  );
+  assert.equal(fresh.priceStatus, "fresh");
+  assert.equal(fresh.currentPriceUsd, 0.12);
+  assert.equal(fresh.currentValueUsd, 12);
+  assert.equal(fresh.unrealizedPnlUsd, 2);
+  assert.equal(fresh.unrealizedPnlPct, 20);
+
+  const stale = calculatePaperMarkToMarket(
+    position,
+    { price_usd: 0.50, observed_at: "2026-12-30T11:00:00.000Z" },
+    nowMs,
+    5 * 60_000,
+  );
+  assert.equal(stale.priceStatus, "stale");
+  assert.equal(stale.currentPriceUsd, null);
+  assert.equal(stale.currentValueUsd, 0);
+  assert.equal(stale.unrealizedPnlUsd, 0);
+
+  const unknown = calculatePaperMarkToMarket(position, {}, nowMs, 5 * 60_000);
+  assert.equal(unknown.priceStatus, "unknown");
+  assert.equal(unknown.currentPriceUsd, null);
+  assert.equal(unknown.currentValueUsd, 0);
+  assert.equal(unknown.unrealizedPnlUsd, 0);
 });
 
 test("Paper trading mark-to-market valuations reflect actual price gains and losses", () => {
