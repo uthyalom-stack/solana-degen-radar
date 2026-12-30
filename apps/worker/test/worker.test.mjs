@@ -513,6 +513,26 @@ test("SPL balance reconciliation ignores malformed rows and unchanged balances",
 });
 
 
+test("Solana RPC exposes JSON-RPC errors returned with HTTP 200", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    error: { code: -32602, message: "Invalid params" },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const rpc = new SolanaRpcClient({
+      SOLANA_RPC_URL: "https://rpc.primary.invalid",
+      SOLANA_RPC_FALLBACK_URL: "https://rpc.fallback.invalid",
+    });
+    const result = await rpc.rpcCallRaw("getTransaction", []);
+    assert.ok(result.error);
+    assert.ok(rpc.getErrors().some(message => message.includes("Invalid params")));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Solana RPC signature history paginates with a continuation cursor and explicit completeness", async () => {
   const originalFetch = globalThis.fetch;
   const cursors = [];
