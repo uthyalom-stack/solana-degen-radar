@@ -22,6 +22,7 @@ import { RugCheckClient } from "./discovery/rugcheck.ts";
 import type { RugCheckReport } from "./discovery/rugcheck.ts";
 import { SolanaRpcClient } from "./discovery/solana-rpc.ts";
 import { recordDiscoveryEvidence, runMultiSourceDiscovery } from "./discovery/multi-source.ts";
+import { runDirectPoolDiscovery } from "./discovery/pool-discovery.ts";
 import { PaperTradingEngine } from "./paper-trading.ts";
 import { WalletIntelligenceEngine } from "./intelligence/wallet-intel.ts";
 import { buildCreatorDossier, getFundingEdgesForWallet, recordCreatorAttribution, resolveAndRecordCreator, traceWalletFunding } from "./intelligence/creator-resolver.ts";
@@ -1586,8 +1587,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (path === "/api/scan" && method === "POST") {
       const market = await runMarketScan(env);
       const advanced = await runMultiSourceDiscovery(env).catch(error => ({ error: String(error) }));
+      const poolDiscovery = await runDirectPoolDiscovery(env).catch(error => ({ error: String(error) }));
       await PerformanceService.recordActivity(env.DB, "default", "market_scan");
-      return json({ ...market, advancedDiscovery: advanced });
+      return json({ ...market, advancedDiscovery: advanced, directPoolDiscovery: poolDiscovery });
     }
 
     if (path === "/api/social/scan" && method === "POST") {
@@ -1602,6 +1604,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     if (path === "/api/research/features/summary" && method === "GET") {
       return json(await HistoricalFeatureReconstructionService.summary(env.DB));
+    }
+
+    if (path === "/api/research/pool-creations" && method === "GET") {
+      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 25));
+      const rows = await env.DB.prepare(
+        "SELECT signature,slot,protocol,instruction_name,pool_address,mint_a,mint_b,observed_at,evidence_json FROM pool_creation_events ORDER BY observed_at DESC LIMIT ?",
+      ).bind(limit).all<any>();
+      return json(rows.results || []);
     }
 
     // 9. Protected social ingest
@@ -2531,6 +2541,7 @@ export default {
         runMarketScan(env),
         runSocialScan(env),
         runMultiSourceDiscovery(env),
+        runDirectPoolDiscovery(env).catch(error => ({ signaturesScanned: 0, transactionsWithPoolEvents: 0, eventsInserted: 0, errors: [String(error)] })),
         HistoricalFeatureReconstructionService.reconstruct(env.DB, { limit: 25 }).catch(error => ({
           featureSetVersion: HistoricalFeatureReconstructionService.featureSetVersion,
           snapshotsProcessed: 0,
