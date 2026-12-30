@@ -7,6 +7,7 @@ import PerformanceWorkspace from "../components/performance-workspace";
 import StreaksWorkspace from "../components/streaks-workspace";
 import PnlWorkspace from "../components/pnl-workspace";
 import XDiscoveryWorkspace from "../components/x-discovery-workspace";
+import { WalletOperationGuard } from "../lib/wallet-operation-guard";
 
 type Token = {
   mint: string;
@@ -382,8 +383,14 @@ export default function Home() {
     wallet?: any;
     tokensInvolved?: any[];
     relationships?: any[];
+    tokenTransfers?: Array<{ mint: string; signature: string; rawDelta: string; decimals: number; uiDelta: number; direction: string; observedAt: string }>;
+    nativeTransfers?: Array<{ signature: string; counterparty: string; lamports: string; direction: string; observedAt: string; lamportsExact: boolean }>;
+    coverage?: { activityRows: number; holderSnapshotRows: number; creatorLaunchRows: number; tokenTransferRows: number; nativeTransferRows: number; note: string };
+    pagination?: { limit: number; offset: number; returned: number; hasMore: boolean; nextOffset: number | null };
   } | null>(null);
   const [walletSearchBusy, setWalletSearchBusy] = useState(false);
+  const [walletBackfillBusy, setWalletBackfillBusy] = useState(false);
+  const [walletBackfillSummary, setWalletBackfillSummary] = useState<any>(null);
   const [creatorAddressQuery, setCreatorAddressQuery] = useState("");
   const [creatorDirectory, setCreatorDirectory] = useState<any[]>([]);
   const [creatorTraceBusy, setCreatorTraceBusy] = useState(false);
@@ -417,7 +424,8 @@ export default function Home() {
   const [txSignature, setTxSignature] = useState<string | null>(null);
   const [txStatus, setTxStatus] = useState<string | null>(null);
   // Generation invalidates asynchronous wallet work after account changes/disconnects.
-  const walletGenerationRef = useRef(0);
+  const walletGuardRef = useRef<WalletOperationGuard | null>(null);
+  if (!walletGuardRef.current) walletGuardRef.current = new WalletOperationGuard();
   const walletProviderRef = useRef<any>(null);
   const walletAccountHandlerRef = useRef<((publicKey: any) => void) | null>(null);
 
@@ -510,10 +518,10 @@ export default function Home() {
       return;
     }
 
-    const generation = ++walletGenerationRef.current;
+    const generation = walletGuardRef.current!.invalidate();
     try {
       const resp = await provider.connect();
-      if (generation !== walletGenerationRef.current) return;
+      if (generation !== walletGuardRef.current!.generation) return;
 
       const previousProvider = walletProviderRef.current;
       const previousHandler = walletAccountHandlerRef.current;
@@ -525,7 +533,7 @@ export default function Home() {
       const addr = resp.publicKey.toString();
       walletProviderRef.current = provider;
       const accountChanged = (publicKey: any) => {
-        const nextGeneration = ++walletGenerationRef.current;
+        const nextGeneration = walletGuardRef.current!.invalidate();
         setLiveQuote(null);
         setTxSignature(null);
         setTxStatus(null);
@@ -557,17 +565,17 @@ export default function Home() {
       setTxStatus(null);
       setPhantomAddress(addr);
       await fetchWalletBalances(addr, generation);
-      if (generation === walletGenerationRef.current) {
+      if (generation === walletGuardRef.current!.generation) {
         setMessage(`Connected Phantom: ${addr.slice(0, 4)}...${addr.slice(-4)}`);
       }
     } catch (e) {
-      if (generation === walletGenerationRef.current) {
+      if (generation === walletGuardRef.current!.generation) {
         setError(e instanceof Error ? e.message : "Failed to connect Phantom wallet");
       }
     }
   }
 
-  async function fetchWalletBalances(addr: string, generation = walletGenerationRef.current) {
+  async function fetchWalletBalances(addr: string, generation = walletGuardRef.current!.generation) {
     setWalletBalancesBusy(true);
     setWalletBalancesNotice("");
     const rpcUrl = customRpcUrl || "https://solana-rpc.publicnode.com";
@@ -593,7 +601,7 @@ export default function Home() {
         rpc("getTokenAccountsByOwner", [addr, { programId: tokenPrograms[0] }, { encoding: "jsonParsed", commitment: "confirmed" }]),
         rpc("getTokenAccountsByOwner", [addr, { programId: tokenPrograms[1] }, { encoding: "jsonParsed", commitment: "confirmed" }]),
       ]);
-      if (generation !== walletGenerationRef.current) return;
+      if (generation !== walletGuardRef.current!.generation) return;
 
       if (solResult.status === "fulfilled" && solResult.value?.value != null) {
         setSolBalance(Number(solResult.value.value) / 1_000_000_000);
@@ -643,16 +651,16 @@ export default function Home() {
         setWalletBalancesNotice("SPL balances loaded, but the SOL balance request failed.");
       }
     } catch (error) {
-      if (generation === walletGenerationRef.current) {
+      if (generation === walletGuardRef.current!.generation) {
         setWalletBalancesNotice(error instanceof Error ? error.message : "Unable to refresh wallet balances.");
       }
     } finally {
-      if (generation === walletGenerationRef.current) setWalletBalancesBusy(false);
+      if (generation === walletGuardRef.current!.generation) setWalletBalancesBusy(false);
     }
   }
 
   function disconnectPhantom() {
-    ++walletGenerationRef.current;
+    walletGuardRef.current!.invalidate();
     const provider = walletProviderRef.current || (window as any).phantom?.solana || (window as any).solana;
     const handler = walletAccountHandlerRef.current;
     if (provider && handler) {
@@ -676,7 +684,7 @@ export default function Home() {
   }
 
   useEffect(() => () => {
-    ++walletGenerationRef.current;
+    walletGuardRef.current!.invalidate();
     const provider = walletProviderRef.current;
     const handler = walletAccountHandlerRef.current;
     if (provider && handler) {
@@ -827,6 +835,26 @@ export default function Home() {
     }
   }
 
+  async function backfillWalletHistory() {
+    const address = targetWallet.trim();
+    if (!address) return;
+    setWalletBackfillBusy(true);
+    setWalletBackfillSummary(null);
+    setError("");
+    try {
+      const result = await apiRequest<any>(`/api/wallets/${address}/backfill`, {
+        method: "POST",
+        body: JSON.stringify({ maxPages: 2, pageSize: 25, maxTransactions: 50 }),
+      });
+      setWalletBackfillSummary(result);
+      await searchWalletHistory();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Wallet history backfill failed");
+    } finally {
+      setWalletBackfillBusy(false);
+    }
+  }
+
   async function searchCreator(addressOverride?: string) {
     const target = (addressOverride || creatorAddressQuery).trim();
     if (!target) return;
@@ -897,7 +925,8 @@ export default function Home() {
   async function executeDirectSwap() {
     if (!phantomAddress || !liveQuote || !liveSwapMint) return;
     const signerAddress = phantomAddress;
-    const operationGeneration = walletGenerationRef.current;
+    const signerOperation = walletGuardRef.current!.captureSigner(signerAddress);
+    const operationGeneration = signerOperation.generation;
     const quote = liveQuote;
     const inputAmount = Number(liveSwapAmount);
     const operationSlippageBps = slippageToleranceBps;
@@ -908,6 +937,7 @@ export default function Home() {
       return;
     }
 
+    if (!walletGuardRef.current!.beginSigning()) return;
     setSwapExecuting(true);
     setError("");
     setMessage("Preparing swap transaction...");
@@ -929,9 +959,8 @@ export default function Home() {
 
       // Re-check the signer immediately before opening Phantom's signing prompt.
       if (
-        operationGeneration !== walletGenerationRef.current ||
         !walletProviderRef.current ||
-        walletProviderRef.current.publicKey?.toString() !== signerAddress
+        !walletGuardRef.current!.isSignerCurrent(signerOperation, walletProviderRef.current.publicKey?.toString())
       ) {
         throw new Error("Phantom account changed before signing. The transaction was not submitted; request a fresh quote.");
       }
@@ -939,7 +968,7 @@ export default function Home() {
       setMessage("Please approve the swap transaction in your Phantom wallet...");
       const { signature } = await provider.signAndSendTransaction(transaction);
 
-      if (operationGeneration === walletGenerationRef.current) {
+      if (operationGeneration === walletGuardRef.current!.generation) {
         setTxSignature(signature);
         setTxStatus("confirming");
         setMessage(`Transaction broadcast! Signature: ${signature.slice(0, 8)}... Tracking on-chain confirmation...`);
@@ -970,7 +999,7 @@ export default function Home() {
         await new Promise(r => setTimeout(r, 2000));
         const statusRes = await apiRequest<any>(`/api/swap/status/${signature}`);
         if (statusRes.status === "confirmed") {
-          if (operationGeneration === walletGenerationRef.current) {
+          if (operationGeneration === walletGuardRef.current!.generation) {
             setTxStatus("confirmed");
             setMessage(`Swap confirmed on-chain. View on Solscan: https://solscan.io/tx/${signature}`);
             await fetchWalletBalances(signerAddress, operationGeneration);
@@ -978,7 +1007,7 @@ export default function Home() {
           break;
         }
         if (statusRes.status === "failed") {
-          if (operationGeneration === walletGenerationRef.current) {
+          if (operationGeneration === walletGuardRef.current!.generation) {
             setTxStatus("failed");
             setError(`Swap transaction failed on-chain: ${JSON.stringify(statusRes.err)}`);
           }
@@ -986,11 +1015,12 @@ export default function Home() {
         }
       }
     } catch (e) {
-      if (operationGeneration === walletGenerationRef.current) {
+      if (operationGeneration === walletGuardRef.current!.generation) {
         setError(e instanceof Error ? e.message : "Swap transaction failed");
         setTxStatus("failed");
       }
     } finally {
+      walletGuardRef.current!.endSigning();
       setSwapExecuting(false);
     }
   }
@@ -1052,15 +1082,17 @@ export default function Home() {
   const backtestAvailableSnapshots = Number(latestBacktestSummary.availableDatasetSnapshotCount || 0);
   const backtestMissingSignals = Number(latestBacktestSummary.snapshotsMissingRequiredSignals || 0);
   const backtestWasTruncated = Number(latestBacktestSummary.datasetTruncated || 0) > 0;
+  const backtestUsesOhlcv = Number(latestBacktestSummary.datasetSourceIsOhlcv || 0) > 0;
+  const backtestUsesMixed = Number(latestBacktestSummary.datasetSourceIsMixed || 0) > 0;
   const backtestCoverageLabel = !backtestRuns.length
     ? "Not yet run"
     : backtestSnapshotCount > 0
-      ? (backtestWasTruncated ? "Truncated dataset" : backtestSnapshotCount.toLocaleString() + " snapshots")
+      ? (backtestWasTruncated ? "Truncated dataset" : backtestSnapshotCount.toLocaleString() + " observations")
       : "Legacy coverage unreported";
   const backtestCoverageDetail = !backtestRuns.length
     ? "No historical replay has been saved"
     : backtestSnapshotCount > 0
-      ? backtestAvailableSnapshots.toLocaleString() + " deduplicated observations available · " + backtestMissingSignals.toLocaleString() + " missing required signals · price-snapshot replay only"
+      ? backtestAvailableSnapshots.toLocaleString() + " deduplicated observations available · " + backtestMissingSignals.toLocaleString() + " missing required signals · " + (backtestUsesMixed ? "mixed hourly OHLCV + snapshots; candle momentum proxy" : backtestUsesOhlcv ? "hourly OHLCV with derived momentum proxy" : "price-snapshot replay")
       : "Older run has no persisted dataset coverage diagnostics";
 
   const workspaceMeta: Record<string, { eyebrow: string; title: string; description: string; metrics: Array<{ label: string; value: string; detail: string }> }> = {
@@ -1135,7 +1167,7 @@ export default function Home() {
       { label: "Critical", value: String(alerts.filter(a => a.severity === "critical").length), detail: "Highest severity" },
       { label: "Warnings", value: String(alerts.filter(a => a.severity === "warning").length), detail: "Require review" },
     ] },
-    backtesting: { eyebrow: "ANALYTICS / VALIDATION", title: "Strategy research lab", description: "These are chronological price-snapshot replays, not execution-grade backtests or forecasts. Missing signals and incomplete market/route history can materially change results.", metrics: [
+    backtesting: { eyebrow: "ANALYTICS / VALIDATION", title: "Strategy research lab", description: "These are chronological historical-data replays, not execution-grade backtests or forecasts. Hourly OHLCV runs use a derived past-only momentum proxy. Missing signals and incomplete liquidity/route/fill history can materially change results.", metrics: [
       { label: "Backtest runs", value: String(backtestRuns.length), detail: "Stored strategy runs" },
       { label: "Historical trades", value: String(backtestRuns.reduce((n, r) => n + Number(r.total_trades || 0), 0)), detail: "Across returned runs" },
       { label: "Data coverage", value: backtestCoverageLabel, detail: backtestCoverageDetail },
@@ -1255,6 +1287,11 @@ export default function Home() {
             </div>
           ))}
         </nav>
+
+        <a href="/analyst" className="nav-item" style={{ textDecoration: "none" }} title="AI Analyst">
+          <span className="nav-icon">✦</span>
+          {!sidebarCollapsed && <span>AI Analyst</span>}
+        </a>
 
         {!sidebarCollapsed && (
           <div className="sidebar-footer">
@@ -1838,7 +1875,22 @@ export default function Home() {
               <button className="button primary" disabled={walletSearchBusy || !targetWallet.trim()} onClick={searchWalletHistory}>
                 {walletSearchBusy ? "Investigating..." : "Investigate Wallet"}
               </button>
+              <button className="button outline" disabled={walletBackfillBusy || walletSearchBusy || !targetWallet.trim()} onClick={backfillWalletHistory}>
+                {walletBackfillBusy ? "Reconstructing…" : "Backfill On-Chain History"}
+              </button>
             </div>
+
+            {walletBackfillSummary && (
+              <div className="callout" style={{ marginTop: 12 }}>
+                <strong>{walletBackfillSummary.complete ? "History page completed" : "Partial history reconstruction"}</strong>
+                <div className="muted small">
+                  {walletBackfillSummary.signaturesScanned || 0} signatures · {walletBackfillSummary.transactionsParsed || 0} parsed transactions ·
+                  {walletBackfillSummary.tokenObservationsInserted || 0} SPL balance deltas · {walletBackfillSummary.nativeObservationsInserted || 0} SOL transfers
+                </div>
+                {walletBackfillSummary.nextBefore && <div className="muted tiny">Continue from signature: {walletBackfillSummary.nextBefore}</div>}
+                <div className="muted tiny">SPL deltas are net wallet+mint balance changes, not proof of buys, sells or common ownership.</div>
+              </div>
+            )}
 
             {walletHistoryData && (
               <div>
@@ -1859,6 +1911,37 @@ export default function Home() {
                   </div>
                 </div>
 
+                {walletHistoryData.coverage && (
+                  <div className="callout" style={{ marginTop: 14, marginBottom: 14 }}>
+                    <strong>Evidence coverage</strong>
+                    <div className="muted small">
+                      {walletHistoryData.coverage.activityRows} activity rows · {walletHistoryData.coverage.holderSnapshotRows} holder snapshots · {walletHistoryData.coverage.creatorLaunchRows} creator launches · {walletHistoryData.coverage.tokenTransferRows} SPL deltas · {walletHistoryData.coverage.nativeTransferRows} SOL transfers
+                    </div>
+                    <div className="muted tiny">{walletHistoryData.coverage.note}</div>
+                  </div>
+                )}
+                {(walletHistoryData.tokenTransfers?.length || walletHistoryData.nativeTransfers?.length) ? (
+                  <div className="grid-2" style={{ marginTop: 14, marginBottom: 14 }}>
+                    <div className="card">
+                      <h4>Recent SPL Balance Changes</h4>
+                      {(walletHistoryData.tokenTransfers || []).slice(0, 10).map((transfer, index) => (
+                        <div key={transfer.signature + transfer.mint + index} className="list-row">
+                          <span>{transfer.direction === "inflow" ? "Inflow" : "Outflow"} · {transfer.uiDelta.toFixed(4)}</span>
+                          <span className="muted tiny">{transfer.mint.slice(0, 6)}… · {new Date(transfer.observedAt).toLocaleString()}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="card">
+                      <h4>Recent Native SOL Transfers</h4>
+                      {(walletHistoryData.nativeTransfers || []).slice(0, 10).map((transfer, index) => (
+                        <div key={transfer.signature + transfer.counterparty + index} className="list-row">
+                          <span>{transfer.direction === "inflow" ? "Inflow" : "Outflow"} · {(Number(transfer.lamports) / 1_000_000_000).toFixed(4)} SOL</span>
+                          <span className="muted tiny">{transfer.counterparty.slice(0, 6)}… · {transfer.lamportsExact ? "exact raw amount" : "RPC number precision limited"}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
                 <h4>Involved Tokens & Historical Outcomes</h4>
                 <div className="table-wrap">
                   <table>

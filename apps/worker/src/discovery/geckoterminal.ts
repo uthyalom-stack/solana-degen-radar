@@ -61,6 +61,15 @@ const numberOrNull = (value: unknown): number | null => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 
+export type GeckoOhlcvCandle = {
+  timestamp: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volumeUsd: number;
+};
+
 export class GeckoTerminalClient {
   private baseUrl: string;
 
@@ -141,6 +150,37 @@ export class GeckoTerminalClient {
     return data.data
       .map(pool => this.toCandidate(pool, "geckoterminal_trending"))
       .filter((pool): pool is GeckoPoolCandidate => Boolean(pool));
+  }
+
+  async getPoolOhlcv(
+    poolAddress: string,
+    options: { timeframe?: "minute" | "hour" | "day"; aggregate?: 1 | 5 | 15 | 4 | 12; limit?: number; beforeTimestamp?: number; tokenMint?: string } = {},
+  ): Promise<GeckoOhlcvCandle[]> {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(poolAddress)) throw new Error("Invalid Solana pool address");
+    const timeframe = options.timeframe ?? "hour";
+    const allowedAggregates = timeframe === "minute" ? [1, 5, 15] : timeframe === "hour" ? [1, 4, 12] : [1];
+    const aggregate = options.aggregate ?? 1;
+    if (!allowedAggregates.includes(aggregate)) throw new Error("Unsupported GeckoTerminal OHLCV aggregation");
+    const limit = Math.max(1, Math.min(1000, Math.floor(options.limit ?? 250)));
+    const params = new URLSearchParams({
+      aggregate: String(aggregate),
+      limit: String(limit),
+      currency: "usd",
+    });
+    if (options.beforeTimestamp != null && Number.isFinite(options.beforeTimestamp)) params.set("before_timestamp", String(Math.floor(options.beforeTimestamp)));
+    if (options.tokenMint && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(options.tokenMint)) params.set("token", options.tokenMint);
+    const { data, status, errorText } = await this.get<{
+      data?: { attributes?: { ohlcv_list?: unknown[][] } };
+    }>(`/networks/solana/pools/${encodeURIComponent(poolAddress)}/ohlcv/${timeframe}?${params.toString()}`);
+    if (status !== 200 || !Array.isArray(data?.data?.attributes?.ohlcv_list)) {
+      throw new Error(`GeckoTerminal OHLCV HTTP ${status}: ${errorText || "no candle payload"}`);
+    }
+    return data.data.attributes.ohlcv_list.flatMap(row => {
+      if (!Array.isArray(row) || row.length < 6) return [];
+      const [timestamp, open, high, low, close, volumeUsd] = row.map(Number);
+      if (![timestamp, open, high, low, close, volumeUsd].every(Number.isFinite) || timestamp <= 0 || low < 0 || high < low || open < 0 || close < 0 || volumeUsd < 0) return [];
+      return [{ timestamp, open, high, low, close, volumeUsd }];
+    });
   }
 
   async checkHealth(): Promise<ProviderHealth> {

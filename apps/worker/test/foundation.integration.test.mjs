@@ -16,6 +16,11 @@ import { HistoricalFeatureReconstructionService } from "../src/intelligence/hist
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { BacktestService } from "../src/intelligence/backtest-service.ts";
 import { getProviderConfigurationStatus } from "../src/provider-configuration.ts";
+import { runDirectPoolDiscovery } from "../src/discovery/pool-discovery.ts";
+import { collectPoolOhlcv } from "../src/discovery/market-history.ts";
+import { AiAnalystService } from "../src/intelligence/ai-analyst.ts";
+import { backfillWalletTransferHistory } from "../src/intelligence/wallet-backfill.ts";
+import { KnowledgeBaseService } from "../src/intelligence/knowledge-base.ts";
 
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -1356,4 +1361,455 @@ test("wallet history uses exact holder membership and point-in-time market and r
   assert.equal(history.tokensInvolved[0].riskScore, 20, "future risk assessments must not leak into an earlier wallet observation");
   assert.equal(history.tokensInvolved[0].isRuggedOrCollapsed, false, "low liquidity alone is not proof of a rug or collapse");
   assert.equal(history.coverage.holderSnapshotRows, 0);
+});
+
+
+test("direct pool scan catches up signature pages between a saved head and the prior cursor", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    let result = null;
+    if (request.method === "getSignaturesForAddress") {
+      const [programId, config] = request.params;
+      if (programId === raydium) {
+        if (!config.until) result = [{ signature: "base-head", slot: 1, blockTime: 1798700000, err: null }];
+        else if (!config.before && config.until === "base-head") result = [{ signature: "new-head", slot: 3, blockTime: 1798703600, err: null }];
+        else if (config.before === "new-head") result = [{ signature: "middle", slot: 2, blockTime: 1798701800, err: null }];
+        else if (config.before === "middle") result = [{ signature: "base-head", slot: 1, blockTime: 1798700000, err: null }];
+      }
+    } else if (request.method === "getTransaction") {
+      result = {
+        slot: 1, blockTime: 1798700000,
+        transaction: { message: { accountKeys: [], instructions: [] } },
+        meta: { innerInstructions: [], preTokenBalances: [], postTokenBalances: [] },
+      };
+    }
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, SOLANA_RPC_URL: "https://rpc.test" };
+    await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const catchupOne = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const catchupTwo = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const final = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const cursor = await db.prepare("SELECT latest_signature,pending_before,pending_until FROM pool_creation_scan_cursors WHERE program_id=?").bind(raydium).first();
+    assert.equal(catchupOne.programsWithPendingCatchup, 1);
+    assert.equal(catchupTwo.programsWithPendingCatchup, 0);
+    assert.equal(final.signaturesScanned, 0);
+    assert.equal(cursor.latest_signature, "new-head");
+    assert.equal(cursor.pending_before, null);
+    assert.equal(cursor.pending_until, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("direct pool scan retries unavailable transactions before advancing a program cursor", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  const clmm = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+  let raydiumTransactionAttempts = 0;
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    let result;
+    if (request.method === "getSignaturesForAddress") {
+      const programId = request.params[0];
+      result = request.params[1]?.until ? [] : [{
+        signature: programId === raydium ? "retry-ray-signature" : programId === meteora ? "retry-meteora-signature" : "retry-clmm-signature",
+        slot: 123, blockTime: 1798700000, err: null,
+      }];
+    } else if (request.method === "getTransaction") {
+      const signature = request.params[0];
+      if (signature === "retry-ray-signature") {
+        raydiumTransactionAttempts++;
+        if (raydiumTransactionAttempts < 3) result = null;
+        else result = {
+          slot: 123, blockTime: 1798700000,
+          transaction: { message: { accountKeys: [], instructions: [{
+            programId: raydium, data: "CJorg9T28PZ", accounts: ["creator", "config", "authority", "ray-pool", "mint-x", "mint-y"],
+          }] } }, meta: { innerInstructions: [], preTokenBalances: [], postTokenBalances: [] },
+        };
+      } else result = {
+        slot: 123, blockTime: 1798700000,
+        transaction: { message: { accountKeys: [], instructions: [{
+          programId: signature === "retry-meteora-signature" ? meteora : clmm,
+          data: signature === "retry-meteora-signature" ? "8dRo4Fj8tuq" : "g4xRkfehbgF",
+          accounts: signature === "retry-meteora-signature" ? ["pool", "bitmap", "mint-a", "mint-b"] : ["creator", "config", "clmm-pool", "mint-0", "mint-1"],
+        }] } }, meta: { innerInstructions: [], preTokenBalances: [], postTokenBalances: [] },
+      };
+    } else result = null;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, SOLANA_RPC_URL: "https://rpc.test" };
+    const first = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const second = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const third = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const failure = await db.prepare("SELECT attempt_count,status FROM pool_creation_scan_failures WHERE signature='retry-ray-signature'").first();
+    const rayCursor = await db.prepare("SELECT latest_signature FROM pool_creation_scan_cursors WHERE program_id=?").bind(raydium).first();
+    assert.equal(first.programsWithPendingCatchup, 1);
+    assert.equal(second.programsWithPendingCatchup, 1);
+    assert.equal(third.eventsInserted, 1);
+    assert.equal(failure.attempt_count, 2);
+    assert.equal(failure.status, "resolved");
+    assert.equal(rayCursor.latest_signature, "retry-ray-signature");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("direct pool scan records and skips permanently unavailable transactions after bounded retries", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    const result = request.method === "getSignaturesForAddress"
+      ? request.params[0] === raydium && !request.params[1]?.until
+        ? [{ signature: "permanently-unavailable-signature", slot: 1, blockTime: 1798700000, err: null }]
+        : []
+      : null;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, SOLANA_RPC_URL: "https://rpc.test" };
+    const first = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const second = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const third = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const failure = await db.prepare("SELECT attempt_count,status FROM pool_creation_scan_failures WHERE signature='permanently-unavailable-signature'").first();
+    const cursor = await db.prepare("SELECT latest_signature FROM pool_creation_scan_cursors WHERE program_id=?").bind(raydium).first();
+    assert.equal(first.programsWithPendingCatchup, 1);
+    assert.equal(second.programsWithPendingCatchup, 1);
+    assert.equal(third.programsWithPendingCatchup, 0);
+    assert.equal(failure.attempt_count, 3);
+    assert.equal(failure.status, "skipped_unavailable");
+    assert.equal(cursor.latest_signature, "permanently-unavailable-signature");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("direct pool discovery persists Raydium CPMM, Raydium CLMM and Meteora DLMM evidence idempotently", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  const clmm = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    let result;
+    if (request.method === "getSignaturesForAddress") {
+      const programId = request.params[0];
+      result = request.params[1]?.until ? [] : [{
+        signature: programId === raydium ? "ray-signature" : programId === meteora ? "meteora-signature" : "clmm-signature",
+        slot: 123, blockTime: 1798700000, err: null,
+      }];
+    } else if (request.method === "getTransaction") {
+      const signature = request.params[0];
+      const programId = signature === "ray-signature" ? raydium : signature === "meteora-signature" ? meteora : clmm;
+      const data = signature === "ray-signature" ? "CJorg9T28PZ" : signature === "meteora-signature" ? "8dRo4Fj8tuq" : "g4xRkfehbgF";
+      const accounts = signature === "ray-signature"
+        ? ["creator", "config", "authority", "ray-pool", "mint-x", "mint-y"]
+        : signature === "meteora-signature"
+          ? ["dlmm-pool", "bitmap", "mint-a", "mint-b"]
+          : ["creator", "config", "clmm-pool", "mint-0", "mint-1"];
+      result = {
+        slot: 123, blockTime: 1798700000,
+        transaction: { message: { accountKeys: [], instructions: [{ programId, data, accounts }] } },
+        meta: { innerInstructions: [], preTokenBalances: [], postTokenBalances: [] },
+      };
+    } else result = null;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, SOLANA_RPC_URL: "https://rpc.test" };
+    const first = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const second = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const rows = await db.prepare("SELECT protocol,pool_address,mint_a,mint_b FROM pool_creation_events ORDER BY protocol").all();
+    const cursors = await db.prepare("SELECT COUNT(*) AS count FROM pool_creation_scan_cursors").first();
+    assert.equal(first.eventsInserted, 3);
+    assert.equal(first.signaturesScanned, 3);
+    assert.equal(second.eventsInserted, 0, "incremental cursor prevents rescanning the same head signatures");
+    assert.equal(rows.results.length, 3);
+    assert.deepEqual(rows.results.map(row => row.protocol), ["meteora_dlmm", "raydium_clmm", "raydium_cpmm"]);
+    assert.equal(cursors.count, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("OHLCV collector stores hourly candles idempotently with source and pool identity", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  await insertToken(db, MINT);
+  await insertSnapshot(db, MINT, "2026-12-30T06:00:00.000Z", 0.01, 15000, { pairAddress: "So11111111111111111111111111111111111111112" });
+  globalThis.fetch = async (input) => {
+    assert.match(String(input), /\/ohlcv\/hour\?/);
+    return new Response(JSON.stringify({
+      data: { attributes: { ohlcv_list: [
+        [1798700000, 0.01, 0.02, 0.009, 0.018, 12000],
+        [1798703600, 0.018, 0.021, 0.015, 0.02, 18000],
+      ] } },
+    }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, GECKOTERMINAL_API_URL: "https://gecko.test/api/v2" };
+    const first = await collectPoolOhlcv(env, { poolLimit: 1, candleLimit: 10 });
+    const second = await collectPoolOhlcv(env, { poolLimit: 1, candleLimit: 10 });
+    const rows = await db.prepare("SELECT * FROM pool_ohlcv_candles WHERE mint=? ORDER BY candle_at").bind(MINT).all();
+    assert.equal(first.candlesFetched, 2);
+    assert.equal(first.candlesInserted, 2);
+    assert.equal(second.candlesFetched, 2);
+    assert.equal(second.candlesInserted, 0);
+    assert.equal(rows.results.length, 2);
+    assert.ok(rows.results.every(row => row.provider === "geckoterminal" && row.timeframe === "hour" && row.aggregate === 1));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("AI Analyst returns evidence-only context without a key and grounds configured model prompts", async () => {
+  const db = createDatabase();
+  await insertToken(db, MINT, { symbol: "RADAR" });
+  const recorded = await EvidenceLedger.record(db, {
+    entityType: "token", entityId: MINT, evidenceFamily: "market",
+    evidenceType: "unit_test_market_observation", provider: "test-fixture",
+    sourceRecordId: "fixture:market:1", observedAt: "2026-12-30T06:00:00.000Z",
+    payload: { priceUsd: 0.0123, liquidityUsd: 15000 },
+    schemaVersion: "1", parserVersion: "1", qualityStatus: "observed",
+    confidenceClass: "confirmed", confidenceReason: "Deterministic test fixture",
+    idempotencyKey: "ai-analyst-fixture-1",
+  });
+  await KnowledgeBaseService.ingest(db, {
+    title: "Evidence interpretation", source: "local-research:evidence-interpretation",
+    content: "A shared funder is evidence of a transaction path but does not prove common beneficial ownership. Record uncertainty and corroborating evidence.",
+  });
+  const baseEnv = { DB: db };
+  const notConfigured = await AiAnalystService.answer(baseEnv, {
+    question: "Summarise the observed market evidence and what is still unknown.", mint: MINT,
+  });
+  assert.equal(notConfigured.status, "not_configured");
+  assert.equal(notConfigured.context.evidenceCount, 1);
+  assert.equal(notConfigured.context.evidence[0].id, recorded.id);
+  assert.ok(notConfigured.context.knowledgeMatches.length > 0);
+
+  const originalFetch = globalThis.fetch;
+  let modelRequest;
+  globalThis.fetch = async (_input, init) => {
+    modelRequest = JSON.parse(init.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: "Observed price evidence is [fixture]. Liquidity remains a snapshot, not executable depth." } }] }), { status: 200 });
+  };
+  try {
+    const answer = await AiAnalystService.answer({
+      DB: db, AI_BASE_URL: "https://model.test/v1", AI_API_KEY: "test-key", AI_MODEL: "open-model",
+    }, { question: "Explain the evidence.", mint: MINT });
+    assert.equal(answer.status, "answered");
+    assert.match(answer.answer, /Observed price evidence/);
+    assert.equal(answer.context.evidenceReferences[0].id, recorded.id);
+    assert.ok(answer.context.knowledgeMatches.length > 0);
+    assert.equal(modelRequest.model, "open-model");
+    assert.match(modelRequest.messages[1].content, new RegExp(recorded.id));
+    assert.match(modelRequest.messages[0].content, /total loss\/no exit/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("wallet transfer backfill persists exact SPL deltas and native lamports with partial-history coverage", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  await insertToken(db, MINT);
+  const hugeLamports = "9007199254740993123";
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    let result;
+    if (request.method === "getSignaturesForAddress") {
+      result = [{ signature: "wallet-backfill-signature", slot: 321, blockTime: 1798700000, err: null }];
+    } else if (request.method === "getTransaction") {
+      result = {
+        slot: 321, blockTime: 1798700000,
+        transaction: { message: { accountKeys: [], instructions: [{
+          program: "system", programId: "11111111111111111111111111111111", accounts: [],
+          parsed: { type: "transfer", info: { source: WALLET, destination: "11111111111111111111111111111111", lamports: hugeLamports } },
+        }] } },
+        meta: {
+          innerInstructions: [],
+          preTokenBalances: [{ accountIndex: 1, mint: MINT, owner: WALLET, uiTokenAmount: { amount: "1000", decimals: 2 } }],
+          postTokenBalances: [{ accountIndex: 1, mint: MINT, owner: WALLET, uiTokenAmount: { amount: "750", decimals: 2 } }],
+        },
+      };
+    } else result = null;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }), { status: 200 });
+  };
+  try {
+    const result = await backfillWalletTransferHistory({ DB: db, SOLANA_RPC_URL: "https://rpc.test" }, WALLET, {
+      maxPages: 2, pageSize: 10, maxTransactions: 10,
+    });
+    assert.equal(result.complete, true);
+    assert.equal(result.tokenObservationsInserted, 1);
+    assert.equal(result.nativeObservationsInserted, 1);
+    assert.equal(result.walletActivitiesInserted, 1);
+    const tokenRows = await db.prepare("SELECT raw_delta,decimals,direction FROM wallet_token_transfer_observations WHERE wallet_address=?").bind(WALLET).all();
+    assert.deepEqual(tokenRows.results, [{ raw_delta: "-250", decimals: 2, direction: "outflow" }]);
+    const nativeRows = await db.prepare("SELECT lamports,direction FROM wallet_native_transfer_observations WHERE wallet_address=?").bind(WALLET).all();
+    assert.deepEqual(nativeRows.results, [{ lamports: hugeLamports, direction: "outflow" }]);
+    const activity = await db.prepare("SELECT activity_type,amount_tokens FROM wallet_activities WHERE wallet_address=? AND mint=?").bind(WALLET, MINT).first();
+    assert.equal(activity.activity_type, "transfer_out");
+    assert.equal(activity.amount_tokens, -2.5);
+    const walletHistory = await WalletIntelligenceEngine.getWalletCrossTokenHistory(db, WALLET);
+    assert.equal(walletHistory.tokenTransfers.length, 1);
+    assert.equal(walletHistory.nativeTransfers.length, 1);
+    assert.equal(walletHistory.coverage.tokenTransferRows, 1);
+    assert.equal(walletHistory.coverage.nativeTransferRows, 1);
+    assert.equal(walletHistory.nativeTransfers[0].lamportsExact, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("knowledge base chunks documents, deduplicates source versions and retrieves relevant passages locally", async () => {
+  const db = createDatabase();
+  const content = [
+    "Creator funding graphs are evidence of transaction paths, not proof of common beneficial ownership.",
+    "A shared funder may be an exchange, service provider, market maker or intermediary.",
+    "Wallet clusters require multiple independent evidence families and chronological validation.",
+    "Liquidity depth and failed exits matter more than headline market capitalization.",
+  ].join("\n\n").repeat(18);
+  const first = await KnowledgeBaseService.ingest(db, {
+    title: "Wallet and creator evidence methodology", source: "local-research:wallet-methods", content,
+  });
+  const duplicate = await KnowledgeBaseService.ingest(db, {
+    title: "Wallet and creator evidence methodology", source: "local-research:wallet-methods", content,
+  });
+  const results = await KnowledgeBaseService.search(db, "creator funding beneficial ownership wallet cluster", 5);
+  assert.equal(first.inserted, true);
+  assert.ok(first.chunkCount > 1);
+  assert.equal(duplicate.inserted, false);
+  assert.equal(duplicate.documentId, first.documentId);
+  const otherSource = await KnowledgeBaseService.ingest(db, {
+    title: "Same content, different source", source: "local-research:second-source", content,
+  });
+  assert.equal(otherSource.inserted, true);
+  assert.notEqual(otherSource.documentId, first.documentId, "identical content from distinct sources must not collide");
+  assert.ok(results.candidatesScanned > 1);
+  assert.ok(results.matches.length > 0);
+  assert.ok(results.matches[0].content.toLowerCase().includes("creator") || results.matches[0].content.toLowerCase().includes("wallet"));
+  assert.equal(results.retrievalMode, "lexical");
+});
+
+
+test("backtest combines OHLCV and snapshot histories per mint without duplicating a token", async () => {
+  const db = createDatabase();
+  const otherMint = "SnapshotOnlyMint111111111111111111111111111";
+  await insertToken(db, MINT, { symbol: "CANDLE" });
+  await insertToken(db, otherMint, { symbol: "SNAP" });
+  for (let index = 0; index < 2; index++) {
+    const at = `2026-12-30T0${index + 1}:00:00.000Z`;
+    await db.prepare(
+      `INSERT INTO pool_ohlcv_candles
+       (id,mint,pool_address,timeframe,aggregate,candle_at,open_usd,high_usd,low_usd,close_usd,volume_usd,provider,raw_json,observed_at)
+       VALUES (?,?,?,'hour',1,?,?,?,?,?,?,'geckoterminal','{}',?)`,
+    ).bind(`mixed-candle-${index}`, MINT, "PoolAddress1111111111111111111111111111111",
+      at, 0.01, 0.012, 0.009, 0.011 + index * 0.001, 1000 + index * 500, "2026-12-30T03:00:00.000Z").run();
+  }
+  await insertSnapshot(db, MINT, "2026-12-30T02:00:00.000Z", 0.5, 9000, { momentum: 90 });
+  await insertSnapshot(db, otherMint, "2026-12-30T01:00:00.000Z", 0.02, 12000, { momentum: 80 });
+  await insertSnapshot(db, otherMint, "2026-12-30T02:00:00.000Z", 0.03, 14000, { momentum: 85 });
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json) VALUES (?,?,?,?,?,?,?,?)",
+  ).bind("mixed-risk-candle", MINT, "2026-12-30T00:00:00.000Z", 20, "low", "[]", "[]", "{}").run();
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json) VALUES (?,?,?,?,?,?,?,?)",
+  ).bind("mixed-risk-snapshot", otherMint, "2026-12-30T00:00:00.000Z", 20, "low", "[]", "[]", "{}").run();
+
+  const result = await BacktestService.executeBacktest(db, {
+    name: "Mixed replay", minMomentum: 0, maxRiskScore: 50,
+    takeProfitPct: 500, stopLossPct: -90, maxHoldingHours: 48,
+    tradeSizeUsd: 100, initialCapitalUsd: 1000, slippageBps: 50, feeBps: 10,
+  });
+  assert.equal(result.summary.datasetSourceIsOhlcv, 1);
+  assert.equal(result.summary.datasetSourceIsMixed, 1);
+  assert.equal(result.summary.datasetSnapshotCount, 4, "tracked candle mints must not be duplicated from snapshots");
+  assert.equal(result.summary.availableDatasetSnapshotCount, 4);
+});
+
+test("backtest uses hourly OHLCV candles with past-only derived momentum and point-in-time risk", async () => {
+  const db = createDatabase();
+  await insertToken(db, MINT, { symbol: "CANDLE" });
+  const candleTimes = [
+    "2026-12-30T01:00:00.000Z",
+    "2026-12-30T02:00:00.000Z",
+    "2026-12-30T03:00:00.000Z",
+    "2026-12-30T04:00:00.000Z",
+  ];
+  const closes = [0.01, 0.012, 0.015, 0.018];
+  for (let index = 0; index < candleTimes.length; index++) {
+    await db.prepare(
+      `INSERT INTO pool_ohlcv_candles
+       (id,mint,pool_address,timeframe,aggregate,candle_at,open_usd,high_usd,low_usd,close_usd,volume_usd,provider,raw_json,observed_at)
+       VALUES (?,?,?,'hour',1,?,?,?,?,?,?,'geckoterminal','{}',?)`,
+    ).bind(
+      `candle-${index}`, MINT, "PoolAddress1111111111111111111111111111111",
+      candleTimes[index], closes[index] * 0.98, closes[index] * 1.02, closes[index] * 0.97,
+      closes[index], 1000 * (index + 1), "2026-12-30T05:00:00.000Z",
+    ).run();
+  }
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json) VALUES (?,?,?,?,?,?,?,?)",
+  ).bind("candle-risk-before", MINT, "2026-12-30T00:30:00.000Z", 20, "low", "[]", "[]", "{}").run();
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json) VALUES (?,?,?,?,?,?,?,?)",
+  ).bind("candle-risk-after", MINT, "2026-12-30T05:00:00.000Z", 95, "high", "[]", "[]", "{}").run();
+
+  const result = await BacktestService.executeBacktest(db, {
+    name: "OHLCV replay", minMomentum: 0, maxRiskScore: 50,
+    takeProfitPct: 500, stopLossPct: -90, maxHoldingHours: 48,
+    tradeSizeUsd: 100, initialCapitalUsd: 1000, slippageBps: 50, feeBps: 10,
+  });
+  assert.equal(result.summary.datasetSourceIsOhlcv, 1);
+  assert.equal(result.summary.momentumUsesDerivedCandleProxy, 1);
+  assert.equal(result.summary.datasetSnapshotCount, 4);
+  assert.equal(result.summary.snapshotsMissingRequiredSignals, 1, "first candle has no past-only momentum history");
+  assert.ok(result.totalTrades > 0);
+});
+
+
+test("OHLCV backfill cursor advances into older candles and marks completion", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  await insertToken(db, MINT);
+  await insertSnapshot(db, MINT, "2026-12-30T06:00:00.000Z", 0.01, 15000, { pairAddress: "So11111111111111111111111111111111111111112" });
+  const requests = [];
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    requests.push(url);
+    const rows = url.searchParams.has("before_timestamp")
+      ? [[500, 0.005, 0.006, 0.004, 0.0055, 500]]
+      : [[1000, 0.01, 0.011, 0.009, 0.0105, 1000], [2000, 0.0105, 0.012, 0.01, 0.0115, 1200]];
+    return new Response(JSON.stringify({ data: { attributes: { ohlcv_list: rows } } }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, GECKOTERMINAL_API_URL: "https://gecko.test/api/v2" };
+    const first = await collectPoolOhlcv(env, { poolLimit: 1, candleLimit: 2 });
+    const second = await collectPoolOhlcv(env, { poolLimit: 1, candleLimit: 2 });
+    const rows = await db.prepare("SELECT candle_at FROM pool_ohlcv_candles WHERE mint=? ORDER BY candle_at").bind(MINT).all();
+    const cursor = await db.prepare("SELECT before_timestamp,backfill_complete FROM pool_ohlcv_backfill_cursors WHERE pool_address=?").bind("So11111111111111111111111111111111111111112").first();
+    assert.equal(first.historicalPagesFetched, 0);
+    assert.equal(second.historicalPagesFetched, 1);
+    assert.ok(requests.some(url => url.searchParams.get("before_timestamp") === "999"));
+    assert.equal(rows.results.length, 3);
+    assert.equal(cursor.backfill_complete, 1);
+    assert.equal(cursor.before_timestamp, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

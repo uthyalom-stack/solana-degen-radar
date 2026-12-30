@@ -393,8 +393,10 @@ export class WalletIntelligenceEngine {
     wallet: any;
     tokensInvolved: Array<{ mint: string; symbol: string; name: string; activityType: string; observedAt: string; currentPriceUsd?: number; liquidityUsd?: number; riskScore?: number; isRuggedOrCollapsed: boolean; launchOutcome?: string; outcomeBasis?: string }>;
     relationships: WalletRelationship[];
+    tokenTransfers: Array<{ mint: string; signature: string; rawDelta: string; decimals: number; uiDelta: number; direction: string; observedAt: string; slot?: number; provider: string }>;
+    nativeTransfers: Array<{ signature: string; counterparty: string; lamports: string; direction: string; observedAt: string; slot?: number; lamportsExact: boolean }>;
     pagination: { limit: number; offset: number; returned: number; hasMore: boolean; nextOffset: number | null };
-    coverage: { activityRows: number; holderSnapshotRows: number; creatorLaunchRows: number; note: string };
+    coverage: { activityRows: number; holderSnapshotRows: number; creatorLaunchRows: number; tokenTransferRows: number; nativeTransferRows: number; note: string };
   }> {
     const limit = Math.max(1, Math.min(100, Math.trunc(options.limit ?? 25)));
     const offset = Math.max(0, Math.min(100_000, Math.trunc(options.offset ?? 0)));
@@ -430,19 +432,49 @@ export class WalletIntelligenceEngine {
       isRuggedOrCollapsed: ["suspicious", "collapsed", "abandoned"].includes(String(row.launch_outcome || "")),
       launchOutcome: row.launch_outcome || undefined, outcomeBasis: row.outcome_basis || undefined,
     }));
-    const relRows = await db.prepare("SELECT * FROM wallet_relationships WHERE wallet_a=? OR wallet_b=? ORDER BY confidence_score DESC, wallet_a ASC, wallet_b ASC LIMIT 100").bind(walletAddress, walletAddress).all<any>();
+    const [tokenTransferRows, nativeTransferRows, relRows] = await Promise.all([
+      db.prepare(
+        "SELECT mint,tx_signature,slot,raw_delta,decimals,ui_delta,direction,observed_at,provider FROM wallet_token_transfer_observations WHERE wallet_address=? ORDER BY observed_at DESC,tx_signature DESC LIMIT 50",
+      ).bind(walletAddress).all<any>(),
+      db.prepare(
+        "SELECT tx_signature,slot,counterparty,lamports,direction,observed_at,evidence_json FROM wallet_native_transfer_observations WHERE wallet_address=? ORDER BY observed_at DESC,tx_signature DESC LIMIT 50",
+      ).bind(walletAddress).all<any>(),
+      db.prepare("SELECT * FROM wallet_relationships WHERE wallet_a=? OR wallet_b=? ORDER BY confidence_score DESC, wallet_a ASC, wallet_b ASC LIMIT 100").bind(walletAddress, walletAddress).all<any>(),
+    ]);
+    const tokenTransfers = (tokenTransferRows.results || []).map(row => ({
+      mint: row.mint, signature: row.tx_signature, slot: row.slot ?? undefined,
+      rawDelta: row.raw_delta, decimals: Number(row.decimals), uiDelta: Number(row.ui_delta),
+      direction: row.direction, observedAt: row.observed_at, provider: row.provider,
+    }));
+    const nativeTransfers = (nativeTransferRows.results || []).map(row => {
+      let evidence: any = {}; try { evidence = JSON.parse(row.evidence_json || "{}"); } catch { evidence = {}; }
+      return {
+        signature: row.tx_signature, slot: row.slot ?? undefined, counterparty: row.counterparty,
+        lamports: row.lamports, direction: row.direction, observedAt: row.observed_at,
+        lamportsExact: Boolean(evidence.lamportsExact),
+      };
+    });
     const relationships: WalletRelationship[] = (relRows.results || []).map(r => {
       let ev: any = {}; try { ev = JSON.parse(r.evidence_json); } catch { ev = {}; }
       const conf = Number(r.confidence_score) || 50;
       const category = r.relationship_type === "shared_funding" ? "Confirmed" : conf >= 70 ? "Strong inference" : conf >= 40 ? "Weak indicator" : "Unknown";
       return { walletA: r.wallet_a, walletB: r.wallet_b, relationshipType: r.relationship_type, confidenceScore: conf, category, evidence: ev };
     });
-    const counts = await db.prepare("SELECT (SELECT COUNT(*) FROM wallet_activities WHERE wallet_address=?) AS activity_rows, (SELECT COUNT(*) FROM holder_snapshots hs WHERE EXISTS (SELECT 1 FROM json_each(hs.top_holders_json) AS holder WHERE json_extract(holder.value,'$.address')=?)) AS holder_snapshot_rows, (SELECT COUNT(*) FROM creator_tokens WHERE creator_address=?) AS creator_launch_rows").bind(walletAddress, walletAddress, walletAddress).first<any>();
+    const counts = await db.prepare(
+      "SELECT (SELECT COUNT(*) FROM wallet_activities WHERE wallet_address=?) AS activity_rows, (SELECT COUNT(*) FROM holder_snapshots hs WHERE EXISTS (SELECT 1 FROM json_each(hs.top_holders_json) AS holder WHERE json_extract(holder.value,'$.address')=?)) AS holder_snapshot_rows, (SELECT COUNT(*) FROM creator_tokens WHERE creator_address=?) AS creator_launch_rows, (SELECT COUNT(*) FROM wallet_token_transfer_observations WHERE wallet_address=?) AS token_transfer_rows, (SELECT COUNT(*) FROM wallet_native_transfer_observations WHERE wallet_address=?) AS native_transfer_rows",
+    ).bind(walletAddress, walletAddress, walletAddress, walletAddress, walletAddress).first<any>();
     return {
       wallet: wallet || { address: walletAddress, reputation_category: "unknown", reputation_score: 50 },
-      tokensInvolved, relationships,
+      tokensInvolved, relationships, tokenTransfers, nativeTransfers,
       pagination: { limit, offset, returned: tokensInvolved.length, hasMore, nextOffset: hasMore ? offset + limit : null },
-      coverage: { activityRows: Number(counts?.activity_rows || 0), holderSnapshotRows: Number(counts?.holder_snapshot_rows || 0), creatorLaunchRows: Number(counts?.creator_launch_rows || 0), note: "Counts describe retained database records, not complete on-chain history. Holder membership is limited to stored top-holder snapshots; missing records must not be interpreted as no activity." },
+      coverage: {
+        activityRows: Number(counts?.activity_rows || 0),
+        holderSnapshotRows: Number(counts?.holder_snapshot_rows || 0),
+        creatorLaunchRows: Number(counts?.creator_launch_rows || 0),
+        tokenTransferRows: Number(counts?.token_transfer_rows || 0),
+        nativeTransferRows: Number(counts?.native_transfer_rows || 0),
+        note: "Counts describe retained database records, not complete on-chain history. SPL values are net owner+mint transaction balance changes; native transfers include only parsed System Program transfers. Missing records must not be interpreted as no activity.",
+      },
     };
   }
   /**

@@ -1,0 +1,44 @@
+name: Browser Wallet Regression
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/web/**"
+      - ".github/workflows/browser-wallet.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "apps/web/**"
+      - ".github/workflows/browser-wallet.yml"
+
+jobs:
+  phantom-wallet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install repository dependencies
+        run: npm ci
+
+      - name: Install Playwright without changing repository manifests
+        run: npm install --no-save --package-lock=false playwright
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build shared package
+        run: npm run build --workspace @radar/shared
+
+      - name: Build web application
+        run: npm run build --workspace @radar/web
+
+      - name: Run mocked Phantom wallet browser regression
+        run: node apps/web/e2e/phantom-wallet.mjs

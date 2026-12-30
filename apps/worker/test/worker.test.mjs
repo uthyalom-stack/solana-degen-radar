@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
+import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
+import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
+import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
+import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
 import { XAdapter } from "../src/adapters/x.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import {
@@ -265,10 +269,10 @@ test("wallet cross-token history paginates globally and reports retained evidenc
         bind(...values) { call.values = values; return this; },
         async first() {
           if (call.sql.includes("FROM wallets WHERE")) return { address: "wallet-1" };
-          return { activity_rows: 12, holder_snapshot_rows: 4, creator_launch_rows: 2 };
+          return { activity_rows: 12, holder_snapshot_rows: 4, creator_launch_rows: 2, token_transfer_rows: 0, native_transfer_rows: 0 };
         },
         async all() {
-          if (call.sql.includes("wallet_relationships")) return { results: [] };
+          if (call.sql.includes("wallet_relationships") || call.sql.includes("wallet_token_transfer_observations") || call.sql.includes("wallet_native_transfer_observations")) return { results: [] };
           return { results: [
             { evidence_id: "a", mint: "mint-a", activity_type: "buy", observed_at: "2026-12-30T08:00:00.000Z", symbol: "AAA", name: "Alpha", price_usd: "0.01", liquidity_usd: "5000", risk_score: 20, launch_outcome: null, outcome_basis: null },
             { evidence_id: "b", mint: "mint-b", activity_type: "large_holder", observed_at: "2026-12-29T08:00:00.000Z", symbol: "BBB", name: "Beta", price_usd: null, liquidity_usd: null, risk_score: null, launch_outcome: null, outcome_basis: null },
@@ -282,8 +286,8 @@ test("wallet cross-token history paginates globally and reports retained evidenc
   assert.equal(result.tokensInvolved[0].mint, "mint-a");
   assert.deepEqual(result.pagination, { limit: 1, offset: 0, returned: 1, hasMore: true, nextOffset: 1 });
   assert.deepEqual(result.coverage, {
-    activityRows: 12, holderSnapshotRows: 4, creatorLaunchRows: 2,
-    note: "Counts describe retained database records, not complete on-chain history. Holder membership is limited to stored top-holder snapshots; missing records must not be interpreted as no activity.",
+    activityRows: 12, holderSnapshotRows: 4, creatorLaunchRows: 2, tokenTransferRows: 0, nativeTransferRows: 0,
+    note: "Counts describe retained database records, not complete on-chain history. SPL values are net owner+mint transaction balance changes; native transfers include only parsed System Program transfers. Missing records must not be interpreted as no activity.",
   });
   const historyQuery = calls.find(call => call.sql.includes("SELECT * FROM ("));
   assert.ok(historyQuery);
@@ -305,4 +309,170 @@ test("wallet cross-token history enforces safe pagination bounds", async () => {
   assert.equal(result.pagination.offset, 0);
   assert.equal(result.pagination.hasMore, false);
   assert.equal(result.pagination.nextOffset, null);
+});
+
+
+test("SPL and Token-2022 balance reconciliation uses exact raw integer deltas", () => {
+  const pre = [
+    { accountIndex: 1, mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "9007199254740993", decimals: 6 } },
+    { accountIndex: 2, mint: "MintB", owner: "WalletA", uiTokenAmount: { amount: "500", decimals: 2 } },
+    { accountIndex: 3, mint: "MintC", owner: "WalletA", uiTokenAmount: { amount: "100", decimals: 0 } },
+  ];
+  const post = [
+    { accountIndex: 1, mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "9007199254740995", decimals: 6 } },
+    { accountIndex: 2, mint: "MintB", owner: "WalletA", uiTokenAmount: { amount: "125", decimals: 2 } },
+    { accountIndex: 4, mint: "MintD", owner: "WalletA", uiTokenAmount: { amount: "42", decimals: 3 } },
+  ];
+  const changes = parseTokenBalanceChanges(pre, post);
+  assert.deepEqual(changes.map(x => [x.mint, x.rawDelta, x.decimals]), [
+    ["MintA", "2", 6],
+    ["MintB", "-375", 2],
+    ["MintC", "-100", 0],
+    ["MintD", "42", 3],
+  ]);
+  assert.equal(changes[0].uiDelta, 0.000002);
+  assert.equal(changes[1].uiDelta, -3.75);
+  assert.equal(changes[2].uiDelta, -100);
+  assert.equal(changes[3].uiDelta, 0.042);
+});
+
+test("SPL balance reconciliation aggregates multiple token accounts owned by the same wallet", () => {
+  const changes = parseTokenBalanceChanges(
+    [
+      { mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "100", decimals: 0 } },
+      { mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "250", decimals: 0 } },
+    ],
+    [
+      { mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "150", decimals: 0 } },
+      { mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "275", decimals: 0 } },
+    ],
+  );
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].rawDelta, "75");
+});
+
+test("SPL balance reconciliation ignores malformed rows and unchanged balances", () => {
+  const changes = parseTokenBalanceChanges(
+    [{ mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "10", decimals: 0 } },
+     { mint: "MintBad", owner: "WalletA", uiTokenAmount: { amount: "not-an-integer", decimals: 0 } }],
+    [{ mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "10", decimals: 0 } }],
+  );
+  assert.deepEqual(changes, []);
+});
+
+
+test("Solana RPC signature history paginates with a continuation cursor and explicit completeness", async () => {
+  const originalFetch = globalThis.fetch;
+  const cursors = [];
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(init.body);
+    const config = body.params[1];
+    cursors.push(config.before || null);
+    const result = cursors.length === 1
+      ? [{ signature: "sig-3", slot: 3, blockTime: 30, err: null }, { signature: "sig-2", slot: 2, blockTime: 20, err: null }]
+      : [{ signature: "sig-1", slot: 1, blockTime: 10, err: null }];
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { status: 200 });
+  };
+  try {
+    const client = new SolanaRpcClient({ SOLANA_RPC_URL: "https://rpc.test" });
+    const result = await client.getAddressSignaturePages("WalletAddress", { maxPages: 3, pageSize: 2 });
+    assert.deepEqual(cursors, [null, "sig-2"]);
+    assert.deepEqual(result.signatures.map(item => item.signature), ["sig-3", "sig-2", "sig-1"]);
+    assert.equal(result.pagesFetched, 2);
+    assert.equal(result.complete, true);
+    assert.equal(result.hasMore, false);
+    assert.equal(result.nextBefore, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Solana RPC signature history marks page-cap truncation as incomplete", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(init.body);
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0", id: body.id,
+      result: [{ signature: "sig-a", slot: 10, blockTime: 100, err: null }],
+    }), { status: 200 });
+  };
+  try {
+    const client = new SolanaRpcClient({ SOLANA_RPC_URL: "https://rpc.test" });
+    const result = await client.getAddressSignaturePages("WalletAddress", { maxPages: 1, pageSize: 1 });
+    assert.equal(result.complete, false);
+    assert.equal(result.hasMore, true);
+    assert.equal(result.nextBefore, "sig-a");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("pool creation parser recognizes verified Raydium CPMM and Meteora DLMM init instructions", () => {
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  const result = parsePoolCreationInstructions([
+    { programId: raydium, data: "CJorg9T28PZ", accounts: ["creator", "config", "authority", "ray-pool", "mint-x", "mint-y"] },
+    { programId: meteora, data: "8dRo4Fj8tuq", accounts: ["dlmm-pool", "bitmap", "mint-a", "mint-b"] },
+    { programId: "NotTheProgram1111111111111111111111111111", data: "CJorg9T28PZ", accounts: ["x", "x", "x", "fake", "a", "b"] },
+    { programId: raydium, data: "unknown", accounts: ["x", "x", "x", "fake", "a", "b"] },
+  ]);
+  assert.deepEqual(result, [
+    { protocol: "raydium_cpmm", poolAddress: "ray-pool", mintA: "mint-x", mintB: "mint-y", instruction: "initialize_v2" },
+    { protocol: "meteora_dlmm", poolAddress: "dlmm-pool", mintA: "mint-a", mintB: "mint-b", instruction: "initialize_lb_pair" },
+  ]);
+});
+
+test("pool creation parser recognizes Raydium CLMM create_pool with IDL account positions", () => {
+  const clmm = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+  const result = parsePoolCreationInstructions([
+    { programId: clmm, data: "g4xRkfehbgF", accounts: ["creator", "config", "clmm-pool", "mint-0", "mint-1"] },
+    { programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C", data: "g4xRkfehbgF", accounts: ["creator", "config", "fake-pool", "mint-0", "mint-1"] },
+  ]);
+  assert.deepEqual(result, [
+    { protocol: "raydium_clmm", poolAddress: "clmm-pool", mintA: "mint-0", mintB: "mint-1", instruction: "create_pool" },
+  ]);
+});
+
+test("pool creation parser resolves compiled instruction account indexes and rejects malformed accounts", () => {
+  const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  const keys = ["pool", "bitmap", "mint-x", "mint-y"];
+  const result = parsePoolCreationInstructions([
+    { programId: meteora, data: "DFS6XgeArkD", accounts: [0, 1, 2, 3] },
+    { programId: meteora, data: "DFS6XgeArkD", accounts: [0, 1] },
+  ], keys);
+  assert.equal(result.length, 1);
+  assert.deepEqual([result[0].poolAddress, result[0].mintA, result[0].mintB], ["pool", "mint-x", "mint-y"]);
+});
+
+
+test("GeckoTerminal OHLCV client validates parameters and parses only valid USD candles", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedUrl = "";
+  globalThis.fetch = async input => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify({
+      data: { attributes: { ohlcv_list: [
+        [1798700000, 1, 2, 0.5, 1.5, 100],
+        [1798703600, 1.5, 1.4, 1.6, 1.5, 100],
+        ["bad", 1, 2, 1, 2, 10],
+      ] } },
+    }), { status: 200 });
+  };
+  try {
+    const client = new GeckoTerminalClient({ GECKOTERMINAL_API_URL: "https://gecko.test/api/v2" });
+    const candles = await client.getPoolOhlcv("So11111111111111111111111111111111111111112", {
+      timeframe: "minute", aggregate: 15, limit: 500, tokenMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    });
+    assert.equal(candles.length, 1);
+    assert.deepEqual(candles[0], { timestamp: 1798700000, open: 1, high: 2, low: 0.5, close: 1.5, volumeUsd: 100 });
+    const url = new URL(requestedUrl);
+    assert.equal(url.pathname, "/api/v2/networks/solana/pools/So11111111111111111111111111111111111111112/ohlcv/minute");
+    assert.equal(url.searchParams.get("aggregate"), "15");
+    assert.equal(url.searchParams.get("token"), "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    await assert.rejects(() => client.getPoolOhlcv("invalid", {}), /Invalid Solana pool address/);
+    await assert.rejects(() => client.getPoolOhlcv("So11111111111111111111111111111111111111112", { timeframe: "minute", aggregate: 4 }), /Unsupported GeckoTerminal OHLCV aggregation/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

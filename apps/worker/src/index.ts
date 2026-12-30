@@ -22,6 +22,8 @@ import { RugCheckClient } from "./discovery/rugcheck.ts";
 import type { RugCheckReport } from "./discovery/rugcheck.ts";
 import { SolanaRpcClient } from "./discovery/solana-rpc.ts";
 import { recordDiscoveryEvidence, runMultiSourceDiscovery } from "./discovery/multi-source.ts";
+import { runDirectPoolDiscovery } from "./discovery/pool-discovery.ts";
+import { collectPoolOhlcv } from "./discovery/market-history.ts";
 import { PaperTradingEngine } from "./paper-trading.ts";
 import { WalletIntelligenceEngine } from "./intelligence/wallet-intel.ts";
 import { buildCreatorDossier, getFundingEdgesForWallet, recordCreatorAttribution, resolveAndRecordCreator, traceWalletFunding } from "./intelligence/creator-resolver.ts";
@@ -33,6 +35,9 @@ import { BacktestService } from "./intelligence/backtest-service.ts";
 import { PerformanceService } from "./intelligence/performance-service.ts";
 import { EvidenceLedger } from "./intelligence/evidence-ledger.ts";
 import { HistoricalFeatureReconstructionService } from "./intelligence/historical-feature-reconstruction.ts";
+import { AiAnalystService } from "./intelligence/ai-analyst.ts";
+import { KnowledgeBaseService } from "./intelligence/knowledge-base.ts";
+import { backfillWalletTransferHistory } from "./intelligence/wallet-backfill.ts";
 import { LiveSwapService } from "./trading/live-swap-service.ts";
 import type { Env, Pair, SocialAdapter } from "./types.ts";
 import { normalizeSessionId } from "./lib/session.ts";
@@ -1586,8 +1591,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (path === "/api/scan" && method === "POST") {
       const market = await runMarketScan(env);
       const advanced = await runMultiSourceDiscovery(env).catch(error => ({ error: String(error) }));
+      const poolDiscovery = await runDirectPoolDiscovery(env).catch(error => ({ error: String(error) }));
+      const marketHistory = await collectPoolOhlcv(env).catch(error => ({ error: String(error) }));
       await PerformanceService.recordActivity(env.DB, "default", "market_scan");
-      return json({ ...market, advancedDiscovery: advanced });
+      return json({ ...market, advancedDiscovery: advanced, directPoolDiscovery: poolDiscovery, marketHistory });
     }
 
     if (path === "/api/social/scan" && method === "POST") {
@@ -1602,6 +1609,47 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     if (path === "/api/research/features/summary" && method === "GET") {
       return json(await HistoricalFeatureReconstructionService.summary(env.DB));
+    }
+
+    if (path === "/api/knowledge" && method === "POST") {
+      if (!authenticateAdminRequest(request, env)) return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      const body = await parseJson<{ title?: string; source?: string; content?: string }>(request);
+      return json(await KnowledgeBaseService.ingest(env.DB, {
+        title: String(body.title || ""), source: String(body.source || ""), content: String(body.content || ""),
+      }), 201);
+    }
+
+    if (path === "/api/knowledge/search" && method === "GET") {
+      if (!authenticateAdminRequest(request, env)) return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      const query = url.searchParams.get("q") || "";
+      const limit = Math.max(1, Math.min(10, Number(url.searchParams.get("limit")) || 5));
+      return json(await KnowledgeBaseService.search(env.DB, query, limit));
+    }
+
+    if (path === "/api/ai/analyst" && method === "POST") {
+      if (!authenticateAdminRequest(request, env)) {
+        return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      }
+      const body = await parseJson<{ question?: string; mint?: string | null }>(request);
+      return json(await AiAnalystService.answer(env, { question: String(body.question || ""), mint: body.mint || null }));
+    }
+
+    if (path === "/api/research/pool-creations" && method === "GET") {
+      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 25));
+      const rows = await env.DB.prepare(
+        "SELECT signature,slot,protocol,instruction_name,pool_address,mint_a,mint_b,observed_at,evidence_json FROM pool_creation_events ORDER BY observed_at DESC LIMIT ?",
+      ).bind(limit).all<any>();
+      return json(rows.results || []);
+    }
+
+    if (path.startsWith("/api/research/ohlcv/") && method === "GET") {
+      const mint = path.split("/")[4]?.trim();
+      if (!mint || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) throw new ApiError("Valid Solana mint required", 400);
+      const limit = Math.max(1, Math.min(1000, Number(url.searchParams.get("limit")) || 250));
+      const rows = await env.DB.prepare(
+        "SELECT mint,pool_address,timeframe,aggregate,candle_at,open_usd,high_usd,low_usd,close_usd,volume_usd,provider,observed_at FROM pool_ohlcv_candles WHERE mint=? ORDER BY candle_at DESC LIMIT ?",
+      ).bind(mint, limit).all<any>();
+      return json(rows.results || []);
     }
 
     // 9. Protected social ingest
@@ -1679,6 +1727,20 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100) throw new ApiError("Wallet history limit must be an integer between 1 and 100");
       if (!Number.isInteger(requestedOffset) || requestedOffset < 0 || requestedOffset > 100000) throw new ApiError("Wallet history offset must be an integer between 0 and 100000");
       return json(await WalletIntelligenceEngine.getWalletCrossTokenHistory(env.DB, address, { limit: requestedLimit, offset: requestedOffset }));
+    }
+
+    if (path.startsWith("/api/wallets/") && path.endsWith("/backfill") && method === "POST") {
+      if (!authenticateAdminRequest(request, env)) {
+        return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      }
+      const address = path.split("/")[3]?.trim();
+      if (!address || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) throw new ApiError("Valid Solana wallet address required", 400);
+      const body: any = await parseJson(request).catch(() => ({}));
+      return json(await backfillWalletTransferHistory(env, address, {
+        maxPages: num(body.maxPages) ?? undefined,
+        pageSize: num(body.pageSize) ?? undefined,
+        maxTransactions: num(body.maxTransactions) ?? undefined,
+      }));
     }
 
     if (path.startsWith("/api/tokens/") && path.endsWith("/holders") && method === "GET") {
@@ -2245,6 +2307,12 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           status: "configured_unverified",
         },
         ...providerConfiguration,
+        aiAnalyst: {
+          configured: isConfigured(env.AI_API_KEY) && isConfigured(env.AI_MODEL),
+          providerHost: isConfigured(env.AI_BASE_URL) ? (() => { try { return new URL(env.AI_BASE_URL!).hostname; } catch { return "invalid_url"; } })() : "api.groq.com",
+          modelConfigured: isConfigured(env.AI_MODEL),
+          status: isConfigured(env.AI_API_KEY) && isConfigured(env.AI_MODEL) ? "configured_unverified" : "not_configured",
+        },
         securityCredentials: {
           hasAdminSecret: isConfigured(env.ADMIN_SECRET),
           hasSocialIngestSecret: isConfigured(env.SOCIAL_INGEST_SECRET),
@@ -2531,6 +2599,8 @@ export default {
         runMarketScan(env),
         runSocialScan(env),
         runMultiSourceDiscovery(env),
+        runDirectPoolDiscovery(env).catch(error => ({ signaturesScanned: 0, transactionsParsed: 0, transactionsWithPoolEvents: 0, eventsInserted: 0, programsWithPendingCatchup: 0, errors: [String(error)] })),
+        collectPoolOhlcv(env).catch(error => ({ poolsAttempted: 0, candlesFetched: 0, candlesInserted: 0, errors: [String(error)] })),
         HistoricalFeatureReconstructionService.reconstruct(env.DB, { limit: 25 }).catch(error => ({
           featureSetVersion: HistoricalFeatureReconstructionService.featureSetVersion,
           snapshotsProcessed: 0,

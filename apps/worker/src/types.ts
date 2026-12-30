@@ -49,6 +49,9 @@ export interface Env {
   MAX_LIVE_SWAP_SOL?: string;
   MAX_PRICE_IMPACT_PCT?: string;
   LIVE_SIMULATION_REQUIRED?: string;
+  AI_BASE_URL?: string;
+  AI_API_KEY?: string;
+  AI_MODEL?: string;
 }
 
 export type Pair = {

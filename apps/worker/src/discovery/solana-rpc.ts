@@ -2,6 +2,101 @@ import type { Env } from "../types.ts";
 import type { ProviderHealth } from "@radar/shared";
 import { fetchJson } from "../lib/http.ts";
 
+export type PoolCreationEvidence = {
+  protocol: "raydium_cpmm" | "raydium_clmm" | "meteora_dlmm";
+  poolAddress: string;
+  mintA: string;
+  mintB: string;
+  instruction: string;
+};
+function decodeBase58Prefix(value: string, length = 8): number[] {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  const bytes = [0];
+  for (const char of value) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) return [];
+    let carry = digit;
+    for (let i = 0; i < bytes.length; i++) {
+      carry += bytes[i] * 58;
+      bytes[i] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) { bytes.push(carry & 0xff); carry >>= 8; }
+  }
+  let leading = 0;
+  while (leading < value.length && value[leading] === "1") leading++;
+  const significant = bytes.reverse();
+  if (significant.length && significant[0] === 0) significant.shift();
+  return [...Array(leading).fill(0), ...significant].slice(0, length);
+}
+const POOL_INIT_DISCRIMINATORS = new Map<string, { protocol: PoolCreationEvidence["protocol"]; instruction: string; pool: number; mintA: number; mintB: number }>([
+  ["233,146,209,142,207,104,64,188", { protocol: "raydium_clmm", instruction: "create_pool", pool: 2, mintA: 3, mintB: 4 }],
+  ["175,175,109,31,13,152,155,237", { protocol: "raydium_cpmm", instruction: "initialize", pool: 3, mintA: 4, mintB: 5 }],
+  ["67,153,175,39,218,16,38,32", { protocol: "raydium_cpmm", instruction: "initialize_v2", pool: 3, mintA: 4, mintB: 5 }],
+  ["45,154,237,210,221,15,166,92", { protocol: "meteora_dlmm", instruction: "initialize_lb_pair", pool: 0, mintA: 2, mintB: 3 }],
+  ["73,59,36,120,237,83,108,198", { protocol: "meteora_dlmm", instruction: "initialize_lb_pair2", pool: 0, mintA: 2, mintB: 3 }],
+  ["46,39,41,135,111,183,200,64", { protocol: "meteora_dlmm", instruction: "initialize_customizable_permissionless_lb_pair", pool: 0, mintA: 2, mintB: 3 }],
+  ["243,73,129,126,51,19,241,107", { protocol: "meteora_dlmm", instruction: "initialize_customizable_permissionless_lb_pair2", pool: 0, mintA: 2, mintB: 3 }],
+]);
+export function parsePoolCreationInstructions(instructions: any[], accountKeys: string[] = []): PoolCreationEvidence[] {
+  const raydiumCpmm = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  const raydiumClmm = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+  const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  const output: PoolCreationEvidence[] = [];
+  for (const instruction of instructions || []) {
+    const programId = instruction?.programId;
+    if (![raydiumCpmm, raydiumClmm, meteora].includes(programId) || typeof instruction?.data !== "string") continue;
+    const spec = POOL_INIT_DISCRIMINATORS.get(decodeBase58Prefix(instruction.data).join(","));
+    if (!spec ||
+      (spec.protocol === "raydium_cpmm" && programId !== raydiumCpmm) ||
+      (spec.protocol === "raydium_clmm" && programId !== raydiumClmm) ||
+      (spec.protocol === "meteora_dlmm" && programId !== meteora)) continue;
+    const accounts = Array.isArray(instruction.accounts) ? instruction.accounts : [];
+    const resolve = (index: number) => typeof accounts[index] === "string" ? accounts[index] : typeof accounts[index] === "number" ? accountKeys[accounts[index]] || "" : "";
+    const poolAddress = resolve(spec.pool), mintA = resolve(spec.mintA), mintB = resolve(spec.mintB);
+    if (!poolAddress || !mintA || !mintB || mintA === mintB) continue;
+    output.push({ protocol: spec.protocol, poolAddress, mintA, mintB, instruction: spec.instruction });
+  }
+  return output;
+}
+
+export type TokenBalanceDelta = { owner: string; mint: string; rawDelta: string; decimals: number; uiDelta: number };
+
+/** Reconcile transaction-level SPL/Token-2022 balances by owner and mint.
+ * These are net balance changes, not a claim that every individual transfer was decoded.
+ */
+export function parseTokenBalanceChanges(preRows: any[] = [], postRows: any[] = []): TokenBalanceDelta[] {
+  const read = (rows: any[]) => {
+    const balances = new Map<string, { owner: string; mint: string; amount: bigint; decimals: number }>();
+    for (const row of rows || []) {
+      if (!row?.owner || !row?.mint || !/^\d+$/.test(String(row?.uiTokenAmount?.amount ?? ""))) continue;
+      const key = `${row.owner}:${row.mint}`;
+      const amount = BigInt(row.uiTokenAmount.amount);
+      const decimals = Number(row.uiTokenAmount.decimals) || 0;
+      const existing = balances.get(key);
+      balances.set(key, {
+        owner: row.owner,
+        mint: row.mint,
+        amount: (existing?.amount ?? 0n) + amount,
+        decimals: existing?.decimals ?? decimals,
+      });
+    }
+    return balances;
+  };
+  const pre = read(preRows);
+  const post = read(postRows);
+  return Array.from(new Set([...pre.keys(), ...post.keys()])).flatMap(key => {
+    const before = pre.get(key);
+    const after = post.get(key);
+    const row = after || before!;
+    const delta = (after?.amount ?? 0n) - (before?.amount ?? 0n);
+    if (delta === 0n) return [];
+    const decimals = after?.decimals ?? before?.decimals ?? 0;
+    const rawDelta = delta.toString();
+    return [{ owner: row.owner, mint: row.mint, rawDelta, decimals, uiDelta: Number(rawDelta) / (10 ** decimals) }];
+  });
+}
+
 export class SolanaRpcClient {
   private endpoint: string;
   private quoteBase: string;
@@ -404,9 +499,11 @@ export class SolanaRpcClient {
     signature: string;
     blockTime: number | null;
     slot: number | null;
-    transfers: Array<{ from: string; to: string; lamports: number }>;
+    transfers: Array<{ from: string; to: string; lamports: string; lamportsExact: boolean }>;
+    tokenBalanceChanges: Array<{ owner: string; mint: string; rawDelta: string; decimals: number; uiDelta: number }>;
     programIds: string[];
     accountKeys: string[];
+    poolCreations: PoolCreationEvidence[];
   } | null> {
     try {
       const tx = await this.rpcCall<any>("getTransaction", [
@@ -415,20 +512,26 @@ export class SolanaRpcClient {
       ]);
 
       if (!tx) return null;
-      const transfers: Array<{ from: string; to: string; lamports: number }> = [];
+      const transfers: Array<{ from: string; to: string; lamports: string; lamportsExact: boolean }> = [];
+      const tokenBalanceChanges = parseTokenBalanceChanges(tx.meta?.preTokenBalances || [], tx.meta?.postTokenBalances || []);
       const message = tx.transaction?.message || {};
       const topLevel = message.instructions || [];
       const inner = (tx.meta?.innerInstructions || []).flatMap((group: any) => group.instructions || []);
       const instructions = [...topLevel, ...inner];
       const programIds = Array.from(new Set(instructions.map((ix: any) => ix.programId).filter((v: any): v is string => typeof v === "string")));
       const accountKeys = (message.accountKeys || []).map((key: any) => typeof key === "string" ? key : key?.pubkey).filter((v: any): v is string => typeof v === "string");
+      const poolCreations = parsePoolCreationInstructions(instructions, accountKeys);
       for (const ix of instructions) {
         if (ix.program === "system" && ix.parsed?.type === "transfer") {
           const info = ix.parsed.info;
           transfers.push({
             from: info.source,
             to: info.destination,
-            lamports: Number(info.lamports) || 0,
+            lamports: typeof info.lamports === "string" && /^\d+$/.test(info.lamports)
+              ? info.lamports
+              : Number.isFinite(info.lamports) && info.lamports >= 0 ? String(Math.trunc(info.lamports)) : "0",
+            lamportsExact: (typeof info.lamports === "string" && /^\d+$/.test(info.lamports)) ||
+              (Number.isSafeInteger(info.lamports) && info.lamports >= 0),
           });
         }
       }
@@ -438,8 +541,10 @@ export class SolanaRpcClient {
         blockTime: tx.blockTime,
         slot: Number.isFinite(Number(tx.slot)) ? Number(tx.slot) : null,
         transfers,
+        tokenBalanceChanges,
         programIds,
         accountKeys,
+        poolCreations,
       };
     } catch {
       return null;
@@ -491,11 +596,101 @@ export class SolanaRpcClient {
   }
 
   /**
+   * Bounded backward pagination. A failed page stops the scan and is returned explicitly;
+   * callers must never interpret a partial scan as complete history.
+   */
+  async getAddressSignaturePages(
+    address: string,
+    options: { maxPages?: number; pageSize?: number; before?: string | null; until?: string | null } = {},
+  ): Promise<{
+    signatures: Array<{ signature: string; slot: number | null; blockTime: number | null; err: unknown; memo: string | null }>;
+    pagesFetched: number;
+    hasMore: boolean;
+    complete: boolean;
+    nextBefore: string | null;
+    error: string | null;
+  }> {
+    const maxPages = Math.max(1, Math.min(10, Math.floor(options.maxPages ?? 3)));
+    const pageSize = Math.max(1, Math.min(1000, Math.floor(options.pageSize ?? 1000)));
+    const signatures: Array<{ signature: string; slot: number | null; blockTime: number | null; err: unknown; memo: string | null }> = [];
+    let before = options.before ?? null;
+    let pagesFetched = 0;
+    let hasMore = false;
+    let error: string | null = null;
+    for (let page = 0; page < maxPages; page++) {
+      const result = await this.getAddressSignaturesWithStatus(address, { limit: pageSize, before, until: options.until });
+      pagesFetched++;
+      if (result.error) { error = result.error; break; }
+      signatures.push(...result.signatures);
+      if (result.signatures.length < pageSize || result.signatures.length === 0) { hasMore = false; break; }
+      before = result.signatures[result.signatures.length - 1].signature;
+      hasMore = true;
+      if (options.until && result.signatures.some(item => item.signature === options.until)) { hasMore = false; break; }
+    }
+    return {
+      signatures,
+      pagesFetched,
+      hasMore,
+      complete: !error && !hasMore,
+      nextBefore: hasMore ? before : null,
+      error,
+    };
+  }
+
+  /**
    * Fetch recent signatures for an address and extract transaction activity
    */
   async getRecentSignaturesForAddress(address: string, limit = 10): Promise<Array<{ signature: string; blockTime: number | null }>> {
     const sigs = await this.getAddressSignatures(address, { limit });
     return sigs.map(item => ({ signature: item.signature, blockTime: item.blockTime }));
+  }
+
+  /**
+   * Fetch a bounded address history with parsed native transfers and SPL/Token-2022
+   * net balance deltas. This is an RPC reconstruction result, not a persisted full ledger.
+   */
+  async getAddressTransactionHistory(
+    address: string,
+    options: { maxPages?: number; pageSize?: number; before?: string | null; until?: string | null; maxTransactions?: number } = {},
+  ): Promise<{
+    transactions: Array<NonNullable<Awaited<ReturnType<SolanaRpcClient["getParsedTransaction"]>>>>;
+    signaturesScanned: number;
+    transactionsParsed: number;
+    failedTransactions: number;
+    pagesFetched: number;
+    complete: boolean;
+    nextBefore: string | null;
+    error: string | null;
+  }> {
+    const maxTransactions = Math.max(1, Math.min(200, Math.floor(options.maxTransactions ?? 100)));
+    const pages = await this.getAddressSignaturePages(address, {
+      maxPages: options.maxPages ?? 2,
+      pageSize: Math.min(options.pageSize ?? 50, maxTransactions),
+      before: options.before,
+      until: options.until,
+    });
+    const signatures = pages.signatures.slice(0, maxTransactions).filter(item => !item.err);
+    const transactions: Array<NonNullable<Awaited<ReturnType<SolanaRpcClient["getParsedTransaction"]>>>> = [];
+    let failedTransactions = pages.signatures.filter(item => Boolean(item.err)).length;
+    for (let offset = 0; offset < signatures.length; offset += 5) {
+      const batch = signatures.slice(offset, offset + 5);
+      const results = await Promise.all(batch.map(item => this.getParsedTransaction(item.signature)));
+      for (const result of results) {
+        if (result) transactions.push(result);
+        else failedTransactions++;
+      }
+    }
+    const hitTransactionCap = pages.signatures.length > maxTransactions;
+    return {
+      transactions,
+      signaturesScanned: pages.signatures.length,
+      transactionsParsed: transactions.length,
+      failedTransactions,
+      pagesFetched: pages.pagesFetched,
+      complete: pages.complete && !hitTransactionCap && failedTransactions === 0,
+      nextBefore: hitTransactionCap ? pages.signatures[maxTransactions - 1]?.signature ?? pages.nextBefore : pages.nextBefore,
+      error: pages.error,
+    };
   }
 
   /**
