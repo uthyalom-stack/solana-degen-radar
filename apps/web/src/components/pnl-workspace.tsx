@@ -19,6 +19,7 @@ type GeneratedCard = {
   investedUsd: number; realizedPnlUsd: number; roiPct: number; createdAt: string;
   buyPriceUsd?: number; sellPriceUsd?: number; quantity?: number; durationSeconds?: number;
   details?: { openedAt?: string; closedAt?: string; feesUsd?: number; durationSeconds?: number; buyPriceUsd?: number; sellPriceUsd?: number; quantity?: number; exitTxSignature?: string | null };
+  isPublic?: boolean;
   txSignature?: string; verificationUrl?: string;
 };
 
@@ -97,7 +98,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
   }
 
   async function copyShareLink() {
-    if (!generated?.cardId || typeof window === "undefined") return;
+    if (!generated?.cardId || !generated.isPublic || typeof window === "undefined") return;
     try {
       const path = generated.verificationUrl || `/verify/${generated.cardId}`;
       await navigator.clipboard.writeText(new URL(path, window.location.origin).toString());
@@ -124,7 +125,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
         openedAt: generated.details?.openedAt,
         closedAt: generated.details?.closedAt,
         durationSeconds: generated.durationSeconds ?? generated.details?.durationSeconds,
-        verificationUrl: isPublic && generated.verificationUrl ? new URL(generated.verificationUrl, window.location.origin).toString() : undefined,
+        verificationUrl: generated.isPublic && generated.verificationUrl ? new URL(generated.verificationUrl, window.location.origin).toString() : undefined,
         txSignature: generated.txSignature,
       });
       const svgUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
@@ -234,13 +235,13 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
         <div style={{fontSize:34,fontWeight:800,letterSpacing:"-1px",color:generated.realizedPnlUsd >= 0 ? "#4ade80" : "#f87171"}}>{generated.realizedPnlUsd >= 0 ? "+" : ""}{money(generated.realizedPnlUsd)}</div>
         <div className="muted small">{generated.roiPct >= 0 ? "+" : ""}{Number(generated.roiPct).toFixed(2)}% ROI · {generated.tradeType} TRADE</div>
         <div className="muted tiny" style={{marginTop:14}}>Invested {money(generated.investedUsd)} · Entry {generated.details?.openedAt ? new Date(generated.details.openedAt).toLocaleString() : "—"} · Exit {generated.details?.closedAt ? new Date(generated.details.closedAt).toLocaleString() : "—"} · Hold {Math.floor((generated.durationSeconds || generated.details?.durationSeconds || 0) / 60)} min</div>
-        <img alt={`${generated.symbol || "Token"} PnL share card`} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildPnlCardSvg({ cardId: generated.cardId, tradeType: generated.tradeType, symbol: generated.symbol, name: generated.name, mint: generated.mint, investedUsd: generated.investedUsd, realizedPnlUsd: generated.realizedPnlUsd, roiPct: generated.roiPct, buyPriceUsd: generated.buyPriceUsd ?? generated.details?.buyPriceUsd, sellPriceUsd: generated.sellPriceUsd ?? generated.details?.sellPriceUsd, quantity: generated.quantity ?? generated.details?.quantity, openedAt: generated.details?.openedAt, closedAt: generated.details?.closedAt, durationSeconds: generated.durationSeconds ?? generated.details?.durationSeconds, verificationUrl: isPublic ? generated.verificationUrl : undefined, txSignature: generated.txSignature }))}`} style={{display:"block",width:"100%",height:"auto",borderRadius:14,marginTop:18,border:"1px solid var(--border, #334155)"}} />
+        <img alt={`${generated.symbol || "Token"} PnL share card`} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildPnlCardSvg({ cardId: generated.cardId, tradeType: generated.tradeType, symbol: generated.symbol, name: generated.name, mint: generated.mint, investedUsd: generated.investedUsd, realizedPnlUsd: generated.realizedPnlUsd, roiPct: generated.roiPct, buyPriceUsd: generated.buyPriceUsd ?? generated.details?.buyPriceUsd, sellPriceUsd: generated.sellPriceUsd ?? generated.details?.sellPriceUsd, quantity: generated.quantity ?? generated.details?.quantity, openedAt: generated.details?.openedAt, closedAt: generated.details?.closedAt, durationSeconds: generated.durationSeconds ?? generated.details?.durationSeconds, verificationUrl: generated.isPublic ? generated.verificationUrl : undefined, txSignature: generated.txSignature }))}`} style={{display:"block",width:"100%",height:"auto",borderRadius:14,marginTop:18,border:"1px solid var(--border, #334155)"}} />
         <div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:16}}>
           <button className="button primary" onClick={() => void sharePnlImage()}>Share / Download PNG</button>
-          <button className="button outline" onClick={() => void copyShareLink()} disabled={!isPublic}>Copy verification link</button>
-          {!isPublic && <span className="muted tiny" style={{alignSelf:"center"}}>Private card · verification link is not public</span>}
+          <button className="button outline" onClick={() => void copyShareLink()} disabled={!generated.isPublic}>Copy verification link</button>
+          {!generated.isPublic && <span className="muted tiny" style={{alignSelf:"center"}}>Private card · verification link is not public</span>}
         </div>
-        {isPublic && <p className="muted tiny" style={{marginTop:10,wordBreak:"break-all"}}>{typeof window !== "undefined" ? new URL(generated.verificationUrl || `/verify/${generated.cardId}`, window.location.origin).toString() : generated.verificationUrl}</p>}
+        {generated.isPublic && <p className="muted tiny" style={{marginTop:10,wordBreak:"break-all"}}>{typeof window !== "undefined" ? new URL(generated.verificationUrl || `/verify/${generated.cardId}`, window.location.origin).toString() : generated.verificationUrl}</p>}
       </div>}
     </section>
   );
