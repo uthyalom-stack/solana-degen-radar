@@ -217,7 +217,7 @@ async function runMarketScan(env: Env) {
         errors.push(`Boosts error: ${e}`);
         return [];
       }),
-      PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 20).catch(() => []),
+      PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 100).catch(() => []),
       env.DB.prepare("SELECT mint FROM tokens WHERE source='x_social' ORDER BY first_seen_at DESC LIMIT 20")
         .all<{ mint: string }>().then(result => (result.results || []).map(row => row.mint)).catch(() => []),
       geckoClient.getNewPools(1).catch(e => {
@@ -237,12 +237,12 @@ async function runMarketScan(env: Env) {
 
     const candidates = Array.from(new Set([
       ...rawRpcMints.map(item => item.mint),
-      ...geckoNew.slice(0, 20).map(pool => pool.mint),
-      ...geckoTrending.slice(0, 10).map(pool => pool.mint),
-      ...profileMints.slice(0, 15),
-      ...boostMints.slice(0, 15),
-      ...launchMints.slice(0, 10),
-      ...xSocialMints,
+      ...launchMints.slice(0, 20),
+      ...geckoNew.slice(0, 15).map(pool => pool.mint),
+      ...profileMints.slice(0, 10),
+      ...boostMints.slice(0, 10),
+      ...geckoTrending.slice(0, 5).map(pool => pool.mint),
+      ...xSocialMints.slice(0, 10),
     ])).slice(0, 60);
 
     if (candidates.length > 0) {
