@@ -21,6 +21,8 @@ import { collectPoolOhlcv } from "../src/discovery/market-history.ts";
 import { AiAnalystService } from "../src/intelligence/ai-analyst.ts";
 import { backfillWalletTransferHistory } from "../src/intelligence/wallet-backfill.ts";
 import { KnowledgeBaseService } from "../src/intelligence/knowledge-base.ts";
+import { recordOperationalError } from "../src/observability.ts";
+import { getScheduledJobNames, recoverStaleScannerRuns } from "../src/schedule-policy.ts";
 
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -174,6 +176,7 @@ test("all migrations apply in order and create the foundation evidence schema", 
     "address_labels", "wallet_funding_edges", "creator_launch_outcomes",
     "opportunity_assessments", "outcome_labels", "outcome_cohort_tokens",
     "outcome_label_revisions", "outcome_cohort_cursors", "calibration_reports", "provider_health_history",
+    "operational_errors",
     "paper_sessions", "paper_positions", "paper_trades", "risk_assessments",
   ]) {
     assert.ok(names.includes(table), `missing table ${table}`);
@@ -2007,4 +2010,80 @@ test("AI Analyst uses the configured Cloudflare Workers AI binding without an ex
   assert.equal(requestedModel, "@cf/zai-org/glm-4.7-flash");
   assert.equal(requestedMessages.length, 2);
   assert.match(requestedMessages[0].content, /Do not recommend or execute trades/);
+});
+
+test("operational errors are persisted with bounded fields and retrievable metadata", async () => {
+  const db = createDatabase();
+  await recordOperationalError(db, {
+    scope: "api",
+    name: "DatabaseError",
+    message: "Query failed at https://rpc.example/rpc?api-key=supersecret Authorization: Bearer abc123",
+    stack: "DatabaseError: api_key=anothersecret",
+    route: "GET /api/status",
+    metadata: { requestId: "request-123", stage: "test", token: "hidden-token" },
+    occurredAt: "2026-12-30T12:00:00.000Z",
+  });
+  const rows = await db.prepare(
+    "SELECT scope,name,message,stack,route,metadata_json,created_at FROM operational_errors ORDER BY created_at DESC",
+  ).all();
+  assert.equal(rows.results.length, 1);
+  assert.equal(rows.results[0].scope, "api");
+  assert.equal(rows.results[0].name, "DatabaseError");
+  assert.equal(rows.results[0].route, "GET /api/status");
+  assert.doesNotMatch(rows.results[0].message, /supersecret|abc123/);
+  assert.doesNotMatch(rows.results[0].stack, /anothersecret/);
+  assert.doesNotMatch(rows.results[0].metadata_json, /hidden-token/);
+  assert.deepEqual(JSON.parse(rows.results[0].metadata_json), { requestId: "request-123", stage: "test", token: "[redacted]" });
+});
+
+test("stale scanner runs are marked failed while recent runs remain active", async () => {
+  const db = createDatabase();
+  await db.prepare("INSERT INTO scanner_runs (job_name,status,started_at,details_json) VALUES (?,?,?,?)")
+    .bind("market-discovery-solana", "running", "2026-12-30T11:00:00.000Z", JSON.stringify({ phase: "started", keep: true })).run();
+  await db.prepare("INSERT INTO scanner_runs (job_name,status,started_at,details_json) VALUES (?,?,?,?)")
+    .bind("market-discovery-solana", "running", "2026-12-30T11:55:00.000Z", JSON.stringify({ phase: "started" })).run();
+
+  const recovered = await recoverStaleScannerRuns(db, new Date("2026-12-30T12:00:00.000Z"));
+  assert.equal(recovered, 1);
+
+  const rows = await db.prepare("SELECT status,finished_at,details_json FROM scanner_runs ORDER BY started_at").all();
+  assert.equal(rows.results[0].status, "error");
+  assert.equal(rows.results[0].finished_at, "2026-12-30T12:00:00.000Z");
+  assert.deepEqual(JSON.parse(rows.results[0].details_json), {
+    phase: "stale_recovered",
+    keep: true,
+    recoveryReason: "run_exceeded_30_minutes",
+  });
+  assert.equal(rows.results[1].status, "running");
+  assert.equal(rows.results[1].finished_at, null);
+});
+
+test("scheduled job policy keeps core discovery frequent and staggers expensive work", () => {
+  const atFive = getScheduledJobNames(new Date("2026-12-30T12:05:00.000Z"));
+  assert.deepEqual(atFive, [
+    "pumpportal-stream-start",
+    "stale-scanner-run-recovery",
+    "market-discovery-solana",
+    "social-intelligence-scan",
+    "pending-alert-dispatch",
+  ]);
+
+  const atFifteen = getScheduledJobNames(new Date("2026-12-30T12:15:00.000Z"));
+  assert.ok(atFifteen.includes("multi-source-discovery"));
+  assert.ok(atFifteen.includes("direct-pool-discovery"));
+  assert.ok(!atFifteen.includes("pool-ohlcv-collection"));
+
+  const atTwenty = getScheduledJobNames(new Date("2026-12-30T12:20:00.000Z"));
+  assert.deepEqual(atTwenty, [
+    "pumpportal-stream-start",
+    "stale-scanner-run-recovery",
+    "market-discovery-solana",
+    "social-intelligence-scan",
+    "pending-alert-dispatch",
+    "pool-ohlcv-collection",
+  ]);
+
+  const atForty = getScheduledJobNames(new Date("2026-12-30T12:40:00.000Z"));
+  assert.ok(atForty.includes("historical-feature-reconstruction"));
+  assert.ok(!atForty.includes("pool-ohlcv-collection"));
 });

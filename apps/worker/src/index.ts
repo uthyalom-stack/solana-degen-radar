@@ -42,6 +42,8 @@ import { backfillWalletTransferHistory } from "./intelligence/wallet-backfill.ts
 import { LiveSwapService } from "./trading/live-swap-service.ts";
 import type { Env, Pair, SocialAdapter } from "./types.ts";
 import { normalizeSessionId } from "./lib/session.ts";
+import { recordOperationalError } from "./observability.ts";
+import { getScheduledJobNames, recoverStaleScannerRuns } from "./schedule-policy.ts";
 
 export { PumpPortalStream } from "./pumpportal.ts";
 
@@ -1431,6 +1433,22 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return json({ ok: true, role: "operator", capabilities: ["manual_scans", "paper_trading", "operator_settings"] });
   }
 
+  // Recent operational failures are available only to an authenticated operator.
+  if (path === "/api/operator/errors") {
+    if (method !== "GET") return json({ error: "Method not allowed" }, 405);
+    if (!authenticateAdminRequest(request, env)) {
+      return json({ error: "Unauthorized: Admin authorization required" }, 401);
+    }
+    const requestedLimit = Number(url.searchParams.get("limit"));
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.min(100, Math.max(1, Math.floor(requestedLimit)))
+      : 30;
+    const rows = await env.DB.prepare(
+      "SELECT id,scope,name,message,route,job_name,metadata_json,created_at FROM operational_errors ORDER BY created_at DESC LIMIT ?",
+    ).bind(limit).all<any>();
+    return json({ errors: rows.results || [], retentionDays: 30 });
+  }
+
   if (path === "/api/operator/verify-internal") {
     if (method !== "GET") return json({ error: "Method not allowed" }, 405);
     if (!authenticateInternalRequest(request, env)) {
@@ -2656,8 +2674,17 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return json({ error: "Not found" }, 404);
   } catch (error) {
     if (error instanceof ApiError) return json({ error: error.message }, error.status);
-    console.error("Worker API failure:", error);
-    return json({ error: error instanceof Error ? error.message : "Internal server error" }, 400);
+    const requestId = crypto.randomUUID();
+    await recordOperationalError(env.DB, {
+      scope: "api",
+      name: error instanceof Error ? error.name : "UnknownError",
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? error.stack : null,
+      route: `${method} ${path}`,
+      metadata: { requestId },
+    });
+    console.error("Worker API failure:", { requestId, route: path, error });
+    return json({ error: "Internal server error", requestId }, 500);
   }
 }
 
@@ -2907,31 +2934,88 @@ function applyCors(response: Response, request: Request, env: Env): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+async function runScheduledTask(
+  env: Env,
+  jobName: string,
+  task: () => Promise<unknown>,
+): Promise<unknown> {
+  try {
+    const result: any = await task();
+    const errors = Array.isArray(result?.errors) ? result.errors : [];
+    const failed = result?.status === "error" || result?.status === "partial" || result?.state === "error" || errors.length > 0;
+    if (failed) {
+      await recordOperationalError(env.DB, {
+        scope: "scheduled",
+        name: "ScheduledJobFailure",
+        message: errors.length
+          ? errors.map((item: unknown) => typeof item === "string" ? item : JSON.stringify(item)).join("; ").slice(0, 2000)
+          : `${jobName} returned status=${result?.status ?? result?.state ?? "failed"}`,
+        jobName,
+        metadata: { status: result?.status ?? null, errorCount: errors.length },
+      });
+    }
+    return result;
+  } catch (error) {
+    await recordOperationalError(env.DB, {
+      scope: "scheduled",
+      name: error instanceof Error ? error.name : "UnknownError",
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? error.stack : null,
+      jobName,
+    });
+    return { status: "error", errors: [error instanceof Error ? error.message : String(error)] };
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    return applyCors(await routeRequest(request, env), request, env);
+    try {
+      return applyCors(await routeRequest(request, env), request, env);
+    } catch (error) {
+      const requestId = crypto.randomUUID();
+      await recordOperationalError(env.DB, {
+        scope: "api",
+        name: error instanceof Error ? error.name : "UnknownError",
+        message: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : null,
+        route: `${request.method} ${new URL(request.url).pathname}`,
+        metadata: { requestId, stage: "request-wrapper" },
+      });
+      console.error("Worker request wrapper failure:", { requestId, error });
+      return json({ error: "Internal server error", requestId }, 500);
+    }
   },
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
     const pumpPortal = env.PUMPPORTAL_STREAM.get(env.PUMPPORTAL_STREAM.idFromName("pumpportal-new-token-stream"));
-    ctx.waitUntil(
-      Promise.all([
-        pumpPortal.fetch("https://pumpportal.internal/start", { method: "POST" }).then(async response => {
-          if (!response.ok) throw new Error(`PumpPortal stream start failed: HTTP ${response.status}`);
-          return response.json();
-        }).catch(error => ({ state: "error", error: String(error) })),
-        runMarketScan(env),
-        runSocialScan(env),
-        runMultiSourceDiscovery(env),
-        runDirectPoolDiscovery(env).catch(error => ({ signaturesScanned: 0, transactionsParsed: 0, transactionsWithPoolEvents: 0, eventsInserted: 0, programsWithPendingCatchup: 0, errors: [String(error)] })),
-        collectPoolOhlcv(env).catch(error => ({ poolsAttempted: 0, candlesFetched: 0, candlesInserted: 0, errors: [String(error)] })),
-        HistoricalFeatureReconstructionService.reconstruct(env.DB, { limit: 25 }).catch(error => ({
-          featureSetVersion: HistoricalFeatureReconstructionService.featureSetVersion,
-          snapshotsProcessed: 0,
-          featuresInserted: 0,
-          errors: [{ error: String(error) }],
-        })),
-        dispatchPendingAlerts(env),
-      ])
-    );
+    const selected = new Set(getScheduledJobNames(new Date(controller.scheduledTime)));
+    const candidates: Array<[string, () => Promise<unknown>]> = [
+      ["pumpportal-stream-start", async () => {
+        const response = await pumpPortal.fetch("https://pumpportal.internal/start", { method: "POST" });
+        if (!response.ok) throw new Error(`PumpPortal stream start failed: HTTP ${response.status}`);
+        return response.json();
+      }],
+      ["stale-scanner-run-recovery", async () => {
+        const recovered = await recoverStaleScannerRuns(env.DB);
+        if (recovered > 0) {
+          await recordOperationalError(env.DB, {
+            scope: "scheduled",
+            name: "StaleScannerRunRecovered",
+            message: `Recovered ${recovered} scanner run(s) left running for more than 30 minutes.`,
+            jobName: "stale-scanner-run-recovery",
+            metadata: { recovered },
+          });
+        }
+        return { status: "ok", recovered };
+      }],
+      ["market-discovery-solana", () => runMarketScan(env)],
+      ["social-intelligence-scan", () => runSocialScan(env)],
+      ["multi-source-discovery", () => runMultiSourceDiscovery(env)],
+      ["direct-pool-discovery", () => runDirectPoolDiscovery(env)],
+      ["pool-ohlcv-collection", () => collectPoolOhlcv(env)],
+      ["historical-feature-reconstruction", () => HistoricalFeatureReconstructionService.reconstruct(env.DB, { limit: 25 })],
+      ["pending-alert-dispatch", () => dispatchPendingAlerts(env)],
+    ];
+    const jobs = candidates.filter(([name]) => selected.has(name));
+    ctx.waitUntil(Promise.allSettled(jobs.map(([name, task]) => runScheduledTask(env, name, task))));
   },
 };
