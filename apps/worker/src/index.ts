@@ -291,9 +291,12 @@ async function runMarketScan(env: Env) {
         });
       }
 
+      // Bound expensive per-token RPC/security work so scheduled discovery finishes
+      // within its five-minute cadence. New PumpPortal launches are preserved by
+      // the lightweight bonding-curve observation path below.
       const sortedPairs = Array.from(bestPairs.values()).sort(
         (a, b) => (num(b.liquidity?.usd) ?? 0) - (num(a.liquidity?.usd) ?? 0)
-      );
+      ).slice(0, 10);
       const dexObservedMints = new Set(sortedPairs.map(pair => pair.baseToken?.address).filter(Boolean));
 
       // Preserve Pump.fun launch candidates before a DEX indexer has created a
