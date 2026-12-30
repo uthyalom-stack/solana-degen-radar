@@ -1268,6 +1268,15 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     return json({ ok: true, name: "solana-degen-radar", timestamp: now() });
   }
 
+  // Dashboard credential check: proves the browser-saved ADMIN_SECRET matches the Worker.
+  if (path === "/api/operator/verify") {
+    if (method !== "GET") return json({ error: "Method not allowed" }, 405);
+    if (!authenticateAdminRequest(request, env)) {
+      return json({ error: "Unauthorized: Missing or invalid radar credentials" }, 401);
+    }
+    return json({ ok: true, role: "operator", capabilities: ["manual_scans", "paper_trading", "operator_settings"] });
+  }
+
   // Route-specific credential separation:
   if (path === "/api/social/ingest") {
     if (method !== "POST") return json({ error: "Method not allowed" }, 405);
