@@ -3,7 +3,7 @@ import type { ProviderHealth } from "@radar/shared";
 import { fetchJson } from "../lib/http.ts";
 
 export type PoolCreationEvidence = {
-  protocol: "raydium_cpmm" | "meteora_dlmm";
+  protocol: "raydium_cpmm" | "raydium_clmm" | "meteora_dlmm";
   poolAddress: string;
   mintA: string;
   mintB: string;
@@ -30,6 +30,7 @@ function decodeBase58Prefix(value: string, length = 8): number[] {
   return [...Array(leading).fill(0), ...significant].slice(0, length);
 }
 const POOL_INIT_DISCRIMINATORS = new Map<string, { protocol: PoolCreationEvidence["protocol"]; instruction: string; pool: number; mintA: number; mintB: number }>([
+  ["233,146,209,142,207,104,64,188", { protocol: "raydium_clmm", instruction: "create_pool", pool: 2, mintA: 3, mintB: 4 }],
   ["175,175,109,31,13,152,155,237", { protocol: "raydium_cpmm", instruction: "initialize", pool: 3, mintA: 4, mintB: 5 }],
   ["67,153,175,39,218,16,38,32", { protocol: "raydium_cpmm", instruction: "initialize_v2", pool: 3, mintA: 4, mintB: 5 }],
   ["45,154,237,210,221,15,166,92", { protocol: "meteora_dlmm", instruction: "initialize_lb_pair", pool: 0, mintA: 2, mintB: 3 }],
@@ -38,14 +39,18 @@ const POOL_INIT_DISCRIMINATORS = new Map<string, { protocol: PoolCreationEvidenc
   ["243,73,129,126,51,19,241,107", { protocol: "meteora_dlmm", instruction: "initialize_customizable_permissionless_lb_pair2", pool: 0, mintA: 2, mintB: 3 }],
 ]);
 export function parsePoolCreationInstructions(instructions: any[], accountKeys: string[] = []): PoolCreationEvidence[] {
-  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  const raydiumCpmm = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  const raydiumClmm = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
   const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
   const output: PoolCreationEvidence[] = [];
   for (const instruction of instructions || []) {
     const programId = instruction?.programId;
-    if ((programId !== raydium && programId !== meteora) || typeof instruction?.data !== "string") continue;
+    if (![raydiumCpmm, raydiumClmm, meteora].includes(programId) || typeof instruction?.data !== "string") continue;
     const spec = POOL_INIT_DISCRIMINATORS.get(decodeBase58Prefix(instruction.data).join(","));
-    if (!spec || (spec.protocol === "raydium_cpmm" && programId !== raydium) || (spec.protocol === "meteora_dlmm" && programId !== meteora)) continue;
+    if (!spec ||
+      (spec.protocol === "raydium_cpmm" && programId !== raydiumCpmm) ||
+      (spec.protocol === "raydium_clmm" && programId !== raydiumClmm) ||
+      (spec.protocol === "meteora_dlmm" && programId !== meteora)) continue;
     const accounts = Array.isArray(instruction.accounts) ? instruction.accounts : [];
     const resolve = (index: number) => typeof accounts[index] === "string" ? accounts[index] : typeof accounts[index] === "number" ? accountKeys[accounts[index]] || "" : "";
     const poolAddress = resolve(spec.pool), mintA = resolve(spec.mintA), mintB = resolve(spec.mintB);
@@ -743,6 +748,7 @@ export class SolanaRpcClient {
     const programs = [
       "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
       "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+      "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
     ];
     const output: Array<{ signature: string; slot: number | null; blockTime: number | null; poolCreation: PoolCreationEvidence }> = [];
     const boundedLimit = Math.max(1, Math.min(10, Math.floor(limit)));
@@ -754,6 +760,7 @@ export class SolanaRpcClient {
         for (const poolCreation of tx?.poolCreations || []) {
           if (poolCreation.protocol === "raydium_cpmm" && programId !== programs[0]) continue;
           if (poolCreation.protocol === "meteora_dlmm" && programId !== programs[1]) continue;
+          if (poolCreation.protocol === "raydium_clmm" && programId !== programs[2]) continue;
           output.push({ signature: signature.signature, slot: signature.slot, blockTime: signature.blockTime, poolCreation });
         }
       }
