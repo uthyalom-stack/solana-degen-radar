@@ -2,6 +2,7 @@
 
 import { useEffect, useState, use } from "react";
 import Link from "next/link";
+import { buildPnlCardSvg } from "../../lib/pnl-card";
 
 interface PnlCard {
   id: string;
@@ -89,6 +90,32 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
   const isOpen = card.details?.positionStatus === "open";
   const totalPnlUsd = Number(card.details?.totalPnlUsd ?? (Number(card.realized_pnl_usd || 0) + Number(card.unrealized_pnl_usd || 0)));
   const isPositive = totalPnlUsd >= 0;
+  const cardSvg = buildPnlCardSvg({
+    cardId: card.id,
+    tradeType: card.trade_type,
+    symbol: card.symbol,
+    name: card.name,
+    mint: card.mint,
+    investedUsd: Number(card.invested_usd || 0),
+    realizedPnlUsd: Number(card.realized_pnl_usd || 0),
+    unrealizedPnlUsd: Number(card.unrealized_pnl_usd || 0),
+    totalPnlUsd,
+    positionStatus: card.details?.positionStatus || "closed",
+    currentPriceUsd: card.details?.currentPriceUsd ?? card.sell_price_usd,
+    currentValueUsd: card.details?.currentValueUsd,
+    marketCapUsd: card.details?.marketCapUsd,
+    roiPct: Number(card.roi_pct || 0),
+    buyPriceUsd: card.buy_price_usd,
+    sellPriceUsd: card.sell_price_usd,
+    quantity: card.quantity ?? card.details?.quantity,
+    openedAt: card.details?.openedAt,
+    closedAt: card.details?.closedAt,
+    currentObservedAt: card.details?.currentObservedAt,
+    durationSeconds: card.duration_seconds ?? card.details?.durationSeconds,
+    verificationUrl: typeof window !== "undefined" ? window.location.href : undefined,
+    txSignature: card.tx_signature,
+  });
+  const cardImageUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(cardSvg)}`;
 
   return (
     <div style={{ minHeight: "100vh", background: "#06090e", color: "#fff", padding: "40px 20px", display: "flex", flexDirection: "column", alignItems: "center" }}>
@@ -130,6 +157,10 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
             <span style={{fontSize:11,fontWeight:800,padding:"4px 8px",borderRadius:4,background:isOpen?"rgba(34,197,94,0.14)":"rgba(100,116,139,0.2)",color:isOpen?"#86efac":"#94a3b8",border:isOpen?"1px solid rgba(34,197,94,0.35)":"1px solid rgba(100,116,139,0.4)"}}>
               {isOpen ? "OPEN POSITION" : "CLOSED TRADE"}
             </span>
+          </div>
+
+          <div style={{ margin: "22px 0", borderRadius: 14, overflow: "hidden", border: "1px solid rgba(255,255,255,0.1)" }}>
+            <img src={cardImageUrl} alt="Verified PnL card" style={{ width: "100%", height: "auto", display: "block" }} />
           </div>
 
           <div style={{ textAlign: "center", margin: "24px 0", padding: "16px 0", background: "rgba(255, 255, 255, 0.02)", borderRadius: 12 }}>
