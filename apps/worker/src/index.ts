@@ -417,10 +417,6 @@ async function runMarketScan(env: Env) {
           JSON.stringify(pair.txns?.m5 || {}),
           JSON.stringify({ ...pair, marketDataSource: "dexscreener_pair" }),
         ).run();
-        const marketProvider = pair.url?.includes("geckoterminal.com") ? "geckoterminal" : "dexscreener";
-        const marketSourceEventAt = pair.pairCreatedAt != null && Number.isFinite(Number(pair.pairCreatedAt))
-          ? new Date(Number(pair.pairCreatedAt)).toISOString()
-          : null;
         await EvidenceLedger.record(env.DB, {
           entityType: "token",
           entityId: mint,
