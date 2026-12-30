@@ -2308,10 +2308,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         },
         ...providerConfiguration,
         aiAnalyst: {
-          configured: isConfigured(env.AI_API_KEY) && isConfigured(env.AI_MODEL),
-          providerHost: isConfigured(env.AI_BASE_URL) ? (() => { try { return new URL(env.AI_BASE_URL!).hostname; } catch { return "invalid_url"; } })() : "api.groq.com",
-          modelConfigured: isConfigured(env.AI_MODEL),
-          status: isConfigured(env.AI_API_KEY) && isConfigured(env.AI_MODEL) ? "configured_unverified" : "not_configured",
+          configured: (isConfigured(env.AI_API_KEY) && isConfigured(env.AI_MODEL)) || Boolean(env.AI),
+          providerHost: Boolean(env.AI) && !(isConfigured(env.AI_API_KEY) && isConfigured(env.AI_MODEL))
+            ? "Cloudflare Workers AI"
+            : isConfigured(env.AI_BASE_URL) ? (() => { try { return new URL(env.AI_BASE_URL!).hostname; } catch { return "invalid_url"; } })() : "api.groq.com",
+          model: env.AI_MODEL || (env.AI ? "@cf/zai-org/glm-4.7-flash" : null),
+          modelConfigured: isConfigured(env.AI_MODEL) || Boolean(env.AI),
+          dailyRequestLimit: Math.max(1, Math.min(20, Number(env.AI_DAILY_REQUEST_LIMIT) || 5)),
+          status: (isConfigured(env.AI_API_KEY) && isConfigured(env.AI_MODEL)) || Boolean(env.AI) ? "configured_unverified" : "not_configured",
         },
         securityCredentials: {
           hasAdminSecret: isConfigured(env.ADMIN_SECRET),
