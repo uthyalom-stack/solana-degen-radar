@@ -10,7 +10,14 @@ type AnalystResult = {
   answer?: string;
   model?: string;
   provider?: string;
-  context?: { evidenceCount?: number; evidenceCoverage?: string; mint?: string | null; token?: unknown; evidence?: unknown[] };
+  context?: {
+    evidenceCount?: number;
+    evidenceCoverage?: string;
+    mint?: string | null;
+    token?: unknown;
+    evidence?: unknown[];
+    knowledgeMatches?: Array<{ chunkId: string; title: string; source: string; score: number; content: string }>;
+  };
 };
 
 export default function AnalystPage() {
@@ -77,6 +84,17 @@ export default function AnalystPage() {
             </div>
             {result.message && <p style={{ color: "#e7c58b", lineHeight: 1.6 }}>{result.message}</p>}
             {result.answer && <article style={{ whiteSpace: "pre-wrap", lineHeight: 1.75, marginTop: 18 }}>{result.answer}</article>}
+            {result.context?.knowledgeMatches?.length ? (
+              <div style={{ marginTop: 22, borderTop: "1px solid #273348", paddingTop: 16 }}>
+                <strong>Retrieved knowledge passages</strong>
+                {result.context.knowledgeMatches.map(match => (
+                  <div key={match.chunkId} style={{ marginTop: 12 }}>
+                    <div style={{ color: "#a9c8ff", fontSize: 13 }}>{match.title} · {match.source} · {match.chunkId}</div>
+                    <p style={{ color: "#aebbd0", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>{match.content}</p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {result.model && <p style={{ color: "#71839f", fontSize: 12, marginTop: 24 }}>Model: {result.model} · Provider: {result.provider}</p>}
             {result.context?.evidence?.length === 0 && <p style={{ color: "#e7c58b" }}>No canonical evidence records were available for this query. Treat the response as ungrounded until evidence is collected.</p>}
           </section>
