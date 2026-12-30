@@ -68,7 +68,25 @@ export class DexScreenerClient {
       return { price, liquidity: Number(pair.liquidity?.usd) || 0 };
     }).filter(candidate => candidate.price != null && Number.isFinite(candidate.price) && candidate.price > 0)
       .sort((a, b) => b.liquidity - a.liquidity);
-    const price = Number(candidates[0]?.price);
+    let price = Number(candidates[0]?.price);
+    if (!Number.isFinite(price) || price <= 0) {
+      // PumpPortal launch market caps are SOL-denominated. Keep their USD
+      // conversion available when DEX Screener is rate-limited or has no SOL pair.
+      try {
+        const response = await fetchWithRetry(
+          "https://api.coinbase.com/v2/prices/SOL-USD/spot",
+          { headers: { Accept: "application/json", "User-Agent": "SolanaDegenRadar/1.0" } },
+          { provider: "sol-price-fallback", timeoutMs: 8_000, retries: 0 },
+        );
+        if (response.ok) {
+          const data = await response.json() as { data?: { amount?: string } };
+          const fallbackPrice = Number(data?.data?.amount);
+          if (Number.isFinite(fallbackPrice) && fallbackPrice > 0) price = fallbackPrice;
+        }
+      } catch {
+        // The USD conversion remains explicitly unavailable if both sources fail.
+      }
+    }
     if (!Number.isFinite(price) || price <= 0) return null;
     cachedSolUsd = { price, expiresAt: Date.now() + 60_000 };
     return price;
