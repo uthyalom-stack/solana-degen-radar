@@ -24,6 +24,10 @@ type Token = {
   volume_1h_usd?: number;
   volume_5m_usd?: number;
   market_cap_usd?: number;
+  market_cap_sol?: number;
+  market_cap_source?: string;
+  first_seen_at?: string;
+  pair_created_at?: string | number;
   fdv_usd?: number;
   momentum_score?: number;
   risk_score?: number;
@@ -112,6 +116,13 @@ type Portfolio = {
 type OpportunityRecord = {
   id: string;
   mint: string;
+  name?: string | null;
+  symbol?: string | null;
+  firstSeenAt?: string | null;
+  marketCapUsd?: number | null;
+  marketCapSol?: number | null;
+  priceUsd?: number | null;
+  liquidityUsd?: number | null;
   generatedAt: string;
   verdict: string;
   noTrade: boolean;
@@ -270,10 +281,12 @@ const parseList = (value?: string) => {
 
 // Client-side authentication token support (configured via localStorage or environment)
 function getStoredAuthSecret(): string {
-  if (typeof window !== "undefined") {
-    // Privileged credentials must never be compiled into the public browser bundle.
-    return localStorage.getItem("radar_auth_secret") || "";
-  }
+  if (typeof window !== "undefined") return localStorage.getItem("radar_auth_secret") || "";
+  return "";
+}
+
+function getStoredInternalSecret(): string {
+  if (typeof window !== "undefined") return localStorage.getItem("radar_internal_secret") || "";
   return "";
 }
 
@@ -282,9 +295,11 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   // RADAR_API_URL. A configured base talks to the Worker directly.
   const url = `${API}${path}`;
   const secret = getStoredAuthSecret();
+  const internalSecret = getStoredInternalSecret();
   const headers: Record<string, string> = {
     "content-type": "application/json",
     ...(secret ? { "x-radar-secret": secret } : {}),
+    ...(internalSecret ? { "x-radar-internal-secret": internalSecret } : {}),
     ...(init?.headers as Record<string, string> || {}),
   };
 
@@ -314,7 +329,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const message = String(data?.error || `Request failed (${response.status})`);
     if (response.status === 401 && /radar credentials|admin authorization|internal or admin authorization/i.test(message)) {
-      throw new Error("Operator access is not authenticated. Open Settings → Operator Access, paste the exact ADMIN_SECRET value configured on the Worker, press Save Token, then Verify Access.");
+      throw new Error("Operator access was rejected. In Settings → Operator Access, save the exact ADMIN_SECRET for paper trading, or the exact INTERNAL_WORKER_SECRET for manual scans, then use Verify Access. Cloudflare secrets and browser-saved credentials are separate.");
     }
     throw new Error(message);
   }
@@ -454,7 +469,9 @@ export default function Home() {
   // Settings & Responsive Sidebar State
   const [customRpcUrl, setCustomRpcUrl] = useState("https://solana-rpc.publicnode.com");
   const [authSecretInput, setAuthSecretInput] = useState("");
+  const [internalSecretInput, setInternalSecretInput] = useState("");
   const [operatorAccessVerified, setOperatorAccessVerified] = useState(false);
+  const [internalAccessVerified, setInternalAccessVerified] = useState(false);
   const [slippageToleranceBps, setSlippageToleranceBps] = useState(50);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -522,11 +539,18 @@ export default function Home() {
     const configuredSpotifyClientId = process.env.NEXT_PUBLIC_SPOTIFY_CLIENT_ID || "";
     setSpotifyClientId(savedSpotifyClientId || configuredSpotifyClientId);
     const savedOperatorSecret = window.localStorage.getItem("radar_auth_secret") || "";
+    const savedInternalSecret = window.localStorage.getItem("radar_internal_secret") || "";
     setAuthSecretInput(savedOperatorSecret);
+    setInternalSecretInput(savedInternalSecret);
     if (savedOperatorSecret) {
       void apiRequest<{ ok: boolean }>("/api/operator/verify")
         .then(() => setOperatorAccessVerified(true))
         .catch(() => setOperatorAccessVerified(false));
+    }
+    if (savedInternalSecret) {
+      void apiRequest<{ ok: boolean }>("/api/operator/verify-internal")
+        .then(() => setInternalAccessVerified(true))
+        .catch(() => setInternalAccessVerified(false));
     }
   }, []);
 
@@ -746,10 +770,20 @@ export default function Home() {
     setError("");
     setMessage("");
     setOperatorAccessVerified(false);
+    setInternalAccessVerified(false);
     try {
-      await apiRequest<{ ok: boolean }>("/api/operator/verify");
-      setOperatorAccessVerified(true);
-      setMessage("Operator access verified. Scanner and paper-trading actions are authorized.");
+      const [adminResult, internalResult] = await Promise.allSettled([
+        authSecretInput.trim() ? apiRequest<{ ok: boolean }>("/api/operator/verify") : Promise.reject(new Error("ADMIN_SECRET not entered")),
+        internalSecretInput.trim() ? apiRequest<{ ok: boolean }>("/api/operator/verify-internal") : Promise.reject(new Error("INTERNAL_WORKER_SECRET not entered")),
+      ]);
+      const adminOk = adminResult.status === "fulfilled";
+      const internalOk = internalResult.status === "fulfilled";
+      setOperatorAccessVerified(adminOk);
+      setInternalAccessVerified(internalOk);
+      if (adminOk && internalOk) setMessage("Both credentials verified. Paper trading and manual scanner triggers are authorized.");
+      else if (adminOk) setMessage("ADMIN_SECRET verified. Paper trading and manual scanner triggers are authorized.");
+      else if (internalOk) setMessage("INTERNAL_WORKER_SECRET verified for manual scans. Add the ADMIN_SECRET to enable paper trading.");
+      else throw new Error("Neither credential was accepted. Check the exact Cloudflare Worker secret values, save them here, and verify again.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Operator access verification failed");
     } finally {
@@ -1581,12 +1615,14 @@ export default function Home() {
                 <thead>
                   <tr>
                     <th>Token</th>
+                    <th>Market Cap</th>
                     <th>Price</th>
                     <th>Liquidity</th>
                     <th>1h Vol / 5m</th>
                     <th>{tab === "launches" ? "Launch Momentum" : "Momentum Score"}</th>
                     <th>Risk Assessment</th>
                     <th>Whale %</th>
+                    <th>First seen</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -1620,6 +1656,10 @@ export default function Home() {
                               🏷️ {t.matched_narratives}
                             </div>
                           )}
+                        </td>
+                        <td>
+                          <div>{t.market_cap_usd != null ? money(t.market_cap_usd) : t.market_cap_sol != null ? `${Number(t.market_cap_sol).toFixed(2)} SOL` : "—"}</div>
+                          <div className="muted tiny">{t.market_cap_source === "pumpportal_bonding_curve" ? "PumpPortal curve estimate" : t.market_cap_source === "dexscreener_pair" ? "DEX pair" : "Market cap unavailable"}</div>
                         </td>
                         <td>{money(t.price_usd)}</td>
                         <td>{money(t.liquidity_usd)}</td>
@@ -1657,6 +1697,10 @@ export default function Home() {
                           </div>
                         </td>
                         <td>{t.top10_holder_percent != null ? `${t.top10_holder_percent.toFixed(1)}%` : "—"}</td>
+                        <td>
+                          <div>{t.pair_created_at && Number.isFinite(Number(t.pair_created_at)) ? new Date(Number(t.pair_created_at)).toLocaleString() : t.first_seen_at ? new Date(t.first_seen_at).toLocaleString() : "—"}</div>
+                          <div className="muted tiny">{t.pair_created_at ? "DEX pair created" : t.first_seen_at ? "First detected by Radar" : "Launch time unknown"}</div>
+                        </td>
                         <td>
                           <div style={{ display: "flex", gap: 8 }}>
                             <button className="button outline" style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => inspectToken(t)}>
@@ -1708,7 +1752,9 @@ export default function Home() {
                 <thead>
                   <tr>
                     <th>Token</th>
-                    <th>Verdict</th>
+                    <th>Market Cap</th>
+                    <th>First seen</th>
+                    <th>Verdict / blockers</th>
                     <th>Risk</th>
                     <th>Momentum</th>
                     <th>Scenario range</th>
@@ -1724,12 +1770,17 @@ export default function Home() {
                     const range = multiples.length ? `${Math.min(...multiples).toFixed(2)}x – ${Math.max(...multiples).toFixed(2)}x` : "—";
                     return (
                       <tr key={record.id}>
-                        <td className="font-mono tiny">{record.mint}</td>
+                        <td>
+                          <strong>{record.symbol || record.name || record.mint.slice(0, 8)}</strong>
+                          <div className="muted tiny font-mono">{record.mint}</div>
+                        </td>
+                        <td>{record.marketCapUsd != null ? money(record.marketCapUsd) : record.marketCapSol != null ? `${Number(record.marketCapSol).toFixed(2)} SOL` : "—"}</td>
+                        <td>{record.firstSeenAt ? new Date(record.firstSeenAt).toLocaleString() : "—"}</td>
                         <td>
                           <span className={`risk ${record.noTrade ? "high" : record.verdict === "paper_entry_candidate" ? "low" : "mid"}`}>
                             {record.verdict.replace(/_/g, " ")}
                           </span>
-                          {record.noTrade && <div className="muted tiny">No trade</div>}
+                          {record.noTrade && <div className="muted tiny">{record.assessment?.blockers?.slice(0, 2).join(" · ") || "No trade until blockers are resolved"}</div>}
                         </td>
                         <td>{record.riskScore ?? "—"}</td>
                         <td>{record.momentumScore ?? "—"}</td>
@@ -2874,19 +2925,15 @@ export default function Home() {
             <h4>Operator Access</h4>
             <div className="panel" style={{ padding: 18, marginBottom: 18 }}>
               <p className="muted small" style={{ marginTop: 0 }}>
-                Paper trades and manual scans require the Worker's ADMIN_SECRET. Setting a Cloudflare secret alone does not sign this browser in: paste the same ADMIN_SECRET here and save it. INTERNAL_WORKER_SECRET is separate and is not needed for dashboard actions.
-                The operator secret is kept in this browser's local storage and sent only to the configured Radar API origin. It is never compiled into the public bundle.
+                Cloudflare secrets must also be entered in this browser. ADMIN_SECRET enables paper trading and all admin actions. INTERNAL_WORKER_SECRET is an optional separate credential for manual scanner triggers. They are stored locally and sent only to the Radar API; neither is included in the public bundle.
               </p>
               <label style={{ fontSize: 13, color: "#8b99ac", display: "block", marginBottom: 10 }}>
-                Operator access token (`ADMIN_SECRET`)
-                <input
-                  type="password"
-                  autoComplete="off"
-                  placeholder="Enter the Worker ADMIN_SECRET"
-                  value={authSecretInput}
-                  onChange={e => setAuthSecretInput(e.target.value)}
-                  style={{ width: "100%", background: "#111924", border: "1px solid #283749", color: "#fff", padding: 8, borderRadius: 6, marginTop: 4 }}
-                />
+                Admin access token (`ADMIN_SECRET`) — required for paper trading
+                <input type="password" autoComplete="off" placeholder="Paste the exact Worker ADMIN_SECRET" value={authSecretInput} onChange={e => setAuthSecretInput(e.target.value)} style={{ width: "100%", background: "#111924", border: "1px solid #283749", color: "#fff", padding: 8, borderRadius: 6, marginTop: 4 }} />
+              </label>
+              <label style={{ fontSize: 13, color: "#8b99ac", display: "block", marginBottom: 10 }}>
+                Internal scanner token (`INTERNAL_WORKER_SECRET`) — optional fallback for manual scans
+                <input type="password" autoComplete="off" placeholder="Paste the exact Worker INTERNAL_WORKER_SECRET" value={internalSecretInput} onChange={e => setInternalSecretInput(e.target.value)} style={{ width: "100%", background: "#111924", border: "1px solid #283749", color: "#fff", padding: 8, borderRadius: 6, marginTop: 4 }} />
               </label>
               <div className="row" style={{ justifyContent: "flex-start", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <button
@@ -2895,24 +2942,33 @@ export default function Home() {
                     if (typeof window === "undefined") return;
                     if (authSecretInput.trim()) localStorage.setItem("radar_auth_secret", authSecretInput.trim());
                     else localStorage.removeItem("radar_auth_secret");
+                    if (internalSecretInput.trim()) localStorage.setItem("radar_internal_secret", internalSecretInput.trim());
+                    else localStorage.removeItem("radar_internal_secret");
                     setOperatorAccessVerified(false);
-                    setMessage(authSecretInput.trim() ? "Operator token stored in this browser. Verify it before scanning or paper trading." : "Operator token cleared");
+                    setInternalAccessVerified(false);
+                    setMessage(authSecretInput.trim() || internalSecretInput.trim() ? "Credentials stored in this browser. Verify them before scanning or paper trading." : "Operator credentials cleared");
                   }}
                 >
                   Save Token
                 </button>
-                <button className="button outline" disabled={busy || !authSecretInput.trim()} onClick={verifyOperatorAccess}>
+                <button className="button outline" disabled={busy || (!authSecretInput.trim() && !internalSecretInput.trim())} onClick={verifyOperatorAccess}>
                   Verify Access
                 </button>
                 <span className="muted small" role="status" aria-live="polite">
-                  {operatorAccessVerified ? "✓ Operator access verified" : "Operator access not verified"}
+                  {operatorAccessVerified ? "✓ Admin verified" : "Admin not verified"} · {internalAccessVerified ? "✓ Internal verified" : "Internal not verified"}
                 </span>
                 <button
                   className="button outline"
                   onClick={() => {
-                    if (typeof window !== "undefined") localStorage.removeItem("radar_auth_secret");
+                    if (typeof window !== "undefined") {
+                      localStorage.removeItem("radar_auth_secret");
+                      localStorage.removeItem("radar_internal_secret");
+                    }
                     setAuthSecretInput("");
-                    setMessage("Operator token cleared");
+                    setInternalSecretInput("");
+                    setOperatorAccessVerified(false);
+                    setInternalAccessVerified(false);
+                    setMessage("Operator credentials cleared");
                   }}
                 >
                   Clear Token
@@ -3246,7 +3302,7 @@ export default function Home() {
 
           {tab === "performance" && <PerformanceWorkspace />}
           {tab === "streaks" && <StreaksWorkspace />}
-          {tab === "pnl" && <PnlWorkspace walletAddress={phantomAddress} />}
+          {tab === "pnl" && <PnlWorkspace walletAddress={phantomAddress} sessionId={activeSession} />}
           {tab === "x_intel" && <XDiscoveryWorkspace />}
 
           {/* Operational Principles Footer */}
