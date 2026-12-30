@@ -1052,6 +1052,7 @@ export default function Home() {
   const backtestAvailableSnapshots = Number(latestBacktestSummary.availableDatasetSnapshotCount || 0);
   const backtestMissingSignals = Number(latestBacktestSummary.snapshotsMissingRequiredSignals || 0);
   const backtestWasTruncated = Number(latestBacktestSummary.datasetTruncated || 0) > 0;
+  const backtestUsesOhlcv = Number(latestBacktestSummary.datasetSourceIsOhlcv || 0) > 0;
   const backtestCoverageLabel = !backtestRuns.length
     ? "Not yet run"
     : backtestSnapshotCount > 0
@@ -1060,7 +1061,7 @@ export default function Home() {
   const backtestCoverageDetail = !backtestRuns.length
     ? "No historical replay has been saved"
     : backtestSnapshotCount > 0
-      ? backtestAvailableSnapshots.toLocaleString() + " deduplicated observations available · " + backtestMissingSignals.toLocaleString() + " missing required signals · price-snapshot replay only"
+      ? backtestAvailableSnapshots.toLocaleString() + " deduplicated observations available · " + backtestMissingSignals.toLocaleString() + " missing required signals · " + (backtestUsesOhlcv ? "hourly OHLCV with derived momentum proxy" : "price-snapshot replay")
       : "Older run has no persisted dataset coverage diagnostics";
 
   const workspaceMeta: Record<string, { eyebrow: string; title: string; description: string; metrics: Array<{ label: string; value: string; detail: string }> }> = {
@@ -1135,7 +1136,7 @@ export default function Home() {
       { label: "Critical", value: String(alerts.filter(a => a.severity === "critical").length), detail: "Highest severity" },
       { label: "Warnings", value: String(alerts.filter(a => a.severity === "warning").length), detail: "Require review" },
     ] },
-    backtesting: { eyebrow: "ANALYTICS / VALIDATION", title: "Strategy research lab", description: "These are chronological price-snapshot replays, not execution-grade backtests or forecasts. Missing signals and incomplete market/route history can materially change results.", metrics: [
+    backtesting: { eyebrow: "ANALYTICS / VALIDATION", title: "Strategy research lab", description: "These are chronological historical-data replays, not execution-grade backtests or forecasts. Hourly OHLCV runs use a derived past-only momentum proxy. Missing signals and incomplete liquidity/route/fill history can materially change results.", metrics: [
       { label: "Backtest runs", value: String(backtestRuns.length), detail: "Stored strategy runs" },
       { label: "Historical trades", value: String(backtestRuns.reduce((n, r) => n + Number(r.total_trades || 0), 0)), detail: "Across returned runs" },
       { label: "Data coverage", value: backtestCoverageLabel, detail: backtestCoverageDetail },
