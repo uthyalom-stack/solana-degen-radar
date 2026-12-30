@@ -12,6 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check patch whitespace
+        run: git diff --check
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
