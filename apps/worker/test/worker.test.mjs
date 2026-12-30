@@ -111,6 +111,24 @@ test("DEX Screener exposes provider failures to the scanner instead of silently 
   }
 });
 
+test("PumpPortal launch discovery does not hide event-store failures", async () => {
+  const db = {
+    prepare() {
+      return {
+        bind() {
+          return {
+            all: async () => { throw new Error("D1 read unavailable"); },
+          };
+        },
+      };
+    },
+  };
+  await assert.rejects(
+    () => PumpFunDiscovery.getRecentPumpPortalLaunches(db, 100),
+    /D1 read unavailable/,
+  );
+});
+
 test("PumpPortal event IDs deduplicate repeated events when transaction IDs are missing", () => {
   const first = getPumpPortalEventId({ mint: "So11111111111111111111111111111111111111112", txType: "create" });
   const repeated = getPumpPortalEventId({ mint: "So11111111111111111111111111111111111111112", txType: "create" });
