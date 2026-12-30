@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS pool_creation_events (
   id TEXT PRIMARY KEY,
   signature TEXT NOT NULL,
   slot INTEGER,
-  protocol TEXT NOT NULL CHECK (protocol IN ('raydium_cpmm','meteora_dlmm')),
+  protocol TEXT NOT NULL CHECK (protocol IN ('raydium_cpmm','raydium_clmm','meteora_dlmm')),
   instruction_name TEXT NOT NULL,
   pool_address TEXT NOT NULL,
   mint_a TEXT NOT NULL,
