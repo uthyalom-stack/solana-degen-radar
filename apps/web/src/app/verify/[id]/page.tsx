@@ -100,7 +100,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
         </div>
 
         <div style={{ borderRadius: 16, padding: 24, background: "linear-gradient(135deg, #0d1522 0%, #060b13 100%)", border: "1px solid #223249" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
             <div>
               <h2 style={{ margin: 0, fontSize: 22 }}>
                 {card.symbol || card.name || "Portfolio Performance"}
