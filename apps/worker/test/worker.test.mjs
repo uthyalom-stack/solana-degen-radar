@@ -5,6 +5,8 @@ import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
 import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
+import { derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
+import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { XAdapter } from "../src/adapters/x.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import {
@@ -475,4 +477,36 @@ test("GeckoTerminal OHLCV client validates parameters and parses only valid USD 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test("PumpPortal bonding-curve observations expose a USD market-cap estimate without claiming LP liquidity", () => {
+  const estimate = derivePumpPortalMarketEstimate({
+    marketCapSol: 28.08800645414232,
+    vSolInBondingCurve: 30.0691358,
+    vTokensInBondingCurve: 1070532928.319144,
+  }, 100);
+  assert.ok(estimate.priceUsd > 0);
+  assert.ok(Math.abs(estimate.marketCapUsd - 2808.800645414232) < 0.000001);
+  assert.ok(Math.abs(estimate.marketCapSol - 28.08800645414232) < 0.000001);
+  assert.equal(estimate.solUsdPrice, 100);
+  assert.equal(Object.hasOwn(estimate, "liquidityUsd"), false);
+});
+
+test("Evidence payload serialization safely normalizes optional provider values", () => {
+  const serialized = serializeEvidencePayload({
+    present: "ok",
+    absent: undefined,
+    callback: () => true,
+    amount: 123n,
+    observedAt: new Date("2026-12-30T10:00:00.000Z"),
+    list: [undefined, Symbol("missing")],
+  });
+  const parsed = JSON.parse(serialized);
+  assert.equal(parsed.present, "ok");
+  assert.equal(Object.hasOwn(parsed, "absent"), false);
+  assert.equal(Object.hasOwn(parsed, "callback"), false);
+  assert.equal(parsed.amount, "123");
+  assert.equal(parsed.observedAt, "2026-12-30T10:00:00.000Z");
+  assert.deepEqual(parsed.list, [null, null]);
 });
