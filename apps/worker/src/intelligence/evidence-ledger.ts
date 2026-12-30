@@ -41,23 +41,30 @@ const isoOrNull = (value: string | null | undefined, field: string): string | nu
 };
 
 function stableJson(value: unknown): string {
-  // Match JSON serialization semantics: omit undefined object properties and
-  // serialize undefined array slots as null. Provider payloads often contain
-  // optional fields, and one absent field must not abort an entire market scan.
+  // Normalize provider payloads to JSON-safe values. Optional fields are omitted,
+  // unsupported array entries become null, BigInt becomes a decimal string, and
+  // Date/Error objects retain useful scalar evidence instead of aborting a scan.
+  if (value === undefined || typeof value === "function" || typeof value === "symbol") return "null";
+  if (typeof value === "bigint") return JSON.stringify(value.toString());
+  if (value instanceof Date) return JSON.stringify(Number.isFinite(value.getTime()) ? value.toISOString() : null);
+  if (value instanceof Error) return stableJson({ name: value.name, message: value.message });
   if (Array.isArray(value)) {
-    return `[${value.map(item => item === undefined ? "null" : stableJson(item)).join(",")}]`;
+    return `[${value.map(item => stableJson(item)).join(",")}]`;
   }
   if (value && typeof value === "object") {
     const object = value as Record<string, unknown>;
     const entries = Object.keys(object)
-      .filter(key => object[key] !== undefined)
+      .filter(key => object[key] !== undefined && typeof object[key] !== "function" && typeof object[key] !== "symbol")
       .sort()
       .map(key => `${JSON.stringify(key)}:${stableJson(object[key])}`);
     return `{${entries.join(",")}}`;
   }
   const encoded = JSON.stringify(value);
-  if (encoded === undefined) throw new Error("Evidence payload contains an unsupported value");
-  return encoded;
+  return encoded === undefined ? "null" : encoded;
+}
+
+export function serializeEvidencePayload(value: unknown): string {
+  return stableJson(value);
 }
 
 async function sha256(value: string): Promise<string> {
