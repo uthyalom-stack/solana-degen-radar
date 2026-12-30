@@ -41,7 +41,7 @@ export function buildPnlCardSvg(card: PnlCardImageData): string {
   const symbol = xml(card.symbol || card.name || "TOKEN");
   const name = xml(card.name || card.symbol || "Solana token");
   const mint = xml(card.mint || "Mint not recorded");
-  const verification = xml(card.verificationUrl || ("/verify/" + card.cardId));
+  const verification = xml(card.verificationUrl || "PRIVATE CARD · PUBLIC LINK DISABLED");
   const signature = xml(card.txSignature ? card.txSignature.slice(0, 12) + "…" + card.txSignature.slice(-8) : "Not applicable to paper simulation");
   const roi = (positive ? "+" : "") + Number(card.roiPct || 0).toFixed(2) + "%";
   const pnlLabel = (positive ? "+" : "−") + usd(Math.abs(Number(card.realizedPnlUsd) || 0));
