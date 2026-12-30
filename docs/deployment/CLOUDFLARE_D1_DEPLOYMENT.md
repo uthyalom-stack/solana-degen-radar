@@ -1,6 +1,6 @@
 # Cloudflare deployment preparation (Worker + D1 + dashboard)
 
-Status: preparation only. No Cloudflare resources are created by this document, and no deployment is performed by the offline CI workflow.
+Status: active deployment. The dedicated production D1 database has been created in the Aishatadewole523 account and migrations 0001–0020 have been applied and verified. This document itself does not create resources.
 
 ## Deployment layout
 
@@ -16,22 +16,21 @@ Both configs enable `workers.dev`; a custom domain and DNS zone are not required
 
 The API Worker now enables `workers_dev = true`. The dashboard config already had `workers_dev = true`; both Worker configs now declare an empty `previews` block because the connected Cloudflare Workers Builds preview command (`npx wrangler preview`) rejects Wrangler configs without it. That command is a preview path, not a production deployment command.
 
-## Before provisioning
+## Provisioned Cloudflare target
 
-1. Select the Cloudflare account to own the production database and both Workers. Do not reuse another application's D1 database.
-2. Confirm the account's Workers subdomain is active.
-3. Keep live trading disabled. Do not add a wallet private key or enable live swaps.
-4. Do not configure paid/credentialed providers (X, Helius, PumpPortal, hosted AI, Telegram) unless separately approved. Public DEX Screener, GeckoTerminal, RugCheck and public RPC defaults can be tested without adding those credentials; availability and quotas still depend on the provider.
+- Account: Aishatadewole523 (`61aece9fb45d1e944c2368cc4b58c232`)
+- Workers subdomain: `aishatadewole523.workers.dev`
+- D1 database: `solana-degen-radar`
+- D1 UUID: `469ebb76-bb06-4bb5-be63-e8dc21f48f1d`
+- Primary region: `WEUR`
+- Migrations `0001` through `0020`: applied and verified in `d1_migrations`
+- Schema verification: 76 non-internal tables, including all evidence, outcome, pool, OHLCV, wallet-transfer and knowledge-base tables.
+
+Keep live trading disabled. Do not add a wallet private key or enable live swaps. Do not configure paid/credentialed providers (X, Helius, PumpPortal, hosted AI, Telegram) unless separately approved. Public DEX Screener, GeckoTerminal, RugCheck and public RPC defaults can be tested without adding those credentials; availability and quotas still depend on the provider.
 
 ## Create and bind production D1
 
-Run from the repository root after selecting the account and authenticating Wrangler:
-
-```sh
-npx wrangler d1 create solana-degen-radar
-```
-
-Copy the returned database UUID into `apps/worker/wrangler.toml`, replacing only `REPLACE_AFTER_CREATING_D1`. Keep the binding name `DB`, database name `solana-degen-radar`, and migrations directory `../../migrations`.
+The database has already been created and its UUID is set in `apps/worker/wrangler.toml`. Keep the binding name `DB`, database name `solana-degen-radar`, and migrations directory `../../migrations`.
 
 Apply the checked-in migrations to the remote database:
 
@@ -41,11 +40,11 @@ npx wrangler d1 migrations apply solana-degen-radar --remote --config apps/worke
 npx wrangler d1 migrations list solana-degen-radar --remote --config apps/worker/wrangler.toml
 ```
 
-The final list must show every migration through `0020` applied. Do not deploy the API before this check passes. Never use the local database flag for production migration application.
+The remote database was verified directly: all 20 migration names are present in `d1_migrations`, and 76 non-internal tables exist. Never use the local database flag for production migration application.
 
 ## Configure the API and dashboard origins
 
-After the account subdomain is known, use the exact URLs above.
+The API and dashboard origins are configured for the provisioned account subdomain. The API Worker is `https://solana-degen-radar-worker.aishatadewole523.workers.dev`; the dashboard is `https://solana-degen-radar-dashboard.aishatadewole523.workers.dev`.
 
 1. In `apps/worker/wrangler.toml`, change `DASHBOARD_ORIGIN` from the localhost development value to the exact dashboard URL, for example `https://solana-degen-radar-dashboard.<account-subdomain>.workers.dev`. Do not add a trailing slash or wildcard.
 2. Set the dashboard's production build variables to the API URL:
