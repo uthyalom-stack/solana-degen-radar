@@ -267,10 +267,10 @@ test("RPC rate limits open a circuit breaker instead of retrying every call", as
     const rpc = new SolanaRpcClient({ SOLANA_RPC_URL: "https://rpc.test.invalid" });
     const first = await rpc.rpcCallRaw("getSlot", []);
     assert.equal(first.status, 200);
-    assert.equal(calls, 1);
+    assert.equal(calls, 2);
     const second = await rpc.rpcCallRaw("getSlot", []);
     assert.equal(second.status, 429);
-    assert.equal(calls, 1);
+    assert.equal(calls, 2);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -314,7 +314,7 @@ test("paper trading supports independent sessions, fees, partial exits and stale
   assert.equal(session.session.id, "session-test-01");
   assert.equal(session.cash_balance, 1000);
 
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(Date.now() - 5_000).toISOString();
   await insertToken(db, MINT, { creatorAddress: WALLET, creatorConfidence: "strong" });
   await insertSnapshot(db, MINT, nowIso, 0.001, 60000);
 
@@ -1826,4 +1826,146 @@ test("OHLCV backfill cursor advances into older candles and marks completion", a
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test("Solana RPC falls back to the public mainnet endpoint when the primary is rate limited", async () => {
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async input => {
+    const url = String(input);
+    requested.push(url);
+    if (url === "https://rpc.primary.invalid") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32005, message: "Rate limit exceeded" } }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url === "https://api.mainnet-beta.solana.com") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: 487815123 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    throw new Error(`Unexpected RPC endpoint: ${url}`);
+  };
+  try {
+    const rpc = new SolanaRpcClient({ SOLANA_RPC_URL: "https://rpc.primary.invalid" });
+    const result = await rpc.rpcCallRaw("getSlot", []);
+    assert.equal(result.status, 200);
+    assert.equal(result.result, 487815123);
+    assert.deepEqual(requested, ["https://rpc.primary.invalid", "https://api.mainnet-beta.solana.com"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+
+test("PnL API generates verifiable open-position and closed-trade cards from the paper ledger", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db, ADMIN_SECRET: "test-admin-secret", DASHBOARD_ORIGIN: "*" };
+  await insertToken(db, MINT, { symbol: "PNLTEST", name: "PnL Integration Token" });
+  await insertSnapshot(db, MINT, new Date(Date.now() - 5_000).toISOString(), 0.001, 60_000, { marketCap: 25_000 });
+  await PaperTradingEngine.createSession(db, testEnv, "pnl-integration-01", 500, "PnL Integration");
+
+  const buy = await PaperTradingEngine.buy(db, testEnv, MINT, 50, 50, "pnl-integration-01", "pnl-integration-test");
+  await insertSnapshot(db, MINT, new Date().toISOString(), 0.002, 80_000, { marketCap: 50_000 });
+
+  const worker = (await import("../src/index.ts")).default;
+  const requestContext = { waitUntil() {}, passThroughOnException() {} };
+  const authHeaders = { "content-type": "application/json", "x-radar-secret": "test-admin-secret" };
+  const openResponse = await worker.fetch(new Request("https://radar.test/api/pnl/generate", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ cardType: "trade", tradeType: "PAPER", positionId: buy.positionId, isPublic: true }),
+  }), testEnv, requestContext);
+  assert.equal(openResponse.status, 201);
+  const openCard = await openResponse.json();
+  assert.equal(openCard.positionStatus, "open");
+  assert.equal(openCard.isPublic, true);
+  assert.ok(openCard.currentPriceUsd > 0);
+  assert.ok(openCard.currentValueUsd > 0);
+  assert.equal(openCard.marketCapUsd, 50_000);
+  assert.equal(openCard.totalPnlUsd, openCard.realizedPnlUsd + openCard.unrealizedPnlUsd);
+  assert.ok(openCard.details.openedAt);
+  assert.ok(openCard.details.currentObservedAt);
+
+  const publicOpenResponse = await worker.fetch(new Request(`https://radar.test/api/pnl/card/${openCard.cardId}`), testEnv, requestContext);
+  assert.equal(publicOpenResponse.status, 200);
+  const publicOpenCard = await publicOpenResponse.json();
+  assert.equal(publicOpenCard.details.positionStatus, "open");
+
+  const closed = await PaperTradingEngine.sell(db, testEnv, buy.positionId, 50, "pnl-integration-01", 1);
+  assert.equal(closed.remainingQuantity, 0);
+  const closedResponse = await worker.fetch(new Request("https://radar.test/api/pnl/generate", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ cardType: "trade", tradeType: "PAPER", positionId: buy.positionId, isPublic: true }),
+  }), testEnv, requestContext);
+  assert.equal(closedResponse.status, 201);
+  const closedCard = await closedResponse.json();
+  assert.equal(closedCard.positionStatus, "closed");
+  assert.equal(closedCard.isPublic, true);
+  assert.ok(closedCard.realizedPnlUsd > 0);
+  assert.equal(closedCard.unrealizedPnlUsd, 0);
+  assert.equal(closedCard.totalPnlUsd, closedCard.realizedPnlUsd);
+  assert.ok(closedCard.sellPriceUsd > 0);
+  assert.ok(closedCard.details.openedAt);
+  assert.ok(closedCard.details.closedAt);
+
+  const publicClosedResponse = await worker.fetch(new Request(`https://radar.test/api/pnl/card/${closedCard.cardId}`), testEnv, requestContext);
+  assert.equal(publicClosedResponse.status, 200);
+  const publicClosedCard = await publicClosedResponse.json();
+  assert.equal(publicClosedCard.details.positionStatus, "closed");
+  assert.equal(publicClosedCard.details.source, "paper_trade_ledger");
+});
+
+
+
+
+test("token list surfaces PumpPortal SOL market cap and price when USD conversion is unavailable", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db, DASHBOARD_ORIGIN: "*" };
+  await insertToken(db, MINT, { symbol: "PUMPSOL", name: "PumpPortal SOL Test" });
+  await db.prepare("UPDATE tokens SET metadata_json=? WHERE mint=?")
+    .bind(JSON.stringify({ provider: "pumpportal", raw: { marketCapSol: 28.1 } }), MINT).run();
+  const observedAt = new Date().toISOString();
+  await db.prepare(
+    `INSERT INTO token_snapshots
+      (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
+     VALUES (?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'{}',?)`,
+  ).bind(
+    `snap:pumpportal-sol-fallback:${MINT}`,
+    MINT,
+    null,
+    observedAt,
+    JSON.stringify({ source: "pumpportal_bonding_curve", marketCapSol: 28.1, priceSol: 2.81e-8, marketCapUsd: null, priceUsd: null }),
+  ).run();
+
+  const worker = (await import("../src/index.ts")).default;
+  const response = await worker.fetch(new Request("https://radar.test/api/tokens?limit=10"), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(response.status, 200);
+  const rows = await response.json();
+  const token = rows.find(row => row.mint === MINT);
+  assert.ok(token);
+  assert.equal(token.market_cap_usd, null);
+  assert.equal(token.market_cap_sol, 28.1);
+  assert.equal(token.price_sol, 2.81e-8);
+  assert.equal(token.market_cap_source, "pumpportal_bonding_curve");
+});
+
+
+
+
+test("status never advertises live trading while the Worker configuration disables it", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db, LIVE_TRADING_ENABLED: "false" };
+  const worker = (await import("../src/index.ts")).default;
+  const response = await worker.fetch(new Request("https://radar.test/api/status"), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(response.status, 200);
+  const status = await response.json();
+  assert.equal(status.mode, "simulation");
+  assert.equal(status.supportsLiveTrading, false);
+  assert.equal(status.liveTradingEnabled, false);
 });
