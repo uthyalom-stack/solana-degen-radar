@@ -1,3 +1,4 @@
+# Production deployment: dedicated D1 binding for the Aishatadewole523 account.
 name = "solana-degen-radar"
 main = "src/index.ts"
 compatibility_date = "2026-11-04"
