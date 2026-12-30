@@ -3272,7 +3272,7 @@ export default function Home() {
 
           {tab === "performance" && <PerformanceWorkspace />}
           {tab === "streaks" && <StreaksWorkspace />}
-          {tab === "pnl" && <PnlWorkspace walletAddress={phantomAddress} />}
+          {tab === "pnl" && <PnlWorkspace walletAddress={phantomAddress} sessionId={activeSession} />}
           {tab === "x_intel" && <XDiscoveryWorkspace />}
 
           {/* Operational Principles Footer */}
