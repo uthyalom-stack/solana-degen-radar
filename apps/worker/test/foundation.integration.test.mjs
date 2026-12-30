@@ -323,7 +323,7 @@ test("paper trading supports independent sessions, fees, partial exits and stale
   assert.ok(buy.feeUsd > 0);
   assert.equal(buy.portfolioId, undefined);
 
-  await insertSnapshot(db, MINT, new Date(Date.now() + 1000).toISOString(), 0.002, 80000);
+  await insertSnapshot(db, MINT, new Date().toISOString(), 0.002, 80000);
   const portfolio = await PaperTradingEngine.getPortfolio(db, testEnv, "session-test-01");
   assert.equal(portfolio.positions.length, 1);
   assert.ok(portfolio.positions[0].unrealized_pnl_usd > 90);
