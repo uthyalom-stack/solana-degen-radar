@@ -1569,6 +1569,41 @@ test("knowledge base chunks documents, deduplicates source versions and retrieve
 });
 
 
+test("backtest combines OHLCV and snapshot histories per mint without duplicating a token", async () => {
+  const db = createDatabase();
+  const otherMint = "SnapshotOnlyMint111111111111111111111111111";
+  await insertToken(db, MINT, { symbol: "CANDLE" });
+  await insertToken(db, otherMint, { symbol: "SNAP" });
+  for (let index = 0; index < 2; index++) {
+    const at = `2026-12-30T0${index + 1}:00:00.000Z`;
+    await db.prepare(
+      `INSERT INTO pool_ohlcv_candles
+       (id,mint,pool_address,timeframe,aggregate,candle_at,open_usd,high_usd,low_usd,close_usd,volume_usd,provider,raw_json,observed_at)
+       VALUES (?,?,?,'hour',1,?,?,?,?,?,?,'geckoterminal','{}',?)`,
+    ).bind(`mixed-candle-${index}`, MINT, "PoolAddress1111111111111111111111111111111",
+      at, 0.01, 0.012, 0.009, 0.011 + index * 0.001, 1000 + index * 500, "2026-12-30T03:00:00.000Z").run();
+  }
+  await insertSnapshot(db, MINT, "2026-12-30T02:00:00.000Z", 0.5, 9000, { momentum: 90 });
+  await insertSnapshot(db, otherMint, "2026-12-30T01:00:00.000Z", 0.02, 12000, { momentum: 80 });
+  await insertSnapshot(db, otherMint, "2026-12-30T02:00:00.000Z", 0.03, 14000, { momentum: 85 });
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json) VALUES (?,?,?,?,?,?,?,?)",
+  ).bind("mixed-risk-candle", MINT, "2026-12-30T00:00:00.000Z", 20, "low", "[]", "[]", "{}").run();
+  await db.prepare(
+    "INSERT INTO risk_assessments (id,mint,assessed_at,risk_score,status,flags_json,unknowns_json,evidence_json) VALUES (?,?,?,?,?,?,?,?)",
+  ).bind("mixed-risk-snapshot", otherMint, "2026-12-30T00:00:00.000Z", 20, "low", "[]", "[]", "{}").run();
+
+  const result = await BacktestService.executeBacktest(db, {
+    name: "Mixed replay", minMomentum: 0, maxRiskScore: 50,
+    takeProfitPct: 500, stopLossPct: -90, maxHoldingHours: 48,
+    tradeSizeUsd: 100, initialCapitalUsd: 1000, slippageBps: 50, feeBps: 10,
+  });
+  assert.equal(result.summary.datasetSourceIsOhlcv, 1);
+  assert.equal(result.summary.datasetSourceIsMixed, 1);
+  assert.equal(result.summary.datasetSnapshotCount, 4, "tracked candle mints must not be duplicated from snapshots");
+  assert.equal(result.summary.availableDatasetSnapshotCount, 4);
+});
+
 test("backtest uses hourly OHLCV candles with past-only derived momentum and point-in-time risk", async () => {
   const db = createDatabase();
   await insertToken(db, MINT, { symbol: "CANDLE" });
