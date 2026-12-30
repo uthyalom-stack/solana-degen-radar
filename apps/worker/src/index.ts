@@ -16,7 +16,7 @@ import { TikTokAdapter } from "./adapters/tiktok.ts";
 import { XAdapter } from "./adapters/x.ts";
 import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
-import { derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
+import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
 import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
@@ -316,17 +316,7 @@ async function runMarketScan(env: Env) {
         // This source-event evidence must stay immutable across retries. USD
         // conversion depends on the live SOL/USD quote and belongs only in the
         // time-stamped token snapshot, not in the event's idempotent evidence row.
-        const sourceEvidencePayload = {
-          source: "pumpportal_bonding_curve",
-          mint,
-          signature: typeof event?.signature === "string" ? event.signature : null,
-          bondingCurveKey: event?.bondingCurveKey || null,
-          marketCapSol: estimate.marketCapSol,
-          priceSol: estimate.priceSol,
-          virtualSolReserve: estimate.virtualSolReserve,
-          virtualTokenReserve: estimate.virtualTokenReserve,
-          note: "PumpPortal virtual bonding-curve source observation; not withdrawable liquidity or an executable route.",
-        };
+        const sourceEvidencePayload = buildPumpPortalSourceEvidence(event || {}, estimate);
         await env.DB.prepare(
           `INSERT INTO token_snapshots
             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
