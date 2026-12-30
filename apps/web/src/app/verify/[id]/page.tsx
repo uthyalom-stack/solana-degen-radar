@@ -2,6 +2,7 @@
 
 import { useEffect, useState, use } from "react";
 import Link from "next/link";
+import { buildPnlCardSvg } from "../../../lib/pnl-card";
 
 interface PnlCard {
   id: string;
@@ -21,8 +22,14 @@ interface PnlCard {
   tx_signature?: string;
   is_public: number;
   created_at: string;
+  details?: { openedAt?: string; closedAt?: string; durationSeconds?: number; feesUsd?: number; quantity?: number; exitTxSignature?: string | null; positionStatus?: "open" | "closed"; currentPriceUsd?: number; currentValueUsd?: number; marketCapUsd?: number; currentObservedAt?: string; totalPnlUsd?: number } | null;
   portfolioSummary?: any;
 }
+
+const formatPrice = (value?: number | null) => {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  return "$" + Number(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 12 });
+};
 
 export default function VerifyPnlPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -33,8 +40,9 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
   useEffect(() => {
     async function fetchCard() {
       try {
-        const apiBase = process.env.NEXT_PUBLIC_RADAR_API_URL?.replace(/\/$/, "") || "";
-        if (!apiBase) throw new Error("Radar API is not configured for public PnL verification.");
+        // Prefer the configured API origin, but keep public verification working
+        // through the dashboard's /api rewrite when a build omits the public env var.
+        const apiBase = process.env.NEXT_PUBLIC_RADAR_API_URL?.replace(/\/$/, "") || window.location.origin;
         const res = await fetch(`${apiBase}/api/pnl/card/${encodeURIComponent(id)}`, { cache: "no-store" });
         if (!res.ok) {
           throw new Error(`Record verification failed (HTTP ${res.status})`);
@@ -79,7 +87,35 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
   }
 
   const isLive = card.trade_type === "LIVE";
-  const isPositive = card.roi_pct >= 0;
+  const isOpen = card.details?.positionStatus === "open";
+  const totalPnlUsd = Number(card.details?.totalPnlUsd ?? (Number(card.realized_pnl_usd || 0) + Number(card.unrealized_pnl_usd || 0)));
+  const isPositive = totalPnlUsd >= 0;
+  const cardSvg = buildPnlCardSvg({
+    cardId: card.id,
+    tradeType: card.trade_type,
+    symbol: card.symbol,
+    name: card.name,
+    mint: card.mint,
+    investedUsd: Number(card.invested_usd || 0),
+    realizedPnlUsd: Number(card.realized_pnl_usd || 0),
+    unrealizedPnlUsd: Number(card.unrealized_pnl_usd || 0),
+    totalPnlUsd,
+    positionStatus: card.details?.positionStatus || "closed",
+    currentPriceUsd: card.details?.currentPriceUsd ?? card.sell_price_usd,
+    currentValueUsd: card.details?.currentValueUsd,
+    marketCapUsd: card.details?.marketCapUsd,
+    roiPct: Number(card.roi_pct || 0),
+    buyPriceUsd: card.buy_price_usd,
+    sellPriceUsd: card.sell_price_usd,
+    quantity: card.quantity ?? card.details?.quantity,
+    openedAt: card.details?.openedAt,
+    closedAt: card.details?.closedAt,
+    currentObservedAt: card.details?.currentObservedAt,
+    durationSeconds: card.duration_seconds ?? card.details?.durationSeconds,
+    verificationUrl: typeof window !== "undefined" ? window.location.href : undefined,
+    txSignature: card.tx_signature,
+  });
+  const cardImageUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(cardSvg)}`;
 
   return (
     <div style={{ minHeight: "100vh", background: "#06090e", color: "#fff", padding: "40px 20px", display: "flex", flexDirection: "column", alignItems: "center" }}>
@@ -96,7 +132,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
         </div>
 
         <div style={{ borderRadius: 16, padding: 24, background: "linear-gradient(135deg, #0d1522 0%, #060b13 100%)", border: "1px solid #223249" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
             <div>
               <h2 style={{ margin: 0, fontSize: 22 }}>
                 {card.symbol || card.name || "Portfolio Performance"}
@@ -118,17 +154,24 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
             >
               {isLive ? "⚡ LIVE ON-CHAIN" : "🧪 PAPER SIMULATION"}
             </span>
+            <span style={{fontSize:11,fontWeight:800,padding:"4px 8px",borderRadius:4,background:isOpen?"rgba(34,197,94,0.14)":"rgba(100,116,139,0.2)",color:isOpen?"#86efac":"#94a3b8",border:isOpen?"1px solid rgba(34,197,94,0.35)":"1px solid rgba(100,116,139,0.4)"}}>
+              {isOpen ? "OPEN POSITION" : "CLOSED TRADE"}
+            </span>
+          </div>
+
+          <div style={{ margin: "22px 0", borderRadius: 14, overflow: "hidden", border: "1px solid rgba(255,255,255,0.1)" }}>
+            <img src={cardImageUrl} alt="Verified PnL card" style={{ width: "100%", height: "auto", display: "block" }} />
           </div>
 
           <div style={{ textAlign: "center", margin: "24px 0", padding: "16px 0", background: "rgba(255, 255, 255, 0.02)", borderRadius: 12 }}>
             <div style={{ color: "#8b99ac", fontSize: 12, textTransform: "uppercase", letterSpacing: "0.05em" }}>
-              Recorded Return on Investment
+              {isOpen ? "Current Position Return" : "Realized Trade Return"}
             </div>
             <div style={{ fontSize: 44, fontWeight: 900, color: isPositive ? "#4ade80" : "#f87171", margin: "6px 0" }}>
               {isPositive ? "+" : ""}{card.roi_pct.toFixed(2)}%
             </div>
             <div style={{ fontSize: 16, fontWeight: 700, color: isPositive ? "#86efac" : "#fca5a5" }}>
-              {isPositive ? "+" : ""}${Math.abs(card.realized_pnl_usd ?? card.unrealized_pnl_usd ?? 0).toFixed(2)} USD
+              {totalPnlUsd >= 0 ? "+" : "−"}${Math.abs(totalPnlUsd).toFixed(2)} USD
             </div>
           </div>
 
@@ -141,7 +184,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
             )}
             {card.sell_price_usd != null && (
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
-                <span style={{ color: "#8b99ac", fontSize: 11 }}>Exit Price</span>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>{isOpen ? "Current Price" : "Exit Price"}</span>
                 <div style={{ fontWeight: 700 }}>${card.sell_price_usd.toFixed(6)}</div>
               </div>
             )}
@@ -149,6 +192,54 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
                 <span style={{ color: "#8b99ac", fontSize: 11 }}>Capital Invested</span>
                 <div style={{ fontWeight: 700 }}>${card.invested_usd.toFixed(2)}</div>
+              </div>
+            )}
+            {card.quantity != null && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>{isOpen ? "Remaining Quantity" : "Quantity Sold"}</span>
+                <div style={{ fontWeight: 700 }}>{Number(card.quantity).toLocaleString("en-US", { maximumFractionDigits: 4 })}</div>
+              </div>
+            )}
+            {card.details?.openedAt && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Entry Time</span>
+                <div style={{ fontWeight: 700 }}>{new Date(card.details.openedAt).toLocaleString()}</div>
+              </div>
+            )}
+            {isOpen && card.details?.currentObservedAt && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Current Price Snapshot</span>
+                <div style={{ fontWeight: 700 }}>{new Date(card.details.currentObservedAt).toLocaleString()}</div>
+              </div>
+            )}
+            {!isOpen && card.details?.closedAt && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Exit Time</span>
+                <div style={{ fontWeight: 700 }}>{new Date(card.details.closedAt).toLocaleString()}</div>
+              </div>
+            )}
+            {isOpen && card.details?.currentValueUsd != null && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Current Value</span>
+                <div style={{ fontWeight: 700 }}>${Number(card.details.currentValueUsd).toFixed(2)}</div>
+              </div>
+            )}
+            {isOpen && card.details?.marketCapUsd != null && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Current Market Cap</span>
+                <div style={{ fontWeight: 700 }}>${Number(card.details.marketCapUsd).toLocaleString("en-US", { maximumFractionDigits: 0 })}</div>
+              </div>
+            )}
+            {card.duration_seconds != null && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Hold Duration</span>
+                <div style={{ fontWeight: 700 }}>{Math.floor(card.duration_seconds / 3600)}h {Math.floor((card.duration_seconds % 3600) / 60)}m</div>
+              </div>
+            )}
+            {card.details?.feesUsd != null && (
+              <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+                <span style={{ color: "#8b99ac", fontSize: 11 }}>Recorded Fees</span>
+                <div style={{ fontWeight: 700 }}>${Number(card.details.feesUsd).toFixed(4)}</div>
               </div>
             )}
             <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>

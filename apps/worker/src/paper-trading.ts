@@ -269,14 +269,16 @@ export class PaperTradingEngine {
     return { archived: true, sessionId: normalized };
   }
 
-  private static async latestPrice(db: D1Database, mint: string): Promise<{ price: number | null; observedAt: string | null }> {
+  private static async latestPrice(db: D1Database, mint: string): Promise<{ price: number | null; observedAt: string | null; liquidityUsd: number | null }> {
     const snap = await db.prepare(
-      "SELECT price_usd, observed_at FROM token_snapshots WHERE mint=? ORDER BY observed_at DESC LIMIT 1",
+      "SELECT price_usd, observed_at, liquidity_usd FROM token_snapshots WHERE mint=? ORDER BY observed_at DESC LIMIT 1",
     ).bind(mint).first<any>();
     const price = Number(snap?.price_usd);
+    const liquidity = Number(snap?.liquidity_usd);
     return {
       price: Number.isFinite(price) && price > 0 ? price : null,
       observedAt: snap?.observed_at || null,
+      liquidityUsd: Number.isFinite(liquidity) && liquidity > 0 ? liquidity : null,
     };
   }
 
@@ -334,11 +336,15 @@ export class PaperTradingEngine {
     if (!latest.price) {
       throw new Error("No recent market price available for simulation");
     }
+    if (!latest.liquidityUsd) {
+      throw new Error("No verified market-pair liquidity is available yet. Wait for a DEX pool observation before simulating an entry.");
+    }
     const price = latest.price;
 
     const feeRate = this.feeRate(env);
     const feeUsd = usdAmount * feeRate;
-    const effectiveSlippage = Math.max(10, Math.min(500, slippageBps));
+    const estimatedImpactBps = Math.ceil(Math.sqrt(usdAmount / latest.liquidityUsd) * 10_000);
+    const effectiveSlippage = Math.max(10, Math.min(5_000, Math.max(0, slippageBps) + estimatedImpactBps));
     const simulatedFill = price * (1 + effectiveSlippage / 10000);
     const quantity = (usdAmount - feeUsd) / simulatedFill;
 
@@ -415,14 +421,17 @@ export class PaperTradingEngine {
     if (!latest.price) {
       throw new Error("No recent market price available to simulate sell fill");
     }
+    if (!latest.liquidityUsd) {
+      throw new Error("No verified market-pair liquidity is available for this position. A sell simulation is blocked until a fresh pool observation arrives.");
+    }
     const price = latest.price;
 
-    const effectiveSlippage = Math.max(10, Math.min(500, slippageBps));
-    const simulatedFill = price * (1 - effectiveSlippage / 10000);
-
-    // Calculate sell quantity based on portion
+    // Calculate sell quantity based on portion before estimating price impact.
     const sellPortion = Math.max(0.01, Math.min(1.0, portion));
     const sellQuantity = position.quantity * sellPortion;
+    const estimatedImpactBps = Math.ceil(Math.sqrt((sellQuantity * price) / latest.liquidityUsd) * 10_000);
+    const effectiveSlippage = Math.max(10, Math.min(5_000, Math.max(0, slippageBps) + estimatedImpactBps));
+    const simulatedFill = price * (1 - effectiveSlippage / 10000);
     const remainingQuantity = position.quantity - sellQuantity;
     const proportionalEntryValue = position.entry_value_usd * sellPortion;
 

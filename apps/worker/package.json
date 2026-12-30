@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "wrangler d1 migrations apply solana-degen-radar --remote && wrangler deploy",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/worker.test.mjs test/integration.test.mjs test/foundation.integration.test.mjs",
