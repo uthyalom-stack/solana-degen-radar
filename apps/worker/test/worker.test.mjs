@@ -335,6 +335,21 @@ test("SPL and Token-2022 balance reconciliation uses exact raw integer deltas", 
   assert.equal(changes[3].uiDelta, 0.042);
 });
 
+test("SPL balance reconciliation aggregates multiple token accounts owned by the same wallet", () => {
+  const changes = parseTokenBalanceChanges(
+    [
+      { mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "100", decimals: 0 } },
+      { mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "250", decimals: 0 } },
+    ],
+    [
+      { mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "150", decimals: 0 } },
+      { mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "275", decimals: 0 } },
+    ],
+  );
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].rawDelta, "75");
+});
+
 test("SPL balance reconciliation ignores malformed rows and unchanged balances", () => {
   const changes = parseTokenBalanceChanges(
     [{ mint: "MintA", owner: "WalletA", uiTokenAmount: { amount: "10", decimals: 0 } },
