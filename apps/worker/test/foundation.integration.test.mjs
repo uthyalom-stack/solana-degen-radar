@@ -1590,6 +1590,12 @@ test("wallet transfer backfill persists exact SPL deltas and native lamports wit
     const activity = await db.prepare("SELECT activity_type,amount_tokens FROM wallet_activities WHERE wallet_address=? AND mint=?").bind(WALLET, MINT).first();
     assert.equal(activity.activity_type, "transfer_out");
     assert.equal(activity.amount_tokens, -2.5);
+    const walletHistory = await WalletIntelligenceEngine.getWalletCrossTokenHistory(db, WALLET);
+    assert.equal(walletHistory.tokenTransfers.length, 1);
+    assert.equal(walletHistory.nativeTransfers.length, 1);
+    assert.equal(walletHistory.coverage.tokenTransferRows, 1);
+    assert.equal(walletHistory.coverage.nativeTransferRows, 1);
+    assert.equal(walletHistory.nativeTransfers[0].lamportsExact, true);
   } finally {
     globalThis.fetch = originalFetch;
   }
