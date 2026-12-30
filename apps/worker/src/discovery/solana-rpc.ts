@@ -494,7 +494,7 @@ export class SolanaRpcClient {
     signature: string;
     blockTime: number | null;
     slot: number | null;
-    transfers: Array<{ from: string; to: string; lamports: number }>;
+    transfers: Array<{ from: string; to: string; lamports: string }>;
     tokenBalanceChanges: Array<{ owner: string; mint: string; rawDelta: string; decimals: number; uiDelta: number }>;
     programIds: string[];
     accountKeys: string[];
@@ -507,7 +507,7 @@ export class SolanaRpcClient {
       ]);
 
       if (!tx) return null;
-      const transfers: Array<{ from: string; to: string; lamports: number }> = [];
+      const transfers: Array<{ from: string; to: string; lamports: string }> = [];
       const tokenBalanceChanges = parseTokenBalanceChanges(tx.meta?.preTokenBalances || [], tx.meta?.postTokenBalances || []);
       const message = tx.transaction?.message || {};
       const topLevel = message.instructions || [];
@@ -522,7 +522,7 @@ export class SolanaRpcClient {
           transfers.push({
             from: info.source,
             to: info.destination,
-            lamports: Number(info.lamports) || 0,
+            lamports: /^\d+$/.test(String(info.lamports ?? "")) ? String(info.lamports) : "0",
           });
         }
       }
