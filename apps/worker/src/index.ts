@@ -1922,7 +1922,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (path === "/api/opportunities" && method === "GET") {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
       const rows = await env.DB.prepare(
-        `SELECT oa.*,t.name,t.symbol,t.first_seen_at,s.market_cap_usd,s.market_cap_sol,s.price_usd,s.liquidity_usd
+        `SELECT oa.*,t.name,t.symbol,t.first_seen_at,s.market_cap_usd,s.market_cap_sol,s.price_usd,s.liquidity_usd,
+                CAST(json_extract(oa.assessment_json,'$.social.narrativeScore') AS REAL) AS narrative_score,
+                CAST(json_extract(oa.assessment_json,'$.social.independentSources') AS INTEGER) AS independent_sources
          FROM opportunity_assessments oa
          JOIN (SELECT mint, MAX(generated_at) AS latest FROM opportunity_assessments GROUP BY mint) x
            ON x.mint=oa.mint AND x.latest=oa.generated_at
@@ -1931,9 +1933,12 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
          ORDER BY CASE
            WHEN s.market_cap_usd BETWEEN 3000 AND 20000 THEN 0
            WHEN s.market_cap_usd IS NOT NULL AND s.market_cap_usd < 3000 THEN 1
-           WHEN s.market_cap_usd BETWEEN 20000 AND 100000 THEN 2
-           WHEN s.market_cap_usd > 100000 THEN 3
-           ELSE 4 END, oa.generated_at DESC LIMIT ?`,
+           WHEN s.market_cap_usd > 100000
+             AND CAST(json_extract(oa.assessment_json,'$.social.narrativeScore') AS REAL) >= 70
+             AND CAST(json_extract(oa.assessment_json,'$.social.independentSources') AS INTEGER) >= 2 THEN 2
+           WHEN s.market_cap_usd BETWEEN 20000 AND 100000 THEN 3
+           WHEN s.market_cap_usd > 100000 THEN 4
+           ELSE 5 END, oa.generated_at DESC LIMIT `,
       ).bind(limit).all<any>();
       return json((rows.results || []).map(row => ({
         id: row.id,
@@ -1945,6 +1950,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         marketCapSol: row.market_cap_sol,
         priceUsd: row.price_usd,
         liquidityUsd: row.liquidity_usd,
+        narrativeScore: row.narrative_score,
+        independentSources: row.independent_sources,
         generatedAt: row.generated_at,
         verdict: row.verdict,
         noTrade: Boolean(row.no_trade),
