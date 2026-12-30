@@ -314,7 +314,7 @@ test("paper trading supports independent sessions, fees, partial exits and stale
   assert.equal(session.session.id, "session-test-01");
   assert.equal(session.cash_balance, 1000);
 
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(Date.now() - 5_000).toISOString();
   await insertToken(db, MINT, { creatorAddress: WALLET, creatorConfidence: "strong" });
   await insertSnapshot(db, MINT, nowIso, 0.001, 60000);
 
