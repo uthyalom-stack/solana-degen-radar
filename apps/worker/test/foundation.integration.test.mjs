@@ -1450,6 +1450,10 @@ test("AI Analyst returns evidence-only context without a key and grounds configu
     confidenceClass: "confirmed", confidenceReason: "Deterministic test fixture",
     idempotencyKey: "ai-analyst-fixture-1",
   });
+  await KnowledgeBaseService.ingest(db, {
+    title: "Evidence interpretation", source: "local-research:evidence-interpretation",
+    content: "A shared funder is evidence of a transaction path but does not prove common beneficial ownership. Record uncertainty and corroborating evidence.",
+  });
   const baseEnv = { DB: db };
   const notConfigured = await AiAnalystService.answer(baseEnv, {
     question: "Summarise the observed market evidence and what is still unknown.", mint: MINT,
@@ -1457,6 +1461,7 @@ test("AI Analyst returns evidence-only context without a key and grounds configu
   assert.equal(notConfigured.status, "not_configured");
   assert.equal(notConfigured.context.evidenceCount, 1);
   assert.equal(notConfigured.context.evidence[0].id, recorded.id);
+  assert.ok(notConfigured.context.knowledgeMatches.length > 0);
 
   const originalFetch = globalThis.fetch;
   let modelRequest;
