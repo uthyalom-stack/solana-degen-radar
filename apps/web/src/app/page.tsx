@@ -419,7 +419,6 @@ export default function Home() {
   const [liveQuote, setLiveQuote] = useState<any>(null);
   const [quoteBusy, setQuoteBusy] = useState(false);
   const [swapExecuting, setSwapExecuting] = useState(false);
-  const swapInFlightRef = useRef(false);
   const [txSignature, setTxSignature] = useState<string | null>(null);
   const [txStatus, setTxStatus] = useState<string | null>(null);
   // Generation invalidates asynchronous wallet work after account changes/disconnects.
@@ -922,7 +921,7 @@ export default function Home() {
 
   // Execute Direct in-dashboard Swap with Phantom
   async function executeDirectSwap() {
-    if (swapInFlightRef.current || !phantomAddress || !liveQuote || !liveSwapMint) return;
+    if (!phantomAddress || !liveQuote || !liveSwapMint) return;
     const signerAddress = phantomAddress;
     const signerOperation = walletGuardRef.current!.captureSigner(signerAddress);
     const operationGeneration = signerOperation.generation;
@@ -936,7 +935,7 @@ export default function Home() {
       return;
     }
 
-    swapInFlightRef.current = true;
+    if (!walletGuardRef.current!.beginSigning()) return;
     setSwapExecuting(true);
     setError("");
     setMessage("Preparing swap transaction...");
@@ -1019,7 +1018,7 @@ export default function Home() {
         setTxStatus("failed");
       }
     } finally {
-      swapInFlightRef.current = false;
+      walletGuardRef.current!.endSigning();
       setSwapExecuting(false);
     }
   }
