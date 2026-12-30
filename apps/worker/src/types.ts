@@ -58,6 +58,7 @@ export interface Env {
       messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
       temperature?: number;
       max_completion_tokens?: number;
+      chat_template_kwargs?: { enable_thinking?: boolean };
     }): Promise<any>;
   };
 }
