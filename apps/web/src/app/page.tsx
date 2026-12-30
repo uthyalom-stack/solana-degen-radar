@@ -1081,6 +1081,7 @@ export default function Home() {
   const backtestMissingSignals = Number(latestBacktestSummary.snapshotsMissingRequiredSignals || 0);
   const backtestWasTruncated = Number(latestBacktestSummary.datasetTruncated || 0) > 0;
   const backtestUsesOhlcv = Number(latestBacktestSummary.datasetSourceIsOhlcv || 0) > 0;
+  const backtestUsesMixed = Number(latestBacktestSummary.datasetSourceIsMixed || 0) > 0;
   const backtestCoverageLabel = !backtestRuns.length
     ? "Not yet run"
     : backtestSnapshotCount > 0
@@ -1089,7 +1090,7 @@ export default function Home() {
   const backtestCoverageDetail = !backtestRuns.length
     ? "No historical replay has been saved"
     : backtestSnapshotCount > 0
-      ? backtestAvailableSnapshots.toLocaleString() + " deduplicated observations available · " + backtestMissingSignals.toLocaleString() + " missing required signals · " + (backtestUsesOhlcv ? "hourly OHLCV with derived momentum proxy" : "price-snapshot replay")
+      ? backtestAvailableSnapshots.toLocaleString() + " deduplicated observations available · " + backtestMissingSignals.toLocaleString() + " missing required signals · " + (backtestUsesMixed ? "mixed hourly OHLCV + snapshots; candle momentum proxy" : backtestUsesOhlcv ? "hourly OHLCV with derived momentum proxy" : "price-snapshot replay")
       : "Older run has no persisted dataset coverage diagnostics";
 
   const workspaceMeta: Record<string, { eyebrow: string; title: string; description: string; metrics: Array<{ label: string; value: string; detail: string }> }> = {
