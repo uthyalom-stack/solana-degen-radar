@@ -2024,7 +2024,7 @@ test("operational errors are persisted with bounded fields and retrievable metad
     occurredAt: "2026-12-30T12:00:00.000Z",
   });
   const rows = await db.prepare(
-    "SELECT scope,name,message,route,metadata_json,created_at FROM operational_errors ORDER BY created_at DESC",
+    "SELECT scope,name,message,stack,route,metadata_json,created_at FROM operational_errors ORDER BY created_at DESC",
   ).all();
   assert.equal(rows.results.length, 1);
   assert.equal(rows.results[0].scope, "api");
