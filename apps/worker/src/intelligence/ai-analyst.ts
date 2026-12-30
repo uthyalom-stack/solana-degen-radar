@@ -122,7 +122,16 @@ export class AiAnalystService {
       model,
       provider: parsedBaseUrl.hostname,
       answer: answer.trim(),
-      context: { mint: mint || null, evidenceCount: evidence.length, evidenceCoverage: context.evidenceCoverage },
+      context: {
+        mint: mint || null,
+        evidenceCount: evidence.length,
+        evidenceCoverage: context.evidenceCoverage,
+        evidenceReferences: evidence.map(item => ({
+          id: item.id, family: item.family, type: item.type, provider: item.provider,
+          observedAt: item.observedAt, confidence: item.confidence,
+        })),
+        knowledgeMatches: knowledge.matches,
+      },
     };
   }
 }
