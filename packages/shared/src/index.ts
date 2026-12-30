@@ -412,6 +412,7 @@ export interface BacktestResult {
     snapshotsMissingRequiredSignals?: number;
     executionEvidenceComplete?: number;
     datasetSourceIsOhlcv?: number;
+    datasetSourceIsMixed?: number;
     momentumUsesDerivedCandleProxy?: number;
   };
 }
