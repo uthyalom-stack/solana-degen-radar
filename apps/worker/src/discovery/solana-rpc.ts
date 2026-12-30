@@ -570,6 +570,54 @@ export class SolanaRpcClient {
   }
 
   /**
+   * Fetch a bounded address history with parsed native transfers and SPL/Token-2022
+   * net balance deltas. This is an RPC reconstruction result, not a persisted full ledger.
+   */
+  async getAddressTransactionHistory(
+    address: string,
+    options: { maxPages?: number; pageSize?: number; before?: string | null; until?: string | null; maxTransactions?: number } = {},
+  ): Promise<{
+    transactions: Array<NonNullable<Awaited<ReturnType<SolanaRpcClient["getParsedTransaction"]>>>>;
+    signaturesScanned: number;
+    transactionsParsed: number;
+    failedTransactions: number;
+    pagesFetched: number;
+    complete: boolean;
+    nextBefore: string | null;
+    error: string | null;
+  }> {
+    const maxTransactions = Math.max(1, Math.min(200, Math.floor(options.maxTransactions ?? 100)));
+    const pages = await this.getAddressSignaturePages(address, {
+      maxPages: options.maxPages ?? 2,
+      pageSize: Math.min(options.pageSize ?? 50, maxTransactions),
+      before: options.before,
+      until: options.until,
+    });
+    const signatures = pages.signatures.slice(0, maxTransactions).filter(item => !item.err);
+    const transactions: Array<NonNullable<Awaited<ReturnType<SolanaRpcClient["getParsedTransaction"]>>>> = [];
+    let failedTransactions = pages.signatures.filter(item => Boolean(item.err)).length;
+    for (let offset = 0; offset < signatures.length; offset += 5) {
+      const batch = signatures.slice(offset, offset + 5);
+      const results = await Promise.all(batch.map(item => this.getParsedTransaction(item.signature)));
+      for (const result of results) {
+        if (result) transactions.push(result);
+        else failedTransactions++;
+      }
+    }
+    const hitTransactionCap = pages.signatures.length > maxTransactions;
+    return {
+      transactions,
+      signaturesScanned: pages.signatures.length,
+      transactionsParsed: transactions.length,
+      failedTransactions,
+      pagesFetched: pages.pagesFetched,
+      complete: pages.complete && !hitTransactionCap && failedTransactions === 0,
+      nextBefore: hitTransactionCap ? pages.signatures[maxTransactions - 1]?.signature ?? pages.nextBefore : pages.nextBefore,
+      error: pages.error,
+    };
+  }
+
+  /**
    * Discover fresh SPL Token / Token-2022 mint initializations directly from program history.
    * This is a bounded recent-signature poll, not a substitute for a paid streaming/indexing feed.
    */
