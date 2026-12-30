@@ -39,7 +39,7 @@ const money = (value?: number) => {
 const price = (value?: number | null) => {
   const num = Number(value);
   if (value == null || !Number.isFinite(num)) return "—";
-  return `${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 12 })}`;
+  return "$" + num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 12 });
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
