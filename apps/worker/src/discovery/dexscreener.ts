@@ -53,12 +53,22 @@ export class DexScreenerClient {
     if (cachedSolUsd && cachedSolUsd.expiresAt > Date.now()) return cachedSolUsd.price;
     const pairs = await this.getPairsForMints([SOL_MINT]);
     const stableQuotes = new Set(["USDC", "USDT", "USDS", "USD1"]);
-    const candidates = pairs
-      .filter(pair => pair.baseToken?.address === SOL_MINT
-        && stableQuotes.has(String(pair.quoteToken?.symbol || "").toUpperCase())
-        && Number(pair.priceUsd) > 0)
-      .sort((a, b) => (Number(b.liquidity?.usd) || 0) - (Number(a.liquidity?.usd) || 0));
-    const price = Number(candidates[0]?.priceUsd);
+    const candidates = pairs.map(pair => {
+      const baseAddress = pair.baseToken?.address;
+      const quoteAddress = pair.quoteToken?.address;
+      const baseSymbol = String(pair.baseToken?.symbol || "").toUpperCase();
+      const quoteSymbol = String(pair.quoteToken?.symbol || "").toUpperCase();
+      let price: number | null = null;
+      if (baseAddress === SOL_MINT && stableQuotes.has(quoteSymbol)) {
+        price = Number(pair.priceUsd);
+      } else if (quoteAddress === SOL_MINT && stableQuotes.has(baseSymbol)) {
+        const stablePerSol = Number(pair.priceNative);
+        if (Number.isFinite(stablePerSol) && stablePerSol > 0) price = 1 / stablePerSol;
+      }
+      return { price, liquidity: Number(pair.liquidity?.usd) || 0 };
+    }).filter(candidate => candidate.price != null && Number.isFinite(candidate.price) && candidate.price > 0)
+      .sort((a, b) => b.liquidity - a.liquidity);
+    const price = Number(candidates[0]?.price);
     if (!Number.isFinite(price) || price <= 0) return null;
     cachedSolUsd = { price, expiresAt: Date.now() + 60_000 };
     return price;
