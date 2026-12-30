@@ -2599,7 +2599,7 @@ export default {
         runMarketScan(env),
         runSocialScan(env),
         runMultiSourceDiscovery(env),
-        runDirectPoolDiscovery(env).catch(error => ({ signatureScanBudget: 0, transactionsWithPoolEvents: 0, eventsInserted: 0, errors: [String(error)] })),
+        runDirectPoolDiscovery(env).catch(error => ({ signaturesScanned: 0, transactionsParsed: 0, transactionsWithPoolEvents: 0, eventsInserted: 0, programsWithPendingCatchup: 0, errors: [String(error)] })),
         collectPoolOhlcv(env).catch(error => ({ poolsAttempted: 0, candlesFetched: 0, candlesInserted: 0, errors: [String(error)] })),
         HistoricalFeatureReconstructionService.reconstruct(env.DB, { limit: 25 }).catch(error => ({
           featureSetVersion: HistoricalFeatureReconstructionService.featureSetVersion,
