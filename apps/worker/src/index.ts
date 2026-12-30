@@ -1455,7 +1455,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const launchpad = url.searchParams.get("launchpad");
       const minLiquidity = num(url.searchParams.get("minLiquidity")) ?? 0;
       const maxRisk = num(url.searchParams.get("maxRisk")) ?? 100;
-      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 100));
 
       const rows = await env.DB.prepare(
         `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.fdv_usd, s.momentum_score, s.observed_at,
