@@ -35,7 +35,7 @@ export async function runDirectPoolDiscovery(env: Env, options: { limitPerProgra
     }
   }
   return {
-    signatureScanBudget: limit * 2,
+    signatureScanBudget: limit * 3,
     transactionsWithPoolEvents: new Set(events.map(item => item.signature)).size,
     eventsInserted,
     errors,
