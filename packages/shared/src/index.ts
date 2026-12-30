@@ -411,6 +411,8 @@ export interface BacktestResult {
     datasetTruncated?: number;
     snapshotsMissingRequiredSignals?: number;
     executionEvidenceComplete?: number;
+    datasetSourceIsOhlcv?: number;
+    momentumUsesDerivedCandleProxy?: number;
   };
 }
 
