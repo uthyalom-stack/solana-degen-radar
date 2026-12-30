@@ -145,6 +145,7 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
 ### Operational error reporting
 - Unexpected API failures are persisted with a request ID, route, error name/message and bounded stack trace; client responses return HTTP 500 with the request ID rather than exposing internal exception text.
 - Scheduled task rejections and returned partial/error results are recorded independently, so one failed task does not prevent other scheduled tasks from being observed.
+- The five-minute trigger keeps PumpPortal, market discovery, social scanning and alert dispatch frequent. Multi-source and direct-pool discovery run every 15 minutes, OHLCV collection every 30 minutes, and historical feature reconstruction hourly; expensive jobs are staggered rather than all launched on every tick.
 - Authenticated operators can inspect the latest records with `GET /api/operator/errors?limit=30` (maximum 100). The endpoint requires `ADMIN_SECRET`.
 - Error records never include request bodies, authorization headers or query-string values. Records older than 30 days are pruned during writes.
 - Cloudflare Worker invocation logs are enabled for the API Worker in Wrangler configuration; this takes effect on the next deployment.
