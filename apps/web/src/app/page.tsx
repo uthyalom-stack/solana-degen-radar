@@ -308,7 +308,13 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(`Radar API returned invalid JSON (HTTP ${response.status}). Response: ${preview}`);
   }
-  if (!response.ok) throw new Error(data?.error || `Request failed (${response.status})`);
+  if (!response.ok) {
+    const message = String(data?.error || `Request failed (${response.status})`);
+    if (response.status === 401 && /radar credentials|admin authorization|internal or admin authorization/i.test(message)) {
+      throw new Error("Operator access is not authenticated. Open Settings → Operator Access, paste the exact ADMIN_SECRET value configured on the Worker, press Save Token, then Verify Access.");
+    }
+    throw new Error(message);
+  }
   return data as T;
 }
 
@@ -443,6 +449,7 @@ export default function Home() {
   // Settings & Responsive Sidebar State
   const [customRpcUrl, setCustomRpcUrl] = useState("https://solana-rpc.publicnode.com");
   const [authSecretInput, setAuthSecretInput] = useState("");
+  const [operatorAccessVerified, setOperatorAccessVerified] = useState(false);
   const [slippageToleranceBps, setSlippageToleranceBps] = useState(50);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -498,6 +505,13 @@ export default function Home() {
     const savedSpotifyClientId = window.localStorage.getItem("radar_spotify_client_id");
     const configuredSpotifyClientId = process.env.NEXT_PUBLIC_SPOTIFY_CLIENT_ID || "";
     setSpotifyClientId(savedSpotifyClientId || configuredSpotifyClientId);
+    const savedOperatorSecret = window.localStorage.getItem("radar_auth_secret") || "";
+    setAuthSecretInput(savedOperatorSecret);
+    if (savedOperatorSecret) {
+      void apiRequest<{ ok: boolean }>("/api/operator/verify")
+        .then(() => setOperatorAccessVerified(true))
+        .catch(() => setOperatorAccessVerified(false));
+    }
   }, []);
 
   useEffect(() => {
@@ -706,6 +720,22 @@ export default function Home() {
       return result;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Action failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyOperatorAccess() {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    setOperatorAccessVerified(false);
+    try {
+      await apiRequest<{ ok: boolean }>("/api/operator/verify");
+      setOperatorAccessVerified(true);
+      setMessage("Operator access verified. Scanner and paper-trading actions are authorized.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Operator access verification failed");
     } finally {
       setBusy(false);
     }
@@ -2815,8 +2845,8 @@ export default function Home() {
             <h4>Operator Access</h4>
             <div className="panel" style={{ padding: 18, marginBottom: 18 }}>
               <p className="muted small" style={{ marginTop: 0 }}>
-                Paper trades, scans, creator traces and other state-changing actions require the Worker's operator secret.
-                It is kept in this browser's local storage and sent only to the configured Radar API origin. It is never compiled into the public bundle.
+                Paper trades and manual scans require the Worker's ADMIN_SECRET. Setting a Cloudflare secret alone does not sign this browser in: paste the same ADMIN_SECRET here and save it. INTERNAL_WORKER_SECRET is separate and is not needed for dashboard actions.
+                The operator secret is kept in this browser's local storage and sent only to the configured Radar API origin. It is never compiled into the public bundle.
               </p>
               <label style={{ fontSize: 13, color: "#8b99ac", display: "block", marginBottom: 10 }}>
                 Operator access token (`ADMIN_SECRET`)
@@ -2829,18 +2859,25 @@ export default function Home() {
                   style={{ width: "100%", background: "#111924", border: "1px solid #283749", color: "#fff", padding: 8, borderRadius: 6, marginTop: 4 }}
                 />
               </label>
-              <div className="row" style={{ justifyContent: "flex-start", gap: 8 }}>
+              <div className="row" style={{ justifyContent: "flex-start", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <button
                   className="button primary"
                   onClick={() => {
                     if (typeof window === "undefined") return;
                     if (authSecretInput.trim()) localStorage.setItem("radar_auth_secret", authSecretInput.trim());
                     else localStorage.removeItem("radar_auth_secret");
-                    setMessage(authSecretInput.trim() ? "Operator token stored in this browser" : "Operator token cleared");
+                    setOperatorAccessVerified(false);
+                    setMessage(authSecretInput.trim() ? "Operator token stored in this browser. Verify it before scanning or paper trading." : "Operator token cleared");
                   }}
                 >
                   Save Token
                 </button>
+                <button className="button outline" disabled={busy || !authSecretInput.trim()} onClick={verifyOperatorAccess}>
+                  Verify Access
+                </button>
+                <span className="muted small" role="status" aria-live="polite">
+                  {operatorAccessVerified ? "✓ Operator access verified" : "Operator access not verified"}
+                </span>
                 <button
                   className="button outline"
                   onClick={() => {
