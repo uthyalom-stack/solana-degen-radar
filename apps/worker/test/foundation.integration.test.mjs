@@ -1326,6 +1326,10 @@ test("wallet history uses exact holder membership and point-in-time market and r
   const activityAt = "2026-12-01T12:00:00.000Z";
   await insertToken(db, MINT);
   await insertToken(db, otherMint, { symbol: "OTHER" });
+  await db.prepare(
+    `INSERT INTO wallets (address,first_seen_at,last_active_at,reputation_category,reputation_score)
+     VALUES (?,?,?,'unknown',50)`,
+  ).bind(WALLET, activityAt, activityAt).run();
 
   await insertSnapshot(db, MINT, "2026-12-01T11:00:00.000Z", 0.1, 12000);
   await insertSnapshot(db, MINT, "2026-12-01T13:00:00.000Z", 0.9, 90000);
