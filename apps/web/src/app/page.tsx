@@ -395,6 +395,7 @@ export default function Home() {
   const [providersHealth, setProvidersHealth] = useState<ProviderHealth[]>([]);
   const providerHealthRefreshAtRef = useRef(0);
   const providerHealthCacheRef = useRef<ProviderHealth[]>([]);
+  const refreshInFlightRef = useRef(false);
   const [breakoutSignals, setBreakoutSignals] = useState<BreakoutSignal[]>([]);
   const [backtestRuns, setBacktestRuns] = useState<BacktestRun[]>([]);
   const [discoveryCandidates, setDiscoveryCandidates] = useState<any[]>([]);
@@ -502,6 +503,8 @@ export default function Home() {
   const [envStatusData, setEnvStatusData] = useState<any>(null);
 
   const refresh = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     try {
       // Confirm the API itself before loading optional dashboard resources. A
       // successful fallback/empty response must never masquerade as connectivity.
@@ -553,6 +556,8 @@ export default function Home() {
     } catch (e) {
       setApiConnected(false);
       setError(e instanceof Error ? e.message : "Unable to reach Radar API");
+    } finally {
+      refreshInFlightRef.current = false;
     }
   }, [activeSession]);
 
@@ -579,9 +584,12 @@ export default function Home() {
   useEffect(() => {
     void refresh();
     void apiRequest("/api/activity/record", { method: "POST", body: JSON.stringify({ activityType: "login" }) })
-      .then(() => refresh())
       .catch(() => {});
-    const timer = setInterval(() => void refresh(), 30000);
+    // Refresh less aggressively and stop polling while the tab is hidden.
+    // The live PumpPortal stream and scheduled scanner continue independently.
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, 60_000);
     return () => clearInterval(timer);
   }, [refresh]);
 
