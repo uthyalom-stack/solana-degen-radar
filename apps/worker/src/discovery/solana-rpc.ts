@@ -61,12 +61,23 @@ export type TokenBalanceDelta = { owner: string; mint: string; rawDelta: string;
  * These are net balance changes, not a claim that every individual transfer was decoded.
  */
 export function parseTokenBalanceChanges(preRows: any[] = [], postRows: any[] = []): TokenBalanceDelta[] {
-  const read = (rows: any[]) => new Map<string, { owner: string; mint: string; amount: bigint; decimals: number }>(
-    rows.filter(row => row?.owner && row?.mint && /^\d+$/.test(String(row?.uiTokenAmount?.amount ?? ""))).map(row => [
-      `${row.owner}:${row.mint}`,
-      { owner: row.owner, mint: row.mint, amount: BigInt(row.uiTokenAmount.amount), decimals: Number(row.uiTokenAmount.decimals) || 0 },
-    ])
-  );
+  const read = (rows: any[]) => {
+    const balances = new Map<string, { owner: string; mint: string; amount: bigint; decimals: number }>();
+    for (const row of rows || []) {
+      if (!row?.owner || !row?.mint || !/^\d+$/.test(String(row?.uiTokenAmount?.amount ?? ""))) continue;
+      const key = `${row.owner}:${row.mint}`;
+      const amount = BigInt(row.uiTokenAmount.amount);
+      const decimals = Number(row.uiTokenAmount.decimals) || 0;
+      const existing = balances.get(key);
+      balances.set(key, {
+        owner: row.owner,
+        mint: row.mint,
+        amount: (existing?.amount ?? 0n) + amount,
+        decimals: existing?.decimals ?? decimals,
+      });
+    }
+    return balances;
+  };
   const pre = read(preRows);
   const post = read(postRows);
   return Array.from(new Set([...pre.keys(), ...post.keys()])).flatMap(key => {
