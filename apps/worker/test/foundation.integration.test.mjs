@@ -1936,3 +1936,16 @@ test("token list surfaces PumpPortal SOL market cap and price when USD conversio
   assert.equal(token.price_sol, 2.81e-8);
   assert.equal(token.market_cap_source, "pumpportal_bonding_curve");
 });
+
+
+test("status never advertises live trading while the Worker configuration disables it", async () => {
+  const db = createDatabase();
+  const testEnv = { ...env, DB: db, LIVE_TRADING_ENABLED: "false" };
+  const worker = (await import("../src/index.ts")).default;
+  const response = await worker.fetch(new Request("https://radar.test/api/status"), testEnv, { waitUntil() {}, passThroughOnException() {} });
+  assert.equal(response.status, 200);
+  const status = await response.json();
+  assert.equal(status.mode, "simulation");
+  assert.equal(status.supportsLiveTrading, false);
+  assert.equal(status.liveTradingEnabled, false);
+});
