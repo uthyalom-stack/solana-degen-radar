@@ -1,4 +1,4 @@
-name = "solana-degen-radar"
+name = "solana-degen-radar-worker"
 main = "src/index.ts"
 compatibility_date = "2026-11-04"
 workers_dev = true
