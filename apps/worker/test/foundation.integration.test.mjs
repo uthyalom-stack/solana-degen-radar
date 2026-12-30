@@ -267,10 +267,41 @@ test("RPC rate limits open a circuit breaker instead of retrying every call", as
     const rpc = new SolanaRpcClient({ SOLANA_RPC_URL: "https://rpc.test.invalid" });
     const first = await rpc.rpcCallRaw("getSlot", []);
     assert.equal(first.status, 200);
-    assert.equal(calls, 1);
+    assert.equal(calls, 2);
     const second = await rpc.rpcCallRaw("getSlot", []);
     assert.equal(second.status, 429);
-    assert.equal(calls, 1);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Solana RPC falls back to the public mainnet endpoint when the primary is rate limited", async () => {
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async input => {
+    const url = String(input);
+    requested.push(url);
+    if (url === "https://rpc.primary.invalid") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32005, message: "Rate limit exceeded" } }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url === "https://api.mainnet-beta.solana.com") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: 487815123 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    throw new Error(`Unexpected RPC endpoint: ${url}`);
+  };
+  try {
+    const rpc = new SolanaRpcClient({ SOLANA_RPC_URL: "https://rpc.primary.invalid" });
+    const result = await rpc.rpcCallRaw("getSlot", []);
+    assert.equal(result.status, 200);
+    assert.equal(result.result, 487815123);
+    assert.deepEqual(requested, ["https://rpc.primary.invalid", "https://api.mainnet-beta.solana.com"]);
   } finally {
     globalThis.fetch = originalFetch;
   }
