@@ -43,3 +43,22 @@ export function derivePumpPortalMarketEstimate(
     solUsdPrice: solUsd,
   };
 }
+
+
+/** Stable source-only evidence. USD conversion is intentionally excluded because SOL/USD changes between retries. */
+export function buildPumpPortalSourceEvidence(
+  event: Record<string, unknown>,
+  estimate: PumpPortalMarketEstimate,
+): Record<string, unknown> {
+  return {
+    source: "pumpportal_bonding_curve",
+    mint: typeof event.mint === "string" ? event.mint : null,
+    signature: typeof event.signature === "string" ? event.signature : null,
+    bondingCurveKey: typeof event.bondingCurveKey === "string" ? event.bondingCurveKey : null,
+    marketCapSol: estimate.marketCapSol,
+    priceSol: estimate.priceSol,
+    virtualSolReserve: estimate.virtualSolReserve,
+    virtualTokenReserve: estimate.virtualTokenReserve,
+    note: "PumpPortal virtual bonding-curve source observation; not withdrawable liquidity or an executable route.",
+  };
+}
