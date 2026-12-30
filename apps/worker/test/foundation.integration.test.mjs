@@ -1420,6 +1420,37 @@ test("direct pool scan retries unavailable transactions before advancing a progr
   }
 });
 
+test("direct pool scan records and skips permanently unavailable transactions after bounded retries", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    const result = request.method === "getSignaturesForAddress"
+      ? request.params[0] === raydium && !request.params[1]?.until
+        ? [{ signature: "permanently-unavailable-signature", slot: 1, blockTime: 1798700000, err: null }]
+        : []
+      : null;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, SOLANA_RPC_URL: "https://rpc.test" };
+    const first = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const second = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const third = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const failure = await db.prepare("SELECT attempt_count,status FROM pool_creation_scan_failures WHERE signature='permanently-unavailable-signature'").first();
+    const cursor = await db.prepare("SELECT latest_signature FROM pool_creation_scan_cursors WHERE program_id=?").bind(raydium).first();
+    assert.equal(first.programsWithPendingCatchup, 1);
+    assert.equal(second.programsWithPendingCatchup, 1);
+    assert.equal(third.programsWithPendingCatchup, 0);
+    assert.equal(failure.attempt_count, 3);
+    assert.equal(failure.status, "skipped_unavailable");
+    assert.equal(cursor.latest_signature, "permanently-unavailable-signature");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("direct pool discovery persists Raydium CPMM, Raydium CLMM and Meteora DLMM evidence idempotently", async () => {
   const db = createDatabase();
   const originalFetch = globalThis.fetch;
