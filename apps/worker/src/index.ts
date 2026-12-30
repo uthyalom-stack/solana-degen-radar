@@ -391,6 +391,10 @@ async function runMarketScan(env: Env) {
           buys1h: num(pair.txns?.h1?.buys),
           sells1h: num(pair.txns?.h1?.sells),
         });
+        const marketProvider = pair.url?.includes("geckoterminal.com") ? "geckoterminal" : "dexscreener";
+        const marketSourceEventAt = pair.pairCreatedAt != null && Number.isFinite(Number(pair.pairCreatedAt))
+          ? new Date(Number(pair.pairCreatedAt)).toISOString()
+          : null;
 
         // Persist the basic token and market snapshot before optional, slower
         // security/creator enrichment. A slow upstream must not leave the UI
@@ -841,10 +845,6 @@ async function runMarketScan(env: Env) {
 
         // Capture the provider-level market observation separately from the
         // aggregate token snapshot so historical features can trace their source.
-        const marketProvider = pair.url?.includes("geckoterminal.com") ? "geckoterminal" : "dexscreener";
-        const marketSourceEventAt = pair.pairCreatedAt != null && Number.isFinite(Number(pair.pairCreatedAt))
-          ? new Date(Number(pair.pairCreatedAt)).toISOString()
-          : null;
         await EvidenceLedger.record(env.DB, {
           entityType: "token",
           entityId: mint,
