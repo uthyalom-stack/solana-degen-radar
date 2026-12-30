@@ -3053,7 +3053,22 @@ export default function Home() {
                   {money(inspectedToken.volume_1h_usd)} · {inspectedToken.momentum_score ?? "—"}
                 </strong>
               </div>
+              <div>
+                <span className="muted small">Market Cap</span>
+                <strong>{inspectedToken.market_cap_usd != null ? usd(inspectedToken.market_cap_usd) : inspectedToken.market_cap_sol != null ? `${Number(inspectedToken.market_cap_sol).toFixed(2)} SOL` : "Not available"}</strong>
+                <div className="muted tiny">{inspectedToken.market_cap_source === "pumpportal_bonding_curve" ? "PumpPortal curve estimate" : inspectedToken.market_cap_source === "dexscreener_pair" ? "DEX Screener pair" : "Provider source unavailable"}</div>
+              </div>
+              <div>
+                <span className="muted small">Launch / Pair Time</span>
+                <strong>{inspectedToken.pair_created_at && Number.isFinite(Number(inspectedToken.pair_created_at)) ? new Date(Number(inspectedToken.pair_created_at)).toLocaleString() : inspectedToken.first_seen_at ? new Date(inspectedToken.first_seen_at).toLocaleString() : "Unknown"}</strong>
+                <div className="muted tiny">{inspectedToken.pair_created_at ? "Pair creation time" : "First detected by Radar"}</div>
+              </div>
             </div>
+            {(!inspectedToken.liquidity_usd || !inspectedToken.price_usd || !inspectedToken.observed_at || Date.now() - Date.parse(inspectedToken.observed_at) > 30 * 60 * 1000) && (
+              <div className="callout" style={{ marginTop: 12 }}>
+                <strong>Paper simulation not ready.</strong> A fresh price and verified DEX pool liquidity are required before a simulated buy or sell. PumpPortal bonding-curve market-cap estimates are not proof of executable liquidity.
+              </div>
+            )}
 
             {/* Security Audit Scorecard */}
             <h3>Evidence-Based Security Audit</h3>
@@ -3238,6 +3253,7 @@ export default function Home() {
               <button
                 className="button primary"
                 style={{ marginLeft: "auto", padding: "6px 14px", fontSize: 12 }}
+                disabled={tradingMode === "simulation" && !(Number(inspectedToken.liquidity_usd) > 0 && Number(inspectedToken.price_usd) > 0 && inspectedToken.observed_at && Date.now() - Date.parse(inspectedToken.observed_at) <= 30 * 60 * 1000)}
                 onClick={() => {
                   setBuyMint(inspectedToken.mint);
                   setLiveSwapMint(inspectedToken.mint);
@@ -3245,7 +3261,7 @@ export default function Home() {
                   setTab(tradingMode === "simulation" ? "paper" : "live_swap");
                 }}
               >
-                Trade in Terminal ⚡
+                {tradingMode === "simulation" && !(Number(inspectedToken.liquidity_usd) > 0 && Number(inspectedToken.price_usd) > 0 && inspectedToken.observed_at && Date.now() - Date.parse(inspectedToken.observed_at) <= 30 * 60 * 1000) ? "Awaiting fresh liquidity" : "Trade in Terminal ⚡"}
               </button>
             </div>
           </div>
