@@ -541,6 +541,7 @@ test("PnL card SVG distinguishes an open position and shows unrealized value", (
   assert.match(svg, /CURRENT PRICE/);
   assert.match(svg, /CURRENT VALUE/);
   assert.match(svg, /REMAINING QUANTITY/);
+  assert.match(svg, /MARKET CAP/);
   assert.match(svg, /AS OF/);
   assert.match(svg, /\+30\.00% ROI/);
 });
