@@ -42,3 +42,7 @@ jobs:
 
       - name: Build worker and web applications
         run: npm run build
+
+      - name: Validate Cloudflare Worker config and bundle without deploying
+        working-directory: apps/worker
+        run: npx wrangler deploy --dry-run --outdir /tmp/solana-degen-radar-worker
