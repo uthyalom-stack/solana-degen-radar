@@ -14,9 +14,9 @@ type StreamStatus = {
 };
 
 /**
- * Optional PumpPortal stream bridge. It subscribes only to free new-token and
- * migration events; it never subscribes to metered token/account trade streams.
- * The API key is kept in Worker secrets and is never returned to the dashboard.
+ * PumpPortal stream bridge. New-token and migration subscriptions are free and
+ * work without an API key. This Worker deliberately never subscribes to metered
+ * token/account trade streams or trading endpoints.
  */
 export class PumpPortalStream {
   private socket?: WebSocket;
@@ -31,9 +31,8 @@ export class PumpPortalStream {
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    if (path === "/status") return json(await this.state.storage.get<StreamStatus>("status") ?? { state: this.env.PUMPPORTAL_API_KEY ? "disconnected" : "error", lastError: this.env.PUMPPORTAL_API_KEY ? undefined : "PUMPPORTAL_API_KEY is not configured" });
+    if (path === "/status") return json(await this.state.storage.get<StreamStatus>("status") ?? { state: "disconnected", lastError: "Waiting for the scheduled Worker to start the free launch feed" });
     if (path !== "/start" || request.method !== "POST") return new Response("Not found", { status: 404 });
-    if (!this.env.PUMPPORTAL_API_KEY) return json({ state: "error", error: "PUMPPORTAL_API_KEY is not configured" }, 409);
     await this.connect();
     return json({ state: this.socket?.readyState === WebSocket.OPEN ? "connected" : "connecting" });
   }
@@ -48,14 +47,15 @@ export class PumpPortalStream {
   }
 
   private async connect(): Promise<void> {
-    if (!this.env.PUMPPORTAL_API_KEY) return;
     if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
       await this.state.storage.setAlarm(Date.now() + 10 * 60_000);
       return;
     }
 
     await this.state.storage.put("status", { state: "connecting" } satisfies StreamStatus);
-    const url = `wss://pumpportal.fun/api/data?api-key=${encodeURIComponent(this.env.PUMPPORTAL_API_KEY)}`;
+    const url = this.env.PUMPPORTAL_API_KEY
+      ? `wss://pumpportal.fun/api/data?api-key=${encodeURIComponent(this.env.PUMPPORTAL_API_KEY)}`
+      : "wss://pumpportal.fun/api/data";
     const socket = new WebSocket(url);
     this.socket = socket;
 
