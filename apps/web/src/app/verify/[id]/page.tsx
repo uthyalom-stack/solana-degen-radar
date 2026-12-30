@@ -34,8 +34,9 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
   useEffect(() => {
     async function fetchCard() {
       try {
-        const apiBase = process.env.NEXT_PUBLIC_RADAR_API_URL?.replace(/\/$/, "") || "";
-        if (!apiBase) throw new Error("Radar API is not configured for public PnL verification.");
+        // Prefer the configured API origin, but keep public verification working
+        // through the dashboard's /api rewrite when a build omits the public env var.
+        const apiBase = process.env.NEXT_PUBLIC_RADAR_API_URL?.replace(/\/$/, "") || window.location.origin;
         const res = await fetch(`${apiBase}/api/pnl/card/${encodeURIComponent(id)}`, { cache: "no-store" });
         if (!res.ok) {
           throw new Error(`Record verification failed (HTTP ${res.status})`);
