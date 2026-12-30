@@ -52,7 +52,7 @@ export function buildPnlCardSvg(card: PnlCardImageData): string {
     '<rect width="1200" height="675" rx="34" fill="url(#bg)"/><circle cx="1070" cy="85" r="190" fill="#4f74ff" opacity=".12" filter="url(#glow)"/><circle cx="110" cy="620" r="180" fill="#36d89a" opacity=".08" filter="url(#glow)"/>',
     '<rect x="30" y="30" width="1140" height="615" rx="26" fill="none" stroke="#ffffff" stroke-opacity=".12"/><path d="M30 175 H1170" stroke="#ffffff" stroke-opacity=".10"/>',
     '<text x="70" y="88" fill="#a8bad0" font-family="Arial,sans-serif" font-size="21" font-weight="700" letter-spacing="4">SOLANA DEGEN RADAR</text>',
-    '<text x="70" y="126" fill="#ffffff" font-family="Arial,sans-serif" font-size="18">VERIFIED TRADE RESULT</text>',
+    '<text x="70" y="126" fill="#ffffff" font-family="Arial,sans-serif" font-size="18">TRADE RESULT · ' + (card.tradeType === "PAPER" ? "SIMULATED" : "WALLET RECORD") + '</text>',
     '<rect x="925" y="64" width="190" height="46" rx="23" fill="url(#shine)" stroke="#ffffff" stroke-opacity=".18"/><text x="1020" y="94" fill="#dce7f5" text-anchor="middle" font-family="Arial,sans-serif" font-size="17" font-weight="700">' + xml(card.tradeType) + ' TRADE</text>',
     '<text x="70" y="230" fill="#ffffff" font-family="Arial,sans-serif" font-size="42" font-weight="800">$' + symbol + '</text>',
     '<text x="70" y="266" fill="#9fb1c8" font-family="Arial,sans-serif" font-size="20">' + name + '</text>',
