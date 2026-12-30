@@ -1,6 +1,6 @@
 # Solana Degen Radar — Verification Report
 
-**Last updated:** 2026-12-30  
+**Last updated:** 2026-12-30
 **Repository:** `uthyalom-stack/solana-degen-radar`
 
 ## CI verification
