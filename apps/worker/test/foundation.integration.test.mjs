@@ -17,6 +17,7 @@ import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { BacktestService } from "../src/intelligence/backtest-service.ts";
 import { getProviderConfigurationStatus } from "../src/provider-configuration.ts";
 import { runDirectPoolDiscovery } from "../src/discovery/pool-discovery.ts";
+import { collectPoolOhlcv } from "../src/discovery/market-history.ts";
 
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
@@ -1397,6 +1398,37 @@ test("direct pool discovery persists verified Raydium and Meteora init evidence 
     assert.equal(second.eventsInserted, 0, "replaying a signature must not duplicate pool events");
     assert.equal(rows.results.length, 2);
     assert.deepEqual(rows.results.map(row => row.protocol), ["meteora_dlmm", "raydium_cpmm"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("OHLCV collector stores hourly candles idempotently with source and pool identity", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  await insertToken(db, MINT);
+  await insertSnapshot(db, MINT, "2026-12-30T06:00:00.000Z", 0.01, 15000, { pairAddress: "So11111111111111111111111111111111111111112" });
+  globalThis.fetch = async (input) => {
+    assert.match(String(input), /\/ohlcv\/hour\?/);
+    return new Response(JSON.stringify({
+      data: { attributes: { ohlcv_list: [
+        [1798700000, 0.01, 0.02, 0.009, 0.018, 12000],
+        [1798703600, 0.018, 0.021, 0.015, 0.02, 18000],
+      ] } },
+    }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, GECKOTERMINAL_API_URL: "https://gecko.test/api/v2" };
+    const first = await collectPoolOhlcv(env, { poolLimit: 1, candleLimit: 10 });
+    const second = await collectPoolOhlcv(env, { poolLimit: 1, candleLimit: 10 });
+    const rows = await db.prepare("SELECT * FROM pool_ohlcv_candles WHERE mint=? ORDER BY candle_at").bind(MINT).all();
+    assert.equal(first.candlesFetched, 2);
+    assert.equal(first.candlesInserted, 2);
+    assert.equal(second.candlesFetched, 2);
+    assert.equal(second.candlesInserted, 0);
+    assert.equal(rows.results.length, 2);
+    assert.ok(rows.results.every(row => row.provider === "geckoterminal" && row.timeframe === "hour" && row.aggregate === 1));
   } finally {
     globalThis.fetch = originalFetch;
   }
