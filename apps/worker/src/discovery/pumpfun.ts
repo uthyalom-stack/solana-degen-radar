@@ -45,18 +45,6 @@ export class PumpFunDiscovery {
   }
 
   static async checkPumpPortalHealth(env: Env): Promise<ProviderHealth> {
-    const isConfigured = Boolean(env.PUMPPORTAL_API_KEY);
-    if (!isConfigured) {
-      return {
-        providerId: "pumpportal",
-        name: "PumpPortal WebSocket Stream",
-        category: "market",
-        status: "disabled",
-        lastCheckedAt: new Date().toISOString(),
-        details: { message: "PUMPPORTAL_API_KEY not configured (optional real-time feed)" },
-      };
-    }
-
     try {
       const stub = env.PUMPPORTAL_STREAM.get(env.PUMPPORTAL_STREAM.idFromName("pumpportal-new-token-stream"));
       const res = await stub.fetch("https://pumpportal.internal/status");
@@ -66,9 +54,9 @@ export class PumpFunDiscovery {
         providerId: "pumpportal",
         name: "PumpPortal WebSocket Stream",
         category: "market",
-        status: status.state === "connected" ? "healthy" : "degraded",
+        status: status.state === "connected" ? "healthy" : status.state === "connecting" ? "degraded" : "unavailable",
         lastCheckedAt: new Date().toISOString(),
-        details: status,
+        details: { ...status, subscription: "new-token + migration only", pricing: "free feed; no trade stream subscriptions" },
       };
     } catch (e) {
       return {

@@ -41,10 +41,19 @@ const isoOrNull = (value: string | null | undefined, field: string): string | nu
 };
 
 function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  // Match JSON serialization semantics: omit undefined object properties and
+  // serialize undefined array slots as null. Provider payloads often contain
+  // optional fields, and one absent field must not abort an entire market scan.
+  if (Array.isArray(value)) {
+    return `[${value.map(item => item === undefined ? "null" : stableJson(item)).join(",")}]`;
+  }
   if (value && typeof value === "object") {
     const object = value as Record<string, unknown>;
-    return `{${Object.keys(object).sort().map(key => `${JSON.stringify(key)}:${stableJson(object[key])}`).join(",")}}`;
+    const entries = Object.keys(object)
+      .filter(key => object[key] !== undefined)
+      .sort()
+      .map(key => `${JSON.stringify(key)}:${stableJson(object[key])}`);
+    return `{${entries.join(",")}}`;
   }
   const encoded = JSON.stringify(value);
   if (encoded === undefined) throw new Error("Evidence payload contains an unsupported value");

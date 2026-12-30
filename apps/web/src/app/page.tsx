@@ -353,6 +353,8 @@ export default function Home() {
   const [socialEvents, setSocialEvents] = useState<SocialEvent[]>([]);
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
   const [providersHealth, setProvidersHealth] = useState<ProviderHealth[]>([]);
+  const providerHealthRefreshAtRef = useRef(0);
+  const providerHealthCacheRef = useRef<ProviderHealth[]>([]);
   const [breakoutSignals, setBreakoutSignals] = useState<BreakoutSignal[]>([]);
   const [backtestRuns, setBacktestRuns] = useState<BacktestRun[]>([]);
   const [discoveryCandidates, setDiscoveryCandidates] = useState<any[]>([]);
@@ -459,6 +461,12 @@ export default function Home() {
 
   const refresh = useCallback(async () => {
     try {
+      // Confirm the API itself before loading optional dashboard resources. A
+      // successful fallback/empty response must never masquerade as connectivity.
+      const health = await apiRequest<{ ok: boolean }>("/health");
+      if (!health?.ok) throw new Error("Radar API health check returned an unhealthy response");
+      setApiConnected(true);
+      const shouldRefreshProviderHealth = Date.now() - providerHealthRefreshAtRef.current >= 5 * 60_000;
       const [o, t, a, n, p, f, pr, bks, bts, dc, ds, en, performanceData, opportunityData, creatorsData, sessionsData] = await Promise.all([
         apiRequest<Overview>("/api/status").catch(() => null),
         apiRequest<Token[]>("/api/tokens").catch(() => []),
@@ -466,7 +474,9 @@ export default function Home() {
         apiRequest<Narrative[]>("/api/narratives").catch(() => []),
         apiRequest<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(activeSession)}`).catch(() => null),
         apiRequest<SocialEvent[]>("/api/social/feed").catch(() => []),
-        apiRequest<ProviderHealth[]>("/api/providers").catch(() => []),
+        shouldRefreshProviderHealth
+          ? apiRequest<ProviderHealth[]>("/api/providers").catch(() => null)
+          : Promise.resolve(providerHealthCacheRef.current),
         apiRequest<BreakoutSignal[]>("/api/breakouts").catch(() => []),
         apiRequest<BacktestRun[]>("/api/backtest/runs").catch(() => []),
         apiRequest<any[]>("/api/discovery/candidates").catch(() => []),
@@ -483,7 +493,11 @@ export default function Home() {
       setNarratives(n);
       if (p) setPortfolio(p);
       setSocialEvents(f);
-      setProvidersHealth(pr);
+      if (pr) {
+        setProvidersHealth(pr);
+        providerHealthCacheRef.current = pr;
+        if (shouldRefreshProviderHealth) providerHealthRefreshAtRef.current = Date.now();
+      }
       setBreakoutSignals(bks);
       setBacktestRuns(bts);
       setDiscoveryCandidates(dc);
@@ -493,7 +507,6 @@ export default function Home() {
       setOpportunities(opportunityData);
       setCreatorDirectory(creatorsData);
       setPaperSessions(sessionsData);
-      setApiConnected(true);
       setError("");
     } catch (e) {
       setApiConnected(false);

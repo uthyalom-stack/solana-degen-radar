@@ -44,6 +44,11 @@ import { normalizeSessionId } from "./lib/session.ts";
 
 export { PumpPortalStream } from "./pumpportal.ts";
 
+// Provider health probes call public upstream APIs. Cache their result per
+// Worker isolate so dashboard polling/refreshes do not consume rate limits.
+let providerHealthCache: { checkedAt: number; providers: ProviderHealth[] } | null = null;
+const PROVIDER_HEALTH_CACHE_MS = 10 * 60_000;
+
 class ApiError extends Error {
   readonly status: number;
   constructor(message: string, status = 400) {
@@ -1670,6 +1675,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     // 10. Provider health matrix
     if (path === "/api/providers" && method === "GET") {
+      if (providerHealthCache && Date.now() - providerHealthCache.checkedAt < PROVIDER_HEALTH_CACHE_MS) {
+        return json(providerHealthCache.providers);
+      }
       const dexClient = new DexScreenerClient(env);
       const geckoClient = new GeckoTerminalClient(env);
       const rpcClient = new SolanaRpcClient(env);
@@ -1687,6 +1695,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
       const providers: ProviderHealth[] = [dexHealth, geckoHealth, rpcHealth, rugHealth, pumpHealth, ...socialHealth];
       await recordProviderHealth(env.DB, providers);
+      providerHealthCache = { checkedAt: Date.now(), providers };
       return json(providers);
     }
 
@@ -2607,8 +2616,13 @@ export default {
     return applyCors(await routeRequest(request, env), request, env);
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    const pumpPortal = env.PUMPPORTAL_STREAM.get(env.PUMPPORTAL_STREAM.idFromName("pumpportal-new-token-stream"));
     ctx.waitUntil(
       Promise.all([
+        pumpPortal.fetch("https://pumpportal.internal/start", { method: "POST" }).then(async response => {
+          if (!response.ok) throw new Error(`PumpPortal stream start failed: HTTP ${response.status}`);
+          return response.json();
+        }).catch(error => ({ state: "error", error: String(error) })),
         runMarketScan(env),
         runSocialScan(env),
         runMultiSourceDiscovery(env),
