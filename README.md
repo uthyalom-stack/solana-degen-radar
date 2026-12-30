@@ -76,7 +76,8 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
 ### 8. AI Analyst & Knowledge Base
 - **Evidence-Grounded Analyst**: Protected API and research workspace retrieve bounded canonical evidence and show evidence IDs and knowledge citations with each answer.
 - **Local Knowledge Base**: Ingests text into overlapping chunks, deduplicates source versions and performs transparent lexical retrieval without an embedding provider.
-- **Optional Model Adapter**: OpenAI-compatible hosted model integration remains disabled unless a Worker API key and model are explicitly configured; no model request is made by default.
+- **Default Model Adapter**: When the Cloudflare Workers AI binding is present, the Worker uses the configured Workers AI model (default `@cf/zai-org/glm-4.7-flash`) with a daily request limit controlled by `AI_DAILY_REQUEST_LIMIT` (default 5). If Workers AI is unavailable, evidence retrieval remains available and the response reports `not_configured`.
+- **Optional External Override**: An OpenAI-compatible provider can be selected by configuring `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL`. External-provider use takes precedence over the Workers AI binding.
 
 ### 9. Direct Pool Creation Evidence
 - Parses verified Raydium CPMM, Raydium CLMM and Meteora DLMM initialization instructions.
@@ -137,6 +138,8 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
   - `0012_canonical_evidence_ledger.sql`: append-only evidence events and point-in-time feature snapshots.
   - `0013_outcome_research_integrity.sql`: durable launch cohorts, immutable outcome-label revisions and explicit calibration gates.
   - `0014_pool_creation_events.sql`–`0020_pool_creation_scan_failures.sql`: direct pool events/cursors, OHLCV candles/backfill, wallet SPL/SOL transfer observations, local knowledge chunks and bounded scan retries.
+  - `0021_ai_usage_daily.sql`: daily Workers AI request accounting.
+  - `0022_market_cap_sol_and_pnl_details.sql`: SOL-denominated market-cap and detailed P&L fields.
 
 ---
 
