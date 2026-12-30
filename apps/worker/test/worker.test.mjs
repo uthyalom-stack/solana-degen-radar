@@ -7,6 +7,7 @@ import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
 import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
 import { DexScreenerClient } from "../src/discovery/dexscreener.ts";
+import { getPumpPortalEventId } from "../src/pumpportal.ts";
 import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
@@ -108,6 +109,15 @@ test("DEX Screener exposes provider failures to the scanner instead of silently 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("PumpPortal event IDs deduplicate repeated events when transaction IDs are missing", () => {
+  const first = getPumpPortalEventId({ mint: "So11111111111111111111111111111111111111112", txType: "create" });
+  const repeated = getPumpPortalEventId({ mint: "So11111111111111111111111111111111111111112", txType: "create" });
+  const migrated = getPumpPortalEventId({ mint: "So11111111111111111111111111111111111111112", txType: "migration" });
+  assert.equal(first, repeated);
+  assert.notEqual(first, migrated);
+  assert.equal(getPumpPortalEventId({ mint: "So11111111111111111111111111111111111111112", signature: "tx-signature" }), "tx-signature");
 });
 
 test("PumpFunDiscovery accurately classifies launchpads", () => {
