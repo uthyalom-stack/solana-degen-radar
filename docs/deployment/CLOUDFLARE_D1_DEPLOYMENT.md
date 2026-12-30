@@ -14,7 +14,7 @@ Both configs enable `workers.dev`; a custom domain and DNS zone are not required
 - API: `https://solana-degen-radar-worker.<account-subdomain>.workers.dev`
 - Dashboard: `https://solana-degen-radar-dashboard.<account-subdomain>.workers.dev`
 
-The API Worker now enables `workers_dev = true`. The dashboard config already had `workers_dev = true`; it now also declares an empty `previews` block because the connected Cloudflare Workers Builds preview command (`npx wrangler preview`) rejects Wrangler configs without it. That command is a preview path, not a production deployment command.
+The API Worker now enables `workers_dev = true`. The dashboard config already had `workers_dev = true`; both Worker configs now declare an empty `previews` block because the connected Cloudflare Workers Builds preview command (`npx wrangler preview`) rejects Wrangler configs without it. That command is a preview path, not a production deployment command.
 
 ## Before provisioning
 
