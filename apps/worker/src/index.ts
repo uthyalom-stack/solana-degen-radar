@@ -441,7 +441,7 @@ async function runMarketScan(env: Env) {
                 totalSupply: supply,
               };
               lpLockedPercent = rug.markets?.find(market => market.lp)?.lp?.lpLockedPct ?? null;
-            } else {
+            } else if (idx < 5) {
               const [sec, holders] = await Promise.all([
                 rpcClient.getMintSecurity(mint),
                 rpcClient.getHolderConcentration(mint),
@@ -450,7 +450,7 @@ async function runMarketScan(env: Env) {
               holderInfo = holders;
             }
 
-            sellability = await rpcClient.testSellability(mint);
+            if (idx < 5) sellability = await rpcClient.testSellability(mint);
 
             if (!rug && holderInfo.accounts?.length && holderInfo.totalSupply) {
               const accountAddrs = holderInfo.accounts.map(a => a.address);
@@ -465,7 +465,7 @@ async function runMarketScan(env: Env) {
               };
             }
 
-            const creatorLimit = Math.max(1, Math.min(10, Number(env.CREATOR_RESOLUTION_LIMIT) || 10));
+            const creatorLimit = Math.max(1, Math.min(5, Number(env.CREATOR_RESOLUTION_LIMIT) || 5));
             if (idx < creatorLimit) {
               try {
                 let resolution: CreatorResolution;
