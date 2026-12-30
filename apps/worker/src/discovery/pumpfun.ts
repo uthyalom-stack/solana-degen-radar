@@ -28,20 +28,16 @@ export class PumpFunDiscovery {
   }
 
   static async getRecentPumpPortalLaunches(db: D1Database, limit = 50): Promise<string[]> {
-    try {
-      const rows = await db
-        .prepare(
-          `SELECT mint FROM pumpportal_events
-           WHERE julianday(observed_at) >= julianday('now','-7 days')
-           GROUP BY mint ORDER BY MAX(observed_at) DESC LIMIT ?`
-        )
-        .bind(limit)
-        .all<{ mint: string }>();
+    const rows = await db
+      .prepare(
+        `SELECT mint FROM pumpportal_events
+         WHERE julianday(observed_at) >= julianday('now','-7 days')
+         GROUP BY mint ORDER BY MAX(observed_at) DESC LIMIT ?`
+      )
+      .bind(limit)
+      .all<{ mint: string }>();
 
-      return (rows.results || []).map(r => r.mint);
-    } catch {
-      return [];
-    }
+    return (rows.results || []).map(r => r.mint);
   }
 
   static async checkPumpPortalHealth(env: Env): Promise<ProviderHealth> {
