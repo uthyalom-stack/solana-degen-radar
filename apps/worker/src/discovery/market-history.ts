@@ -29,9 +29,9 @@ export async function collectPoolOhlcv(
   const observedAt = new Date().toISOString();
 
   const persist = async (mint: string, poolAddress: string, candles: GeckoOhlcvCandle[]) => {
-    for (const candle of candles) {
+    const statements = candles.map(candle => {
       const candleAt = new Date(candle.timestamp * 1000).toISOString();
-      const result = await env.DB.prepare(
+      return env.DB.prepare(
         `INSERT OR IGNORE INTO pool_ohlcv_candles
           (id,mint,pool_address,timeframe,aggregate,candle_at,open_usd,high_usd,low_usd,close_usd,volume_usd,provider,raw_json,observed_at)
          VALUES (?,?,?,'hour',1,?,?,?,?,?,?,'geckoterminal',?,?)`,
@@ -39,8 +39,11 @@ export async function collectPoolOhlcv(
         `ohlcv:${mint}:${poolAddress}:hour:1:${candle.timestamp}`,
         mint, poolAddress, candleAt, candle.open, candle.high, candle.low,
         candle.close, candle.volumeUsd, JSON.stringify(candle), observedAt,
-      ).run();
-      candlesInserted += Number(result.meta?.changes || 0);
+      );
+    });
+    for (let offset = 0; offset < statements.length; offset += 50) {
+      const results = await env.DB.batch(statements.slice(offset, offset + 50));
+      for (const result of results) candlesInserted += Number(result.meta?.changes || 0);
     }
   };
 
