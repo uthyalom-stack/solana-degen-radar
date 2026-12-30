@@ -1448,10 +1448,22 @@ export default function Home() {
               </button>
             )}
 
-            <button className="button primary" style={{ padding: "6px 12px", fontSize: 12 }} onClick={scanMarket} disabled={busy}>
-              {busy ? "Scanning…" : "Scan Market"}
+            <button
+              className="button primary"
+              style={{ padding: "6px 12px", fontSize: 12 }}
+              onClick={scanMarket}
+              disabled={busy || (!operatorAccessVerified && !internalAccessVerified)}
+              title={!operatorAccessVerified && !internalAccessVerified ? "Verify ADMIN_SECRET or INTERNAL_WORKER_SECRET in Settings → Operator Access before scanning" : undefined}
+            >
+              {busy ? "Scanning…" : operatorAccessVerified || internalAccessVerified ? "Scan Market" : "Verify Access to Scan"}
             </button>
-            <button className="button outline" style={{ padding: "6px 12px", fontSize: 12 }} onClick={scanSocials} disabled={busy}>
+            <button
+              className="button outline"
+              style={{ padding: "6px 12px", fontSize: 12 }}
+              onClick={scanSocials}
+              disabled={busy || (!operatorAccessVerified && !internalAccessVerified)}
+              title={!operatorAccessVerified && !internalAccessVerified ? "Verify operator access in Settings → Operator Access before scanning" : undefined}
+            >
               Scan Socials
             </button>
           </div>
