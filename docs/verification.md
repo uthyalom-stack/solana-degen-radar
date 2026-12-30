@@ -1,6 +1,6 @@
 # Solana Degen Radar — Verification Report
 
-**Last updated:** 2026-12-29  
+**Last updated:** 2026-12-30  
 **Repository:** `uthyalom-stack/solana-degen-radar`
 
 ## CI verification
@@ -16,9 +16,24 @@ The historical feature reconstruction PR passed the full GitHub Actions verifica
 
 The post-merge main-branch CI run `52613371708` also passed all required steps, including all tests, typecheck and Worker/web production builds. Subsequent main-branch commits updated documentation only.
 
+## Latest offline engineering verification
+
+PR #14 completed the code-only readiness pass and was merged to main. Final PR-head CI run: `52710386224`.
+
+- Shared package tests: **13 passed**.
+- Worker tests: **68 passed**.
+- Web wallet-operation guard tests: **4 passed**.
+- Total: **85 passed, 0 failed**.
+- Monorepo TypeScript typecheck: passed.
+- Shared package build: passed.
+- Worker and web production builds: passed.
+- Separate Playwright mocked-Phantom browser regression: passed. It covers connection, account switching during a delayed old-wallet RPC balance request, stale response rejection, and listener cleanup on disconnect.
+
+PR #14 adds bounded wallet transfer reconstruction, direct pool parsers for Raydium CPMM/CLMM and Meteora DLMM, incremental pool scan cursors and retries, GeckoTerminal OHLCV collection/backfill, candle-aware price-data replay, AI Analyst and local lexical Knowledge Base. See `docs/ai/OFFLINE_READINESS_AUDIT_2026-12-30.md` for exact scope and limitations.
+
 ## Database migration verification
 
-The automated integration suite applies migrations **0001–0013** in numeric order against its disposable SQLite/D1-compatible test database. The suite verifies the canonical evidence ledger, append-only triggers, outcome cohorts, immutable label revisions, feature snapshots, and selected Worker persistence routes.
+The automated integration suite applies migrations **0001–0020** in numeric order against its disposable SQLite/D1-compatible test database. The suite verifies the canonical evidence ledger, append-only triggers, outcome cohorts, immutable label revisions, feature snapshots, and selected Worker persistence routes.
 
 This does **not** establish that migrations have been applied to a production Cloudflare D1 database. The checked-in Wrangler config still contains `database_id = "REPLACE_AFTER_CREATING_D1"`.
 
@@ -67,9 +82,9 @@ Not verified / not ready:
 - Cloudflare Worker secret presence/validity.
 - Provider health and collection coverage inside the deployed Worker.
 - Historical snapshot retention duration or completeness.
-- Complete wallet transaction history, unique trader counts or reconstructed wallet PnL.
-- Full pool reserve/depth history and actual historical execution fills.
+- Complete wallet transaction history, unique trader counts or reconstructed wallet PnL. The new backfill is bounded by provider retention and configured page limits.
+- Full pool reserve/depth history and actual historical execution fills. Direct pool initialization parsing currently covers Raydium CPMM, Raydium CLMM and Meteora DLMM, not every Solana AMM.
 - Research-grade chronological backtesting or a validated strategy edge.
-- Model training, calibrated probabilities or an evidence-grounded LLM analyst.
+- Model training or calibrated probabilities. The evidence-grounded AI Analyst and local lexical Knowledge Base are implemented, but a hosted model is optional/unconfigured by default and vector embeddings are not used.
 
 The Wrangler config still uses a placeholder D1 ID, `workers_dev = false`, and `DASHBOARD_ORIGIN = "http://localhost:3000"`. Live trading remains disabled. Do not enable live swaps as part of this research foundation.
