@@ -4,6 +4,7 @@ import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
 import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
+import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
 import { XAdapter } from "../src/adapters/x.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import {
@@ -431,4 +432,36 @@ test("pool creation parser resolves compiled instruction account indexes and rej
   ], keys);
   assert.equal(result.length, 1);
   assert.deepEqual([result[0].poolAddress, result[0].mintA, result[0].mintB], ["pool", "mint-x", "mint-y"]);
+});
+
+
+test("GeckoTerminal OHLCV client validates parameters and parses only valid USD candles", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedUrl = "";
+  globalThis.fetch = async input => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify({
+      data: { attributes: { ohlcv_list: [
+        [1798700000, 1, 2, 0.5, 1.5, 100],
+        [1798703600, 1.5, 1.4, 1.6, 1.5, 100],
+        ["bad", 1, 2, 1, 2, 10],
+      ] } },
+    }), { status: 200 });
+  };
+  try {
+    const client = new GeckoTerminalClient({ GECKOTERMINAL_API_URL: "https://gecko.test/api/v2" });
+    const candles = await client.getPoolOhlcv("So11111111111111111111111111111111111111112", {
+      timeframe: "minute", aggregate: 15, limit: 500, tokenMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    });
+    assert.equal(candles.length, 1);
+    assert.deepEqual(candles[0], { timestamp: 1798700000, open: 1, high: 2, low: 0.5, close: 1.5, volumeUsd: 100 });
+    const url = new URL(requestedUrl);
+    assert.equal(url.pathname, "/api/v2/networks/solana/pools/So11111111111111111111111111111111111111112/ohlcv/minute");
+    assert.equal(url.searchParams.get("aggregate"), "15");
+    assert.equal(url.searchParams.get("token"), "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    await assert.rejects(() => client.getPoolOhlcv("invalid", {}), /Invalid Solana pool address/);
+    await assert.rejects(() => client.getPoolOhlcv("So11111111111111111111111111111111111111112", { timeframe: "minute", aggregate: 4 }), /Unsupported GeckoTerminal OHLCV aggregation/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
