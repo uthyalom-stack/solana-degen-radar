@@ -97,9 +97,9 @@ export class PumpPortalStream {
       const eventType = String(event.txType || event.type || "unknown").slice(0, 40);
       const metadata = JSON.stringify({ provider: "pumpportal", eventType, uri: event.uri ?? null, raw: event });
       await this.env.DB.batch([
-        this.env.DB.prepare(`INSERT INTO tokens (mint,name,symbol,first_seen_at,source,metadata_json) VALUES (?,?,?,?,?,?)
-          ON CONFLICT(mint) DO UPDATE SET name=COALESCE(tokens.name,excluded.name),symbol=COALESCE(tokens.symbol,excluded.symbol),metadata_json=json_patch(COALESCE(tokens.metadata_json,'{}'),excluded.metadata_json)`)
-          .bind(mint, typeof event.name === "string" ? event.name.slice(0, 160) : null, typeof event.symbol === "string" ? event.symbol.slice(0, 40) : null, observedAt, "pumpportal", metadata),
+        this.env.DB.prepare(`INSERT INTO tokens (mint,name,symbol,first_seen_at,source,metadata_json,launchpad) VALUES (?,?,?,?,?,?,?)
+          ON CONFLICT(mint) DO UPDATE SET name=COALESCE(tokens.name,excluded.name),symbol=COALESCE(tokens.symbol,excluded.symbol),launchpad=COALESCE(tokens.launchpad,excluded.launchpad),metadata_json=json_patch(COALESCE(tokens.metadata_json,'{}'),excluded.metadata_json)`)
+          .bind(mint, typeof event.name === "string" ? event.name.slice(0, 160) : null, typeof event.symbol === "string" ? event.symbol.slice(0, 40) : null, observedAt, "pumpportal", metadata, String(event.pool || "pumpfun").toLowerCase().includes("pump") ? "pumpfun" : null),
         this.env.DB.prepare("INSERT OR IGNORE INTO pumpportal_events (id,mint,event_type,observed_at,raw_json) VALUES (?,?,?,?,?)")
           .bind(String(event.signature || event.txHash || crypto.randomUUID()).slice(0, 200), mint, eventType, observedAt, metadata),
       ]);
