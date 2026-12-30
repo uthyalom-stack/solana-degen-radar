@@ -320,10 +320,15 @@ export class OpportunityService {
   static async runOpportunityScan(db: D1Database, env: Env, limit = 20): Promise<{ examined: number; stored: number; errors: string[] }> {
     const rows = await db.prepare(
       `WITH latest_snapshots AS (
-         SELECT s.* FROM token_snapshots s
+         SELECT s.*,
+                COALESCE(s.market_cap_usd,(SELECT x.market_cap_usd FROM token_snapshots x
+                  WHERE x.mint=s.mint AND x.market_cap_usd IS NOT NULL
+                    AND julianday(x.observed_at)>=julianday('now','-30 minutes')
+                  ORDER BY x.observed_at DESC LIMIT 1)) AS effective_market_cap_usd
+         FROM token_snapshots s
          WHERE s.id=(SELECT id FROM token_snapshots latest WHERE latest.mint=s.mint ORDER BY latest.observed_at DESC LIMIT 1)
        ), candidates AS (
-         SELECT t.mint,ls.market_cap_usd,COALESCE(ls.momentum_score,0) AS momentum_score,
+         SELECT t.mint,ls.effective_market_cap_usd AS market_cap_usd,COALESCE(ls.momentum_score,0) AS momentum_score,
                 COALESCE(ls.volume_1h_usd,0) AS volume_1h_usd,ls.observed_at,
                 COALESCE((SELECT COUNT(DISTINCT xm.author_id) FROM x_mint_mentions xm
                   WHERE xm.mint=t.mint AND julianday(xm.observed_at)>=julianday('now','-24 hours')),0) AS x_authors_24h,
@@ -331,10 +336,10 @@ export class OpportunityService {
                   JOIN narrative_signals ns ON ns.narrative_id=tn.narrative_id
                   WHERE tn.mint=t.mint AND julianday(ns.captured_at)>=julianday('now','-24 hours')),0) AS narrative_sources_24h,
                 CASE
-                  WHEN ls.market_cap_usd BETWEEN 3000 AND 20000 THEN 0
-                  WHEN ls.market_cap_usd IS NOT NULL AND ls.market_cap_usd < 3000 THEN 1
-                  WHEN ls.market_cap_usd BETWEEN 20000 AND 100000 THEN 2
-                  WHEN ls.market_cap_usd > 100000 THEN 3
+                  WHEN ls.effective_market_cap_usd BETWEEN 3000 AND 20000 THEN 0
+                  WHEN ls.effective_market_cap_usd IS NOT NULL AND ls.effective_market_cap_usd < 3000 THEN 1
+                  WHEN ls.effective_market_cap_usd BETWEEN 20000 AND 100000 THEN 2
+                  WHEN ls.effective_market_cap_usd > 100000 THEN 3
                   ELSE 4
                 END AS cap_band
          FROM tokens t JOIN latest_snapshots ls ON ls.mint=t.mint
