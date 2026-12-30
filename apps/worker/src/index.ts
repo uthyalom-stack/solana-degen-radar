@@ -16,6 +16,7 @@ import { TikTokAdapter } from "./adapters/tiktok.ts";
 import { XAdapter } from "./adapters/x.ts";
 import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
+import { derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
 import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
@@ -207,28 +208,18 @@ async function runMarketScan(env: Env) {
       });
     }
 
-    const geckoClient = new GeckoTerminalClient(env);
-    const [profileMints, boostMints, launchMints, xSocialMints, geckoNew, geckoTrending] = await Promise.all([
-      dexClient.getLatestProfiles().catch(e => {
-        errors.push(`Profiles error: ${e}`);
-        return [];
-      }),
-      dexClient.getBoostedTokens().catch(e => {
-        errors.push(`Boosts error: ${e}`);
-        return [];
-      }),
+    const [profileMints, boostMints, launchMints, xSocialMints] = await Promise.all([
+      dexClient.getLatestProfiles().catch(() => []),
+      dexClient.getBoostedTokens().catch(() => []),
       PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 100).catch(() => []),
       env.DB.prepare("SELECT mint FROM tokens WHERE source='x_social' ORDER BY first_seen_at DESC LIMIT 20")
         .all<{ mint: string }>().then(result => (result.results || []).map(row => row.mint)).catch(() => []),
-      geckoClient.getNewPools(1).catch(e => {
-        errors.push(`GeckoTerminal new pools error: ${e}`);
-        return [] as GeckoPoolCandidate[];
-      }),
-      geckoClient.getTrendingPools("1h", 1).catch(e => {
-        errors.push(`GeckoTerminal trending pools error: ${e}`);
-        return [] as GeckoPoolCandidate[];
-      }),
     ]);
+    // GeckoTerminal's free discovery endpoints are currently rate-limited; do not
+    // let that optional provider block the core DEX Screener + PumpPortal scan.
+    const geckoNew: GeckoPoolCandidate[] = [];
+    const geckoTrending: GeckoPoolCandidate[] = [];
+
 
     const geckoByMint = new Map<string, GeckoPoolCandidate>();
     for (const pool of [...geckoNew, ...geckoTrending]) {
@@ -237,24 +228,17 @@ async function runMarketScan(env: Env) {
 
     const candidates = Array.from(new Set([
       ...rawRpcMints.map(item => item.mint),
-      ...launchMints.slice(0, 20),
-      ...geckoNew.slice(0, 15).map(pool => pool.mint),
+      ...launchMints.slice(0, 60),
       ...profileMints.slice(0, 10),
       ...boostMints.slice(0, 10),
-      ...geckoTrending.slice(0, 5).map(pool => pool.mint),
       ...xSocialMints.slice(0, 10),
-    ])).slice(0, 60);
+    ])).slice(0, 100);
 
     if (candidates.length > 0) {
-      const [pairs, solPricePairs] = await Promise.all([
+      const [pairs, solUsdPrice] = await Promise.all([
         dexClient.getPairsForMints(candidates),
-        dexClient.getPairsForMints(["So11111111111111111111111111111111111111112"]),
+        dexClient.getSolPriceUsd(),
       ]);
-      const solUsdPair = solPricePairs
-        .filter(pair => pair.baseToken?.address === "So11111111111111111111111111111111111111112" &&
-          ["USDC", "USDT"].includes(String(pair.quoteToken?.symbol || "").toUpperCase()) && num(pair.priceUsd) != null)
-        .sort((a, b) => (num(b.liquidity?.usd) ?? 0) - (num(a.liquidity?.usd) ?? 0))[0];
-      const solUsdPrice = num(solUsdPair?.priceUsd);
       const bestPairs = new Map<string, Pair>();
 
       for (const pair of pairs) {
@@ -318,37 +302,30 @@ async function runMarketScan(env: Env) {
         let envelope: any = {};
         try { envelope = JSON.parse(String(row.raw_json || "{}")); } catch { envelope = {}; }
         const event = envelope?.raw || envelope;
-        const virtualSol = num(event?.vSolInBondingCurve);
-        const virtualTokens = num(event?.vTokensInBondingCurve);
-        const marketCapSol = num(event?.marketCapSol);
-        if (virtualSol == null || virtualTokens == null || virtualSol <= 0 || virtualTokens <= 0) continue;
-        const priceSol = virtualSol / virtualTokens;
-        const priceUsd = solUsdPrice != null ? priceSol * solUsdPrice : null;
-        const marketCapUsd = marketCapSol != null && solUsdPrice != null ? marketCapSol * solUsdPrice : null;
+        const estimate = derivePumpPortalMarketEstimate(event || {}, solUsdPrice);
+        if (estimate.virtualSolReserve == null || estimate.virtualTokenReserve == null || estimate.marketCapSol == null) continue;
         const payload = {
+          marketDataSource: "pumpportal_bonding_curve",
           source: "pumpportal_bonding_curve",
           launchEventObservedAt: row.observed_at,
-          marketCapSol,
-          marketCapUsd,
-          priceSol,
-          priceUsd,
-          solUsdPrice,
-          virtualSolReserves: virtualSol,
-          virtualTokenReserves: virtualTokens,
+          ...estimate,
           bondingCurveKey: event?.bondingCurveKey || null,
           signature: event?.signature || null,
           note: "Indicative spot estimate from PumpPortal virtual bonding-curve reserves. Virtual reserves are not withdrawable liquidity; no DEX pool, real liquidity, volume, or executable route is implied.",
         };
         await env.DB.prepare(
-          `INSERT OR IGNORE INTO token_snapshots
-            (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,fdv_usd,momentum_score,txns_5m_json,raw_json)
-           VALUES (?,?,NULL,?,?,NULL,NULL,NULL,?,NULL,NULL,'{}',?)`,
+          `INSERT INTO token_snapshots
+            (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
+           VALUES (?,?,NULL,?,?,NULL,NULL,NULL,?,?,?,NULL,'{}',?)
+           ON CONFLICT(id) DO UPDATE SET price_usd=COALESCE(excluded.price_usd,token_snapshots.price_usd),market_cap_usd=COALESCE(excluded.market_cap_usd,token_snapshots.market_cap_usd),market_cap_sol=COALESCE(excluded.market_cap_sol,token_snapshots.market_cap_sol),fdv_usd=COALESCE(excluded.fdv_usd,token_snapshots.fdv_usd),raw_json=excluded.raw_json`,
         ).bind(
           `snap:pumpportal:${mint}:${row.observed_at}`,
           mint,
           row.observed_at,
-          priceUsd,
-          marketCapUsd,
+          estimate.priceUsd,
+          estimate.marketCapUsd,
+          estimate.marketCapSol,
+          estimate.marketCapUsd,
           JSON.stringify(payload),
         ).run();
         await EvidenceLedger.record(env.DB, {
@@ -787,7 +764,7 @@ async function runMarketScan(env: Env) {
             num(pair.fdv),
             momentum,
             JSON.stringify(pair.txns?.m5 || {}),
-            JSON.stringify(pair)
+            JSON.stringify({ ...pair, marketDataSource: "dexscreener_pair" })
           )
           .run();
 
@@ -1348,7 +1325,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       headers: {
         ...(origin ? { "access-control-allow-origin": origin } : {}),
         "access-control-allow-methods": "GET,POST,OPTIONS",
-        "access-control-allow-headers": "content-type,x-radar-secret,x-idempotency-key,x-telegram-bot-api-secret-token",
+        "access-control-allow-headers": "content-type,x-radar-secret,x-radar-internal-secret,x-idempotency-key,x-telegram-bot-api-secret-token",
         "access-control-allow-credentials": "true",
       },
     });
@@ -1373,6 +1350,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return json({ error: "Unauthorized: Missing or invalid radar credentials" }, 401);
     }
     return json({ ok: true, role: "operator", capabilities: ["manual_scans", "paper_trading", "operator_settings"] });
+  }
+
+  if (path === "/api/operator/verify-internal") {
+    if (method !== "GET") return json({ error: "Method not allowed" }, 405);
+    if (!authenticateInternalRequest(request, env)) {
+      return json({ error: "Unauthorized: Missing or invalid INTERNAL_WORKER_SECRET" }, 401);
+    }
+    return json({ ok: true, role: "internal_operator", capabilities: ["manual_scans"] });
   }
 
   // Route-specific credential separation:
@@ -1458,7 +1443,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 100));
 
       const rows = await env.DB.prepare(
-        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.fdv_usd, s.momentum_score, s.observed_at, s.raw_json,
+        `SELECT t.*, s.price_usd, s.liquidity_usd, s.volume_5m_usd, s.volume_1h_usd, s.market_cap_usd, s.market_cap_sol, s.fdv_usd, s.momentum_score, s.observed_at, s.raw_json,
+           COALESCE(json_extract(s.raw_json,'$.marketDataSource'),'market_pair_observation') AS market_cap_source,
+           json_extract(s.raw_json,'$.pairCreatedAt') AS pair_created_at,
            r.risk_score, r.status risk_status, r.flags_json, r.unknowns_json, r.evidence_json,
            (SELECT GROUP_CONCAT(n.title, ', ') FROM token_narratives tn JOIN narratives n ON n.id = tn.narrative_id WHERE tn.mint = t.mint) matched_narratives
          FROM tokens t
@@ -1468,7 +1455,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
            AND (r.risk_score <= ? OR r.risk_score IS NULL)
            AND (? IS NULL OR t.launchpad = ?)
            AND (? IS NULL OR lower(t.name) LIKE '%' || ? || '%' OR lower(t.symbol) LIKE '%' || ? || '%' OR lower(t.mint) LIKE '%' || ? || '%')
-         ORDER BY s.volume_1h_usd DESC LIMIT ?`
+         ORDER BY COALESCE(s.observed_at,t.first_seen_at) DESC LIMIT ?`
       )
         .bind(
           minLiquidity,
@@ -1935,14 +1922,29 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     if (path === "/api/opportunities" && method === "GET") {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 20));
       const rows = await env.DB.prepare(
-        `SELECT oa.* FROM opportunity_assessments oa
+        `SELECT oa.*,t.name,t.symbol,t.first_seen_at,s.market_cap_usd,s.market_cap_sol,s.price_usd,s.liquidity_usd
+         FROM opportunity_assessments oa
          JOIN (SELECT mint, MAX(generated_at) AS latest FROM opportunity_assessments GROUP BY mint) x
            ON x.mint=oa.mint AND x.latest=oa.generated_at
-         ORDER BY oa.generated_at DESC LIMIT ?`,
+         JOIN tokens t ON t.mint=oa.mint
+         LEFT JOIN token_snapshots s ON s.id=(SELECT id FROM token_snapshots latest WHERE latest.mint=oa.mint ORDER BY latest.observed_at DESC LIMIT 1)
+         ORDER BY CASE
+           WHEN s.market_cap_usd BETWEEN 3000 AND 20000 THEN 0
+           WHEN s.market_cap_usd IS NOT NULL AND s.market_cap_usd < 3000 THEN 1
+           WHEN s.market_cap_usd BETWEEN 20000 AND 100000 THEN 2
+           WHEN s.market_cap_usd > 100000 THEN 3
+           ELSE 4 END, oa.generated_at DESC LIMIT ?`,
       ).bind(limit).all<any>();
       return json((rows.results || []).map(row => ({
         id: row.id,
         mint: row.mint,
+        name: row.name,
+        symbol: row.symbol,
+        firstSeenAt: row.first_seen_at,
+        marketCapUsd: row.market_cap_usd,
+        marketCapSol: row.market_cap_sol,
+        priceUsd: row.price_usd,
+        liquidityUsd: row.liquidity_usd,
         generatedAt: row.generated_at,
         verdict: row.verdict,
         noTrade: Boolean(row.no_trade),
@@ -2165,6 +2167,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         let name = String(body.name || symbol);
         let mint = String(body.mint || "");
         let txSignature = body.txSignature ? String(body.txSignature) : null;
+        let exitTxSignature: string | null = null;
+        let openedAt: string | null = null;
+        let closedAt: string | null = null;
+        let durationSeconds = Math.max(0, Number(body.durationSeconds) || 0);
+        let feesUsd = 0;
 
         // Verify authenticity against D1 records - never trust client metrics
         if (tradeType === "PAPER") {
@@ -2172,19 +2179,29 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             throw new ApiError("Valid positionId required to generate authentic paper PnL card", 400);
           }
           const pos = await env.DB.prepare("SELECT * FROM paper_positions WHERE id = ?").bind(body.positionId).first<any>();
-          if (!pos) {
-            throw new ApiError("Paper position record not found in database", 404);
-          }
+          if (!pos) throw new ApiError("Paper position record not found in database", 404);
           if (pos.status !== "closed") {
             throw new ApiError("A paper PnL card can only be generated after the position is fully closed", 409);
           }
+          const [buyTrade, sellTradesResult] = await Promise.all([
+            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='buy' ORDER BY executed_at ASC LIMIT 1").bind(body.positionId).first<any>(),
+            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='sell' ORDER BY executed_at ASC").bind(body.positionId).all<any>(),
+          ]);
+          const sellTrades = sellTradesResult.results || [];
+          if (!buyTrade || !sellTrades.length) throw new ApiError("The paper trade ledger is incomplete; no PnL card was generated", 409);
           mint = pos.mint;
-          quantity = pos.quantity;
-          buyPrice = pos.entry_price_usd;
-          invested = pos.entry_value_usd;
-          realizedPnl = pos.realized_pnl_usd || 0;
-          sellPrice = pos.exit_price_usd || buyPrice;
+          quantity = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.quantity) || 0), 0);
+          const grossProceeds = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.notional_usd) || 0), 0);
+          buyPrice = Number(buyTrade.simulated_price_usd) || Number(pos.entry_price_usd) || 0;
+          invested = Number(buyTrade.notional_usd) || Number(pos.entry_value_usd) || 0;
+          realizedPnl = Number(pos.realized_pnl_usd) || 0;
+          sellPrice = quantity > 0 ? grossProceeds / quantity : Number(pos.exit_price_usd) || buyPrice;
           roiPct = invested > 0 ? (realizedPnl / invested) * 100 : 0;
+          openedAt = buyTrade.executed_at || pos.opened_at || null;
+          closedAt = sellTrades[sellTrades.length - 1]?.executed_at || pos.closed_at || null;
+          feesUsd = Number(buyTrade.fees_usd) || 0;
+          feesUsd += sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.fees_usd) || 0), 0);
+          durationSeconds = openedAt && closedAt ? Math.max(0, Math.floor((Date.parse(closedAt) - Date.parse(openedAt)) / 1000)) : 0;
         } else if (tradeType === "LIVE") {
           if (!txSignature) {
             throw new ApiError("Confirmed transaction signature required for live PnL card", 400);
@@ -2231,6 +2248,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           realizedPnl = proceeds - invested;
           roiPct = invested > 0 ? (realizedPnl / invested) * 100 : 0;
           txSignature = liveTx.signature;
+          exitTxSignature = exitTx.signature;
+          openedAt = liveTx.confirmed_at || liveTx.submitted_at || null;
+          closedAt = exitTx.confirmed_at || exitTx.submitted_at || null;
+          durationSeconds = openedAt && closedAt ? Math.max(0, Math.floor((Date.parse(closedAt) - Date.parse(openedAt)) / 1000)) : 0;
         }
 
         const tokenMeta = mint
@@ -2240,13 +2261,19 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         name = String(tokenMeta?.name || name || symbol);
 
         const isPublic = body.isPublic === 1 || body.isPublic === true ? 1 : 0;
+        const details = {
+          openedAt, closedAt, durationSeconds, feesUsd,
+          buyPriceUsd: buyPrice, sellPriceUsd: sellPrice, quantity,
+          exitTxSignature,
+          source: tradeType === "PAPER" ? "paper_trade_ledger" : "confirmed_wallet_transaction_pair",
+        };
 
         await env.DB.prepare(
           `INSERT INTO pnl_cards (
              id, card_type, trade_type, mint, symbol, name, buy_price_usd, sell_price_usd,
              invested_usd, quantity, realized_pnl_usd, unrealized_pnl_usd, roi_pct, duration_seconds,
-             tx_signature, is_public, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             tx_signature, is_public, created_at, details_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(
           cardId,
           cardType,
@@ -2261,10 +2288,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           realizedPnl,
           unrealizedPnl,
           Number(roiPct.toFixed(2)),
-          Number(body.durationSeconds) || 0,
+          durationSeconds,
           txSignature,
           isPublic,
-          createdAt
+          createdAt,
+          JSON.stringify(details)
         ).run();
 
         return json({
@@ -2282,6 +2310,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           roiPct: Number(roiPct.toFixed(2)),
           txSignature,
           createdAt,
+          durationSeconds,
+          details,
           verificationUrl: `/verify/${cardId}`,
         }, 201);
       } else {
@@ -2329,6 +2359,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return json({
         ...card,
         portfolioSummary: card.portfolio_summary_json ? JSON.parse(card.portfolio_summary_json) : null,
+        details: card.details_json ? JSON.parse(card.details_json) : null,
       });
     }
 
@@ -2342,6 +2373,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return json((cards.results || []).map(c => ({
         ...c,
         portfolioSummary: c.portfolio_summary_json ? JSON.parse(c.portfolio_summary_json) : null,
+        details: c.details_json ? JSON.parse(c.details_json) : null,
       })));
     }
 
@@ -2671,12 +2703,11 @@ function authenticateAdminRequest(request: Request, env: Env): boolean {
 }
 
 function authenticateInternalRequest(request: Request, env: Env): boolean {
-  // Strict separation: INTERNAL_WORKER_SECRET must be configured independently and never fall back to ADMIN_SECRET
+  // Keep the internal credential in its own header so it cannot be confused
+  // with ADMIN_SECRET. The generic header remains supported for older clients.
   const expectedSecret = env.INTERNAL_WORKER_SECRET;
-  if (!expectedSecret || expectedSecret.trim() === "") {
-    return false; // Fail closed if internal credential is not configured
-  }
-  const provided = extractBearerOrSecret(request);
+  if (!expectedSecret || expectedSecret.trim() === "") return false;
+  const provided = request.headers.get("x-radar-internal-secret")?.trim() || extractBearerOrSecret(request);
   return Boolean(provided && provided === expectedSecret);
 }
 
@@ -2696,7 +2727,7 @@ function applyCors(response: Response, request: Request, env: Env): Response {
     headers.set("access-control-allow-origin", allowedOrigin);
     headers.set("access-control-allow-credentials", "true");
     headers.set("access-control-allow-methods", "GET,POST,OPTIONS");
-    headers.set("access-control-allow-headers", "content-type,x-radar-secret,x-idempotency-key,x-telegram-bot-api-secret-token");
+    headers.set("access-control-allow-headers", "content-type,x-radar-secret,x-radar-internal-secret,x-idempotency-key,x-telegram-bot-api-secret-token");
     headers.append("vary", "Origin");
   } else {
     headers.delete("access-control-allow-origin");
