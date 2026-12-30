@@ -831,7 +831,20 @@ export default function Home() {
     const r: any = await action("Market discovery scan finished", () =>
       apiRequest("/api/scan", { method: "POST", body: "{}" })
     );
-    if (r?.saved != null) setMessage(`Market scan complete: ${r.saved} token snapshots saved`);
+    if (!r) return;
+    if (r.status === "error") {
+      const detail = Array.isArray(r.errors) ? r.errors.filter(Boolean).join("; ") : "";
+      setError(r.message || detail || "Market scan failed without a provider response.");
+      setMessage("");
+      return;
+    }
+    if (r.status === "skipped") {
+      setMessage(r.reason || "Market scan skipped because another scan is still running.");
+      return;
+    }
+    const summary = r.message || `Market scan ${r.status || "finished"}: ${Number(r.saved) || 0} token snapshots saved.`;
+    const providerErrors = Array.isArray(r.errors) ? r.errors.filter(Boolean) : [];
+    setMessage(providerErrors.length ? `${summary} Issues: ${providerErrors.join("; ")}` : summary);
   }
 
   async function scanSocials() {
