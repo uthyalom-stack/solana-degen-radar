@@ -52,6 +52,14 @@ export interface Env {
   AI_BASE_URL?: string;
   AI_API_KEY?: string;
   AI_MODEL?: string;
+  AI_DAILY_REQUEST_LIMIT?: string;
+  AI?: {
+    run(model: string, input: {
+      messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+      temperature?: number;
+      max_completion_tokens?: number;
+    }): Promise<any>;
+  };
 }
 
 export type Pair = {
