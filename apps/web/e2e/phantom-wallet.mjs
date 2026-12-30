@@ -100,9 +100,9 @@ try {
 
   // Change the account while the first wallet's RPC balance request is still pending.
   await page.evaluate(next => window.__changePhantomAccount(next), walletB);
-  await page.getByText("2.000 SOL").waitFor({ timeout: 10_000 });
+  await page.getByText("2.000 SOL", { exact: true }).waitFor({ timeout: 10_000 });
   await page.waitForTimeout(500);
-  if (await page.getByText("9.000 SOL").count()) {
+  if (await page.getByText("9.000 SOL", { exact: true }).count()) {
     throw new Error("A stale balance response from the previous Phantom account overwrote the active wallet balance");
   }
 
