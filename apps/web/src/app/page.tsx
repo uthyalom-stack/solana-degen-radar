@@ -383,6 +383,8 @@ export default function Home() {
     wallet?: any;
     tokensInvolved?: any[];
     relationships?: any[];
+    coverage?: { activityRows: number; holderSnapshotRows: number; creatorLaunchRows: number; note: string };
+    pagination?: { limit: number; offset: number; returned: number; hasMore: boolean; nextOffset: number | null };
   } | null>(null);
   const [walletSearchBusy, setWalletSearchBusy] = useState(false);
   const [walletBackfillBusy, setWalletBackfillBusy] = useState(false);
@@ -1904,6 +1906,15 @@ export default function Home() {
                   </div>
                 </div>
 
+                {walletHistoryData.coverage && (
+                  <div className="callout" style={{ marginTop: 14, marginBottom: 14 }}>
+                    <strong>Evidence coverage</strong>
+                    <div className="muted small">
+                      {walletHistoryData.coverage.activityRows} recorded activity rows · {walletHistoryData.coverage.holderSnapshotRows} holder snapshots · {walletHistoryData.coverage.creatorLaunchRows} creator launches
+                    </div>
+                    <div className="muted tiny">{walletHistoryData.coverage.note}</div>
+                  </div>
+                )}
                 <h4>Involved Tokens & Historical Outcomes</h4>
                 <div className="table-wrap">
                   <table>
