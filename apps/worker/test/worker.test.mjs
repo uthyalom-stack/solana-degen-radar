@@ -423,6 +423,17 @@ test("pool creation parser recognizes verified Raydium CPMM and Meteora DLMM ini
   ]);
 });
 
+test("pool creation parser recognizes Raydium CLMM create_pool with IDL account positions", () => {
+  const clmm = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+  const result = parsePoolCreationInstructions([
+    { programId: clmm, data: "g4xRkfehbgF", accounts: ["creator", "config", "clmm-pool", "mint-0", "mint-1"] },
+    { programId: "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C", data: "g4xRkfehbgF", accounts: ["creator", "config", "fake-pool", "mint-0", "mint-1"] },
+  ]);
+  assert.deepEqual(result, [
+    { protocol: "raydium_clmm", poolAddress: "clmm-pool", mintA: "mint-0", mintB: "mint-1", instruction: "create_pool" },
+  ]);
+});
+
 test("pool creation parser resolves compiled instruction account indexes and rejects malformed accounts", () => {
   const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
   const keys = ["pool", "bitmap", "mint-x", "mint-y"];
