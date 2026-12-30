@@ -9,6 +9,17 @@ import PnlWorkspace from "../components/pnl-workspace";
 import XDiscoveryWorkspace from "../components/x-discovery-workspace";
 import { WalletOperationGuard } from "../lib/wallet-operation-guard";
 
+function safeJsonStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
+  if (typeof value !== "string" || !value.trim()) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 type Token = {
   mint: string;
   name?: string;
@@ -1582,7 +1593,7 @@ export default function Home() {
                     <tr key={candidate.mint}>
                       <td><strong>{candidate.symbol || "UNKNOWN"}</strong><div className="muted small">{candidate.name || candidate.mint}</div><div className="muted tiny">{candidate.mint}</div></td>
                       <td>{candidate.discovery_score ?? 0}</td>
-                      <td>{candidate.source_count ?? 0}<div className="muted tiny">{(JSON.parse(candidate.source_summary_json || "[]") as string[]).join(" · ")}</div></td>
+                      <td>{candidate.source_count ?? 0}<div className="muted tiny">{safeJsonStringArray(candidate.source_summary_json).join(" · ")}</div></td>
                       <td>{candidate.liquidity_usd == null ? "—" : money(candidate.liquidity_usd)}</td>
                       <td>{candidate.risk_score == null ? "UNKNOWN" : String(candidate.risk_score) + "/100"}</td>
                       <td>{candidate.last_discovered_at ? new Date(candidate.last_discovered_at).toLocaleString() : "—"}</td>
