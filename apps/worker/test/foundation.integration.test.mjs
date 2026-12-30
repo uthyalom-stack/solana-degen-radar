@@ -1364,6 +1364,62 @@ test("wallet history uses exact holder membership and point-in-time market and r
 });
 
 
+test("direct pool scan retries unavailable transactions before advancing a program cursor", async () => {
+  const db = createDatabase();
+  const originalFetch = globalThis.fetch;
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  const clmm = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+  let raydiumTransactionAttempts = 0;
+  globalThis.fetch = async (_input, init) => {
+    const request = JSON.parse(init.body);
+    let result;
+    if (request.method === "getSignaturesForAddress") {
+      const programId = request.params[0];
+      result = request.params[1]?.until ? [] : [{
+        signature: programId === raydium ? "retry-ray-signature" : programId === meteora ? "retry-meteora-signature" : "retry-clmm-signature",
+        slot: 123, blockTime: 1798700000, err: null,
+      }];
+    } else if (request.method === "getTransaction") {
+      const signature = request.params[0];
+      if (signature === "retry-ray-signature") {
+        raydiumTransactionAttempts++;
+        if (raydiumTransactionAttempts < 3) result = null;
+        else result = {
+          slot: 123, blockTime: 1798700000,
+          transaction: { message: { accountKeys: [], instructions: [{
+            programId: raydium, data: "CJorg9T28PZ", accounts: ["creator", "config", "authority", "ray-pool", "mint-x", "mint-y"],
+          }] } }, meta: { innerInstructions: [], preTokenBalances: [], postTokenBalances: [] },
+        };
+      } else result = {
+        slot: 123, blockTime: 1798700000,
+        transaction: { message: { accountKeys: [], instructions: [{
+          programId: signature === "retry-meteora-signature" ? meteora : clmm,
+          data: signature === "retry-meteora-signature" ? "8dRo4Fj8tuq" : "g4xRkfehbgF",
+          accounts: signature === "retry-meteora-signature" ? ["pool", "bitmap", "mint-a", "mint-b"] : ["creator", "config", "clmm-pool", "mint-0", "mint-1"],
+        }] } }, meta: { innerInstructions: [], preTokenBalances: [], postTokenBalances: [] },
+      };
+    } else result = null;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }), { status: 200 });
+  };
+  try {
+    const env = { DB: db, SOLANA_RPC_URL: "https://rpc.test" };
+    const first = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const second = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const third = await runDirectPoolDiscovery(env, { limitPerProgram: 1 });
+    const failure = await db.prepare("SELECT attempt_count,status FROM pool_creation_scan_failures WHERE signature='retry-ray-signature'").first();
+    const rayCursor = await db.prepare("SELECT latest_signature FROM pool_creation_scan_cursors WHERE program_id=?").bind(raydium).first();
+    assert.equal(first.programsWithPendingCatchup, 1);
+    assert.equal(second.programsWithPendingCatchup, 1);
+    assert.equal(third.eventsInserted, 1);
+    assert.equal(failure.attempt_count, 2);
+    assert.equal(failure.status, "resolved");
+    assert.equal(rayCursor.latest_signature, "retry-ray-signature");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("direct pool discovery persists Raydium CPMM, Raydium CLMM and Meteora DLMM evidence idempotently", async () => {
   const db = createDatabase();
   const originalFetch = globalThis.fetch;
