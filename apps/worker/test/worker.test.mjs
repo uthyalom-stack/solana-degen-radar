@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
 import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
+import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
 import { XAdapter } from "../src/adapters/x.ts";
 import { WalletIntelligenceEngine } from "../src/intelligence/wallet-intel.ts";
 import {
@@ -388,4 +389,31 @@ test("Solana RPC signature history marks page-cap truncation as incomplete", asy
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test("pool creation parser recognizes verified Raydium CPMM and Meteora DLMM init instructions", () => {
+  const raydium = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+  const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  const result = parsePoolCreationInstructions([
+    { programId: raydium, data: "CJorg9T28PZ", accounts: ["creator", "config", "authority", "ray-pool", "mint-x", "mint-y"] },
+    { programId: meteora, data: "8dRo4Fj8tuq", accounts: ["dlmm-pool", "bitmap", "mint-a", "mint-b"] },
+    { programId: "NotTheProgram1111111111111111111111111111", data: "CJorg9T28PZ", accounts: ["x", "x", "x", "fake", "a", "b"] },
+    { programId: raydium, data: "unknown", accounts: ["x", "x", "x", "fake", "a", "b"] },
+  ]);
+  assert.deepEqual(result, [
+    { protocol: "raydium_cpmm", poolAddress: "ray-pool", mintA: "mint-x", mintB: "mint-y", instruction: "initialize_v2" },
+    { protocol: "meteora_dlmm", poolAddress: "dlmm-pool", mintA: "mint-a", mintB: "mint-b", instruction: "initialize_lb_pair" },
+  ]);
+});
+
+test("pool creation parser resolves compiled instruction account indexes and rejects malformed accounts", () => {
+  const meteora = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+  const keys = ["pool", "bitmap", "mint-x", "mint-y"];
+  const result = parsePoolCreationInstructions([
+    { programId: meteora, data: "DFS6XgeArkD", accounts: [0, 1, 2, 3] },
+    { programId: meteora, data: "DFS6XgeArkD", accounts: [0, 1] },
+  ], keys);
+  assert.equal(result.length, 1);
+  assert.deepEqual([result[0].poolAddress, result[0].mintA, result[0].mintB], ["pool", "mint-x", "mint-y"]);
 });
