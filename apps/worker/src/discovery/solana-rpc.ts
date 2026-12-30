@@ -405,6 +405,7 @@ export class SolanaRpcClient {
     blockTime: number | null;
     slot: number | null;
     transfers: Array<{ from: string; to: string; lamports: number }>;
+    tokenBalanceChanges: Array<{ owner: string; mint: string; rawDelta: string; decimals: number; uiDelta: number }>;
     programIds: string[];
     accountKeys: string[];
   } | null> {
@@ -416,6 +417,25 @@ export class SolanaRpcClient {
 
       if (!tx) return null;
       const transfers: Array<{ from: string; to: string; lamports: number }> = [];
+      const balanceRows = (rows: any[]) => new Map<string, { owner: string; mint: string; amount: bigint; decimals: number }>(
+        (rows || []).filter(row => row?.owner && row?.mint && /^\\d+$/.test(String(row?.uiTokenAmount?.amount ?? ""))).map(row => [
+          `${row.owner}:${row.mint}`,
+          { owner: row.owner, mint: row.mint, amount: BigInt(row.uiTokenAmount.amount), decimals: Number(row.uiTokenAmount.decimals) || 0 },
+        ])
+      );
+      const pre = balanceRows(tx.meta?.preTokenBalances || []);
+      const post = balanceRows(tx.meta?.postTokenBalances || []);
+      const tokenBalanceChanges = Array.from(new Set([...pre.keys(), ...post.keys()])).flatMap(key => {
+        const before = pre.get(key);
+        const after = post.get(key);
+        const row = after || before!;
+        const delta = (after?.amount ?? 0n) - (before?.amount ?? 0n);
+        if (delta === 0n) return [];
+        const decimals = after?.decimals ?? before?.decimals ?? 0;
+        const rawDelta = delta.toString();
+        const uiDelta = Number(rawDelta) / (10 ** decimals);
+        return [{ owner: row.owner, mint: row.mint, rawDelta, decimals, uiDelta }];
+      });
       const message = tx.transaction?.message || {};
       const topLevel = message.instructions || [];
       const inner = (tx.meta?.innerInstructions || []).flatMap((group: any) => group.instructions || []);
@@ -438,6 +458,7 @@ export class SolanaRpcClient {
         blockTime: tx.blockTime,
         slot: Number.isFinite(Number(tx.slot)) ? Number(tx.slot) : null,
         transfers,
+        tokenBalanceChanges,
         programIds,
         accountKeys,
       };
@@ -488,6 +509,48 @@ export class SolanaRpcClient {
   ): Promise<Array<{ signature: string; slot: number | null; blockTime: number | null; err: unknown; memo: string | null }>> {
     const { signatures } = await this.getAddressSignaturesWithStatus(address, options);
     return signatures;
+  }
+
+  /**
+   * Bounded backward pagination. A failed page stops the scan and is returned explicitly;
+   * callers must never interpret a partial scan as complete history.
+   */
+  async getAddressSignaturePages(
+    address: string,
+    options: { maxPages?: number; pageSize?: number; before?: string | null; until?: string | null } = {},
+  ): Promise<{
+    signatures: Array<{ signature: string; slot: number | null; blockTime: number | null; err: unknown; memo: string | null }>;
+    pagesFetched: number;
+    hasMore: boolean;
+    complete: boolean;
+    nextBefore: string | null;
+    error: string | null;
+  }> {
+    const maxPages = Math.max(1, Math.min(10, Math.floor(options.maxPages ?? 3)));
+    const pageSize = Math.max(1, Math.min(1000, Math.floor(options.pageSize ?? 1000)));
+    const signatures: Array<{ signature: string; slot: number | null; blockTime: number | null; err: unknown; memo: string | null }> = [];
+    let before = options.before ?? null;
+    let pagesFetched = 0;
+    let hasMore = false;
+    let error: string | null = null;
+    for (let page = 0; page < maxPages; page++) {
+      const result = await this.getAddressSignaturesWithStatus(address, { limit: pageSize, before, until: options.until });
+      pagesFetched++;
+      if (result.error) { error = result.error; break; }
+      signatures.push(...result.signatures);
+      if (result.signatures.length < pageSize || result.signatures.length === 0) { hasMore = false; break; }
+      before = result.signatures[result.signatures.length - 1].signature;
+      hasMore = true;
+      if (options.until && result.signatures.some(item => item.signature === options.until)) { hasMore = false; break; }
+    }
+    return {
+      signatures,
+      pagesFetched,
+      hasMore,
+      complete: !error && !hasMore,
+      nextBefore: hasMore ? before : null,
+      error,
+    };
   }
 
   /**
