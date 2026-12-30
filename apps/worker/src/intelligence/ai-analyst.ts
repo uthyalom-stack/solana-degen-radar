@@ -36,7 +36,11 @@ export class AiAnalystService {
       : await env.DB.prepare(evidenceQuery).all<EvidenceRow>();
     const evidence = (evidenceResult.results || []).map(row => {
       let payload: unknown = {};
-      try { payload = JSON.parse(row.payload_json || "{}"); } catch { payload = { parseError: true }; }
+      const rawPayload = row.payload_json || "{}";
+      try {
+        payload = JSON.parse(rawPayload);
+        if (rawPayload.length > 2500) payload = { truncated: true, preview: rawPayload.slice(0, 2400) };
+      } catch { payload = { parseError: true, preview: rawPayload.slice(0, 2400) }; }
       return {
         id: row.id, family: row.evidence_family, type: row.evidence_type, provider: row.provider,
         observedAt: row.observed_at, sourceEventAt: row.source_event_at,
