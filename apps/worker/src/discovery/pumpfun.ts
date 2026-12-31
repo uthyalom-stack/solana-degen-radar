@@ -32,7 +32,7 @@ export class PumpFunDiscovery {
     // keeps the existing observed_at index usable; wrapping it in julianday()
     // forced a full scan of the high-volume PumpPortal event table.
     const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-    const eventLimit = Math.max(500, Math.min(5_000, limit * 50));
+    const eventLimit = Math.max(200, Math.min(2_000, limit * 20));
     const rows = await db
       .prepare(
         `SELECT mint FROM pumpportal_events
