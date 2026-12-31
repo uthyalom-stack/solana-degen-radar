@@ -7,7 +7,7 @@ import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
 import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
 import { DexScreenerClient } from "../src/discovery/dexscreener.ts";
-import { getPumpPortalEventId } from "../src/pumpportal.ts";
+import { getPumpPortalEventId, PumpPortalStream } from "../src/pumpportal.ts";
 import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
@@ -156,6 +156,40 @@ test("PumpPortal launch discovery does not hide event-store failures", async () 
     () => PumpFunDiscovery.getRecentPumpPortalLaunches(db, 100),
     /D1 read unavailable/,
   );
+});
+
+test("PumpPortal stream persists raw events and defers token writes to the bounded scanner", async () => {
+  const statements = [];
+  const state = {
+    storage: {
+      get: async () => ({ state: "connected", receivedEvents: 0 }),
+      put: async () => {},
+      setAlarm: async () => {},
+    },
+  };
+  const env = {
+    DB: {
+      prepare(sql) {
+        return {
+          bind(...params) {
+            return {
+              run: async () => { statements.push({ sql, params }); },
+            };
+          },
+        };
+      },
+    },
+  };
+  const stream = new PumpPortalStream(state, env);
+  await stream.handleMessage(JSON.stringify({
+    mint: "So11111111111111111111111111111111111111112",
+    txType: "create",
+    name: "Test Token",
+    symbol: "TEST",
+  }));
+  assert.equal(statements.length, 1);
+  assert.match(statements[0].sql, /INSERT OR IGNORE INTO pumpportal_events/);
+  assert.doesNotMatch(statements[0].sql, /INSERT INTO tokens/);
 });
 
 test("PumpPortal event IDs deduplicate repeated events when transaction IDs are missing", () => {
