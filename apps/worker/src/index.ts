@@ -321,18 +321,24 @@ async function runMarketScan(env: Env) {
       // query so narrative/market corroboration contributes without N+1 reads.
       const pairMints = Array.from(bestPairs.keys());
       const sourceCounts = new Map<string, number>();
+      const narrativeScores = new Map<string, number>();
       if (pairMints.length) {
         const sourceRows = await env.DB.prepare(
-          `SELECT mint,source_count FROM discovery_candidates WHERE mint IN (${pairMints.map(() => "?").join(",")})`
-        ).bind(...pairMints).all<{ mint: string; source_count: number }>();
-        for (const row of sourceRows.results || []) sourceCounts.set(row.mint, Number(row.source_count) || 0);
+          `SELECT dc.mint,dc.source_count,na.viral_potential_score
+           FROM discovery_candidates dc
+           LEFT JOIN token_narrative_assessments na ON na.mint=dc.mint
+           WHERE dc.mint IN (${pairMints.map(() => "?").join(",")})`
+        ).bind(...pairMints).all<{ mint: string; source_count: number; viral_potential_score: number | null }>();
+        for (const row of sourceRows.results || []) {
+          sourceCounts.set(row.mint, Number(row.source_count) || 0);
+          if (row.viral_potential_score != null) narrativeScores.set(row.mint, Number(row.viral_potential_score));
+        }
       }
 
-      // Keep a wider early-discovery window. No minimum market-cap filter is
-      // applied: $1k, $1.2k, $1.5k and other values remain eligible. Ranking
-      // blends launch freshness, activity, buy pressure, liquidity, market-cap
-      // stage and independent source convergence; missing values reduce coverage.
-      const sortedPairs = rankDiscoveryPairs(Array.from(bestPairs.values()), 30, Date.now(), sourceCounts);
+      // No market-cap floor: every positive reported value remains eligible.
+      // Narrative potential contributes only as an explainable, evidence-backed
+      // factor; it is not a probability and missing research reduces coverage.
+      const sortedPairs = rankDiscoveryPairs(Array.from(bestPairs.values()), 30, Date.now(), sourceCounts, narrativeScores);
       const dexObservedMints = new Set(sortedPairs.map(pair => pair.baseToken?.address).filter(Boolean));
 
       // Preserve Pump.fun launch candidates before a DEX indexer has created a
