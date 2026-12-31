@@ -261,10 +261,10 @@ async function runMarketScan(env: Env) {
     const candidates = Array.from(new Set([
       ...rawRpcMints.map(item => item.mint),
       ...launchMints.slice(0, 60),
-      ...profileMints.slice(0, 10),
-      ...boostMints.slice(0, 10),
+      ...profileMints.slice(0, 30),
+      ...boostMints.slice(0, 20),
       ...xSocialMints.slice(0, 10),
-    ])).slice(0, 100);
+    ])).slice(0, 120);
     errors.push(...dexClient.getErrors().filter(message => !errors.includes(message)));
 
     if (candidates.length === 0) {
