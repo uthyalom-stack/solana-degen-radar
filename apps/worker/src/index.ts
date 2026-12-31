@@ -380,6 +380,28 @@ async function runMarketScan(env: Env) {
           "pumpfun",
         ).run();
         if (estimate.marketCapSol == null || estimate.priceSol == null) {
+          // Keep the launch visible even when the provider has not supplied
+          // enough reserve data to calculate a market estimate. Missing is not
+          // a zero valuation and must not make the token disappear.
+          await recordDiscoveryEvidence(
+            env.DB,
+            mint,
+            "pumpportal",
+            typeof event?.signature === "string" ? event.signature : mint,
+            "bonding_curve_launch_observation",
+            "weak",
+            {
+              marketDataSource: "pumpportal_bonding_curve",
+              marketCapStatus: "missing",
+              priceStatus: "missing",
+              launchEventObservedAt: row.observed_at,
+              missingFields: [
+                ...(estimate.marketCapSol == null ? ["marketCapSol"] : []),
+                ...(estimate.priceSol == null ? ["priceSol"] : []),
+              ],
+            },
+            row.observed_at,
+          );
           errors.push(`PumpPortal candidate ${mint} was retained, but no valid bonding-curve price estimate was available.`);
           continue;
         }
