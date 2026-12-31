@@ -111,7 +111,12 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
   let routeChecks = 0;
 
   // (1) Raw RPC discovery is performed by SolanaRpcClient and inserted before this pass.
-  summary.raw_rpc_candidates = await db.prepare("SELECT COUNT(*) AS n FROM tokens WHERE source='solana_rpc'").first<any>().then(x => Number(x?.n || 0));
+  const rawRpcCandidates = await db.prepare(
+    "SELECT mint FROM tokens WHERE source='solana_rpc' ORDER BY first_seen_at DESC LIMIT 500",
+  ).all<{ mint: string }>();
+  const rawRpcCandidateCount = rawRpcCandidates.results?.length || 0;
+  summary.raw_rpc_candidates = rawRpcCandidateCount;
+  summary.raw_rpc_candidates_capped = rawRpcCandidateCount === 500 ? "500+" : "exact";
 
   // (2) Wallet relationships: retain graph evidence; a shared funder or co-buy is not proof of common ownership.
   for (const token of rows) {
