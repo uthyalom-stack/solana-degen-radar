@@ -4,7 +4,7 @@ type Row = Record<string, any>;
 const isoNow = () => new Date().toISOString();
 const asNumber = (value: unknown): number | null => value == null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value);
 const parse = (value: unknown, fallback: any = null) => { try { return typeof value === "string" ? JSON.parse(value) : value ?? fallback; } catch { return fallback; } };
-const text = (value: unknown, max = 700) => typeof value === "string" ? value.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max) : "";
+const text = (value: unknown, max = 700) => typeof value === "string" ? value.replace(/[\x00-\x1f]/g, " ").trim().slice(0, max) : "";
 
 type Factor = { key: string; label: string; score: number | null; weight: number; evidenceIds: string[]; explanation: string; status: "observed" | "partial" | "unknown" };
 function factor(key: string,label: string,score: number|null,weight: number,evidenceIds: string[],explanation: string,status: Factor["status"]): Factor {
