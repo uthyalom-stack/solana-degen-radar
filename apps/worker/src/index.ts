@@ -967,6 +967,9 @@ async function runMarketScan(env: Env) {
     }
 
     errors.push(...rpcClient.getErrors().filter(message => !errors.includes(message)));
+    if (candidates.length > 0 && saved === 0 && errors.length === 0) {
+      errors.push("Candidates were discovered, but no token snapshots or market observations could be persisted. Check provider pair coverage and database writes.");
+    }
     const status = errors.length ? (saved > 0 ? "partial" : "error") : "success";
     const scanMessage = status === "success"
       ? `Scan completed: discovered ${candidates.length} candidate(s) and saved ${saved} token observation(s).`
