@@ -116,7 +116,7 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
   const recentSocialEvents = await db.prepare(
     "SELECT source,source_id,observed_at,url,text_content,metrics_json FROM social_events ORDER BY observed_at DESC LIMIT 1000",
   ).all<any>();
-  const socialRows = recentSocialEvents.results || [];
+  const socialWindow = recentSocialEvents.results || [];
 
   // (1) Raw RPC discovery is performed by SolanaRpcClient and inserted before this pass.
   const rawRpcCandidates = await db.prepare(
@@ -171,7 +171,7 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
     for (const term of terms) {
       // Match against the one bounded recent window already loaded above.
       // A leading-wildcard LIKE cannot use a normal text index.
-      const mentions = socialRows
+      const mentions = socialWindow
         .filter(mention => String(mention.text_content || "").toLowerCase().includes(term.toLowerCase()))
         .slice(0, 8);
       for (const mention of mentions) {
@@ -475,9 +475,10 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
 
   // (4b) Narrative-before-token: extract recurring hashtags/cashtags from public social observations
   // even when no token mint currently matches the term.
+  const socialCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   const socialRows = await db.prepare(
-    "SELECT source,source_id,observed_at,text_content,metrics_json,url FROM social_events WHERE julianday(observed_at)>=julianday('now','-24 hours') ORDER BY observed_at DESC LIMIT 1000"
-  ).all<any>();
+    "SELECT source,source_id,observed_at,text_content,metrics_json,url FROM social_events WHERE observed_at>=? ORDER BY observed_at DESC LIMIT 1000"
+  ).bind(socialCutoff).all<any>();
   const emerging = new Map<string,{display:string;type:string;count:number;sources:Set<string>;engagement:number;evidence:any[]}>();
   for (const post of socialRows.results || []) {
     const body = String(post.text_content || "");
