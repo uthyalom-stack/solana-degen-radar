@@ -17,3 +17,6 @@ CREATE INDEX IF NOT EXISTS idx_token_snapshots_mint_observed_liquidity
 
 CREATE INDEX IF NOT EXISTS idx_scanner_runs_job_status_started
   ON scanner_runs(job_name, status, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_token_snapshots_observed_mint
+  ON token_snapshots(observed_at ASC, mint);
