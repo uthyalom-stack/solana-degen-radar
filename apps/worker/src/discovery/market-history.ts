@@ -8,18 +8,40 @@ export async function collectPoolOhlcv(
 ): Promise<{ poolsAttempted: number; candlesFetched: number; candlesInserted: number; historicalPagesFetched: number; backfillsComplete: number; errors: string[] }> {
   const poolLimit = Math.max(1, Math.min(5, Math.floor(options.poolLimit ?? 3)));
   const candleLimit = Math.max(1, Math.min(1000, Math.floor(options.candleLimit ?? 250)));
-  const pools = await env.DB.prepare(
-    `SELECT t.mint,
-       (SELECT s.pair_address FROM token_snapshots s WHERE s.mint=t.mint AND s.pair_address IS NOT NULL AND s.pair_address<>'' ORDER BY s.observed_at DESC LIMIT 1) AS pool_address
-     FROM tokens t
-     WHERE EXISTS (SELECT 1 FROM token_snapshots s WHERE s.mint=t.mint AND s.pair_address IS NOT NULL AND s.pair_address<>'')
-     ORDER BY COALESCE((
-       SELECT cursor.updated_at FROM pool_ohlcv_backfill_cursors cursor
-       WHERE cursor.pool_address=(SELECT latest.pair_address FROM token_snapshots latest
-         WHERE latest.mint=t.mint AND latest.pair_address IS NOT NULL AND latest.pair_address<>''
-         ORDER BY latest.observed_at DESC LIMIT 1)
-     ),'1970-01-01T00:00:00.000Z') ASC,t.first_seen_at DESC LIMIT ?`,
-  ).bind(poolLimit).all<{ mint: string; pool_address: string }>();
+  // Existing pools are scheduled from the small cursor table. New pools are
+  // detected from a bounded window of the newest indexed snapshots, rather than
+  // scanning every token and running multiple correlated subqueries per token.
+  const existingPools = await env.DB.prepare(
+    `SELECT mint,pool_address FROM pool_ohlcv_backfill_cursors
+     ORDER BY backfill_complete ASC,updated_at ASC LIMIT ?`,
+  ).bind(Math.max(0, poolLimit - 1)).all<{ mint: string; pool_address: string }>();
+  const recentSnapshots = await env.DB.prepare(
+    `SELECT mint,pair_address FROM token_snapshots
+     WHERE pair_address IS NOT NULL AND pair_address<>''
+     ORDER BY observed_at DESC LIMIT 100`,
+  ).all<{ mint: string; pair_address: string }>();
+  const recentPoolAddresses = Array.from(new Set(
+    (recentSnapshots.results || []).map(row => row.pair_address).filter(Boolean),
+  ));
+  const knownPools = new Set<string>();
+  if (recentPoolAddresses.length) {
+    const placeholders = recentPoolAddresses.map(() => "?").join(",");
+    const known = await env.DB.prepare(
+      `SELECT pool_address FROM pool_ohlcv_backfill_cursors WHERE pool_address IN (${placeholders})`,
+    ).bind(...recentPoolAddresses).all<{ pool_address: string }>();
+    for (const row of known.results || []) knownPools.add(row.pool_address);
+  }
+  const newPools: Array<{ mint: string; pool_address: string }> = [];
+  const seenNewPools = new Set<string>();
+  for (const row of recentSnapshots.results || []) {
+    if (!row.mint || !row.pair_address || knownPools.has(row.pair_address) || seenNewPools.has(row.pair_address)) continue;
+    seenNewPools.add(row.pair_address);
+    newPools.push({ mint: row.mint, pool_address: row.pair_address });
+  }
+  const selectedPools = [...newPools, ...(existingPools.results || [])]
+    .filter((row, index, all) => all.findIndex(item => item.pool_address === row.pool_address) === index)
+    .slice(0, poolLimit);
+  const pools = { results: selectedPools };
   const client = new GeckoTerminalClient(env);
   const errors: string[] = [];
   let candlesFetched = 0;
@@ -95,5 +117,5 @@ export async function collectPoolOhlcv(
       errors.push(`${pool.mint}:${String(error).slice(0, 240)}`);
     }
   }
-  return { poolsAttempted: (pools.results || []).length, candlesFetched, candlesInserted, historicalPagesFetched, backfillsComplete, errors };
+  return { poolsAttempted: pools.results.length, candlesFetched, candlesInserted, historicalPagesFetched, backfillsComplete, errors };
 }
