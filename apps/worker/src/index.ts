@@ -17,6 +17,7 @@ import { XAdapter } from "./adapters/x.ts";
 import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
 import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
+import { rankDiscoveryPairs } from "./discovery/ranking.ts";
 import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
@@ -315,9 +316,11 @@ async function runMarketScan(env: Env) {
       // Bound expensive per-token RPC/security work so scheduled discovery finishes
       // within its five-minute cadence. New PumpPortal launches are preserved by
       // the lightweight bonding-curve observation path below.
-      const sortedPairs = Array.from(bestPairs.values()).sort(
-        (a, b) => (num(b.liquidity?.usd) ?? 0) - (num(a.liquidity?.usd) ?? 0)
-      ).slice(0, 10);
+      // Keep a wider early-discovery window. No minimum market-cap filter is
+      // applied: $1k, $1.2k, $1.5k and other values remain eligible. Ranking
+      // blends launch freshness, activity, buy pressure, liquidity and market
+      // cap; missing values reduce coverage rather than becoming zero signals.
+      const sortedPairs = rankDiscoveryPairs(Array.from(bestPairs.values()), 30);
       const dexObservedMints = new Set(sortedPairs.map(pair => pair.baseToken?.address).filter(Boolean));
 
       // Preserve Pump.fun launch candidates before a DEX indexer has created a
@@ -467,8 +470,8 @@ async function runMarketScan(env: Env) {
         ).run();
         await env.DB.prepare(
           `INSERT OR IGNORE INTO token_snapshots
-             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,fdv_usd,momentum_score,txns_5m_json,raw_json)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         ).bind(
           `snap:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
           mint,
@@ -479,10 +482,18 @@ async function runMarketScan(env: Env) {
           num(pair.volume?.m5),
           num(pair.volume?.h1),
           num(pair.marketCap),
+          num(pair.marketCap) != null && solUsdPrice != null && solUsdPrice > 0 ? num(pair.marketCap)! / solUsdPrice : null,
           num(pair.fdv),
           momentum,
           JSON.stringify(pair.txns?.m5 || {}),
-          JSON.stringify({ ...pair, marketDataSource: "dexscreener_pair" }),
+          JSON.stringify({
+            ...pair,
+            marketDataSource: marketProvider === "geckoterminal" ? "geckoterminal_pool" : "dexscreener_pair",
+            discoveryRank: pair.discoveryRank,
+            marketCapStatus: num(pair.marketCap) == null ? "missing" : "observed",
+            marketCapUsd: num(pair.marketCap),
+            marketCapSol: num(pair.marketCap) != null && solUsdPrice != null && solUsdPrice > 0 ? num(pair.marketCap)! / solUsdPrice : null,
+          }),
         ).run();
         await EvidenceLedger.record(env.DB, {
           entityType: "token",
@@ -501,6 +512,9 @@ async function runMarketScan(env: Env) {
             volume5mUsd: num(pair.volume?.m5),
             volume1hUsd: num(pair.volume?.h1),
             marketCapUsd: num(pair.marketCap),
+            marketCapSol: num(pair.marketCap) != null && solUsdPrice != null && solUsdPrice > 0 ? num(pair.marketCap)! / solUsdPrice : null,
+            marketCapStatus: num(pair.marketCap) == null ? "missing" : "observed",
+            discoveryRank: pair.discoveryRank,
             fdvUsd: num(pair.fdv),
             priceChange: pair.priceChange || null,
             transactions: pair.txns || null,
