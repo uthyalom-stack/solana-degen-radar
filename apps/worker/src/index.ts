@@ -323,13 +323,14 @@ async function runMarketScan(env: Env) {
       // Preserve Pump.fun launch candidates before a DEX indexer has created a
       // searchable pool. This reserve-ratio price is indicative only; virtual
       // reserves are not actual liquidity, so no-trade safeguards remain active.
-      const launchEventRows = launchMints.length
+      const launchMintsToPersist = launchMints.slice(0, 60);
+      const launchEventRows = launchMintsToPersist.length
         ? await env.DB.prepare(
             `SELECT mint,observed_at,raw_json FROM pumpportal_events
              WHERE mint IN (${launchMints.map(() => "?").join(",")})
                AND lower(event_type) LIKE '%create%'
              ORDER BY observed_at DESC`,
-          ).bind(...launchMints).all<any>()
+          ).bind(...launchMintsToPersist).all<any>()
         : { results: [] as any[] };
       const fallbackSeen = new Set<string>();
       for (const row of launchEventRows.results || []) {
@@ -353,6 +354,27 @@ async function runMarketScan(env: Env) {
         // Keep the evidence for a source event immutable. USD conversion changes
         // as the SOL/USD quote changes and belongs in the time-stamped snapshot.
         const sourceEvidencePayload = buildPumpPortalSourceEvidence(event || {}, estimate);
+        await env.DB.prepare(
+          `INSERT INTO tokens (mint,name,symbol,first_seen_at,source,metadata_json,launchpad)
+           VALUES (?,?,?,?,?,?,?)
+           ON CONFLICT(mint) DO UPDATE SET
+             name=COALESCE(tokens.name,excluded.name),
+             symbol=COALESCE(tokens.symbol,excluded.symbol),
+             launchpad=COALESCE(tokens.launchpad,excluded.launchpad),
+             metadata_json=CASE WHEN tokens.metadata_json IS NULL OR tokens.metadata_json='{}' THEN excluded.metadata_json ELSE tokens.metadata_json END
+           WHERE (tokens.name IS NULL AND excluded.name IS NOT NULL)
+              OR (tokens.symbol IS NULL AND excluded.symbol IS NOT NULL)
+              OR (tokens.launchpad IS NULL AND excluded.launchpad IS NOT NULL)
+              OR tokens.metadata_json IS NULL OR tokens.metadata_json='{}'`,
+        ).bind(
+          mint,
+          typeof event?.name === "string" ? event.name.slice(0, 160) : null,
+          typeof event?.symbol === "string" ? event.symbol.slice(0, 40) : null,
+          row.observed_at,
+          "pumpportal",
+          String(row.raw_json || "{}"),
+          "pumpfun",
+        ).run();
         await env.DB.prepare(
           `INSERT INTO token_snapshots
             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
