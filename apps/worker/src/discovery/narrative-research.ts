@@ -5,7 +5,7 @@ type ResearchCandidate = { mint: string; symbol: string | null; name: string | n
 type WebEvidence = { source: string; sourceId: string; url: string; title: string; text: string; observedAt: string; engagement: number };
 type Assessment = {
   mint: string;
-  score: number;
+  score: number | null;
   thesis: string;
   catalysts: string[];
   risks: string[];
@@ -108,7 +108,7 @@ export function assessNarrativeEvidence(candidate: ResearchCandidate, evidence: 
   const score = Math.max(0, Math.min(100, Math.round(12 + recent.length * 7 + uniqueSources.size * 8 + Math.min(engagement, 1000) / 50 + positives * 2 - negatives * 9)));
   return {
     mint: candidate.mint,
-    score: evidence.length ? score : 0,
+    score: evidence.length ? score : null,
     thesis: evidence.length
       ? `Observed ${evidence.length} matching public web/social items across ${uniqueSources.size} source types. This is an early attention signal, not proof of organic virality or future price performance.`
       : "No matching public web evidence was found in the bounded search sample. Narrative potential is unknown, not zero.",
@@ -225,7 +225,7 @@ export async function researchTokenNarratives(env: Env, limit = 5): Promise<Reco
   }));
 
   const aiResults = await assessWithWorkersAi(env, candidates, evidenceByMint);
-  const aiByMint = new Map((aiResults || []).map(item => [item.mint, item]));
+  const aiByMint = new Map((aiResults || []).filter(item => (evidenceByMint.get(item.mint)?.length || 0) > 0).map(item => [item.mint, item]));
   let saved = 0;
   for (const candidate of candidates) {
     const evidence = evidenceByMint.get(candidate.mint) || [];
