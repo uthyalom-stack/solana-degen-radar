@@ -513,6 +513,22 @@ test("SPL balance reconciliation ignores malformed rows and unchanged balances",
 });
 
 
+test("Solana RPC reports fallback network failures when both endpoints are unavailable", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error("network unavailable"); };
+  try {
+    const rpc = new SolanaRpcClient({
+      SOLANA_RPC_URL: "https://rpc.primary.invalid",
+      SOLANA_RPC_FALLBACK_URL: "https://rpc.fallback.invalid",
+    });
+    const result = await rpc.rpcCallRaw("getHealth", []);
+    assert.equal(result.status, 0);
+    assert.ok(rpc.getErrors().some(message => message.includes("fallback endpoint") && message.includes("network unavailable")));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Solana RPC exposes JSON-RPC errors returned with HTTP 200", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({
