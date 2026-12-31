@@ -84,9 +84,12 @@ export class AiDecisionEngine {
        WHERE t.mint=?`
     ).bind(mint).first<Row>();
     if (!token) throw new Error("Mint is not present in the radar database");
-    const [creator, funding, relations, social, ledger] = await Promise.all([
+    const [creator, funding, relations, funderNetwork, creatorActivities, creatorLaunches, social, ledger] = await Promise.all([
       token.creator_address ? env.DB.prepare("SELECT address,first_seen_at,total_tokens_created,rug_count,successful_tokens,reputation_status,reputation_score,evidence_json FROM creators WHERE address=?").bind(token.creator_address).first<Row>() : Promise.resolve(null),
       token.creator_address ? env.DB.prepare("SELECT id,from_wallet,to_wallet,signature,block_time,sol_amount,confidence,evidence_json FROM wallet_funding_edges WHERE from_wallet=? OR to_wallet=? ORDER BY COALESCE(block_time,observed_at) DESC LIMIT 20").bind(token.creator_address,token.creator_address).all<Row>() : Promise.resolve({results:[]}),
+      token.creator_address ? env.DB.prepare("SELECT f.from_wallet,f.to_wallet,f.signature,f.block_time,f.sol_amount,launched.mint AS launched_mint,launched.symbol AS launched_symbol,launched.first_seen_at AS launch_seen_at FROM wallet_funding_edges f LEFT JOIN tokens launched ON launched.creator_address=f.to_wallet WHERE f.from_wallet IN (SELECT DISTINCT from_wallet FROM wallet_funding_edges WHERE to_wallet=?) ORDER BY COALESCE(f.block_time,f.observed_at) DESC LIMIT 60").bind(token.creator_address).all<Row>() : Promise.resolve({results:[]}),
+      token.creator_address ? env.DB.prepare("SELECT wallet_address,mint,activity_type,amount_usd,observed_at,tx_signature FROM wallet_activities WHERE wallet_address=? ORDER BY observed_at DESC LIMIT 40").bind(token.creator_address).all<Row>() : Promise.resolve({results:[]}),
+      token.creator_address ? env.DB.prepare("SELECT mint,status,status_basis,current_liquidity_usd,peak_liquidity_usd,computed_at FROM creator_launch_outcomes WHERE creator_address=? ORDER BY computed_at DESC LIMIT 20").bind(token.creator_address).all<Row>() : Promise.resolve({results:[]}),
       token.creator_address ? env.DB.prepare("SELECT wallet_a,wallet_b,relationship_type,confidence_score,evidence_json,created_at FROM wallet_relationships WHERE wallet_a=? OR wallet_b=? ORDER BY confidence_score DESC LIMIT 20").bind(token.creator_address,token.creator_address).all<Row>() : Promise.resolve({results:[]}),
       env.DB.prepare("SELECT source,source_id,url,text_content,observed_at,metrics_json FROM social_events WHERE observed_at>=? AND (text_content LIKE ? OR text_content LIKE ?) ORDER BY observed_at DESC LIMIT 30").bind(new Date(Date.now()-7*86400000).toISOString(),`%${token.symbol || mint}%`,`%${token.name || mint}%`).all<Row>().catch(()=>({results:[]})),
       env.DB.prepare("SELECT id,evidence_family,evidence_type,provider,observed_at,quality_status,confidence_class,confidence_reason,payload_json FROM evidence_events WHERE entity_type='token' AND entity_id=? ORDER BY observed_at DESC LIMIT 40").bind(mint).all<Row>(),
@@ -102,6 +105,24 @@ export class AiDecisionEngine {
     const narrativeEvidence = parse(token.narrative_evidence,[]) || [];
     const socialItems = (social.results||[]).map(row=>({source:row.source,url:row.url,observedAt:row.observed_at,text:text(row.text_content,500),metrics:parse(row.metrics_json,{})}));
     const creatorData = creator ? {address:creator.address,firstSeenAt:creator.first_seen_at,totalLaunches:creator.total_tokens_created,rugCount:creator.rug_count,successfulTokens:creator.successful_tokens,reputation:creator.reputation_status,score:creator.reputation_score,evidence:parse(creator.evidence_json,{})} : null;
+    const fundingClusters = new Map<string, Map<string, any[]>>();
+    for (const edge of funderNetwork.results || []) {
+      if (!edge.launched_mint || edge.to_wallet === token.creator_address) continue;
+      if (!fundingClusters.has(edge.from_wallet)) fundingClusters.set(edge.from_wallet, new Map());
+      const recipients = fundingClusters.get(edge.from_wallet)!;
+      if (!recipients.has(edge.to_wallet)) recipients.set(edge.to_wallet, []);
+      recipients.get(edge.to_wallet)!.push(edge);
+    }
+    const possibleCoordination = Array.from(fundingClusters.entries()).flatMap(([funder, recipients]) => {
+      const launches = Array.from(recipients.entries()).filter(([, rows]) => rows.length > 0);
+      if (launches.length < 2) return [];
+      const times = launches.flatMap(([, rows]) => rows.map(row => Date.parse(row.block_time || row.launch_seen_at || ""))).filter(Number.isFinite);
+      const spanMinutes = times.length >= 2 ? (Math.max(...times) - Math.min(...times)) / 60000 : null;
+      return [{ funder, distinctLaunchWallets: launches.length, spanMinutes, signatures: launches.flatMap(([, rows]) => rows.map(row => row.signature)).filter(Boolean).slice(0, 12),
+        classification: spanMinutes != null && spanMinutes <= 15 ? "weak_possible_coordinated_launch_pattern" : "weak_shared_funder_pattern",
+        caveat: "A common upstream funder and timing are indicators for review, not proof of common ownership or coordination." }];
+    }).slice(0, 10);
+    const suspiciousWalletIndicators = possibleCoordination.filter(item => item.classification === "weak_possible_coordinated_launch_pattern");
     const factors: Factor[] = [
       factor("market_freshness","Market data freshness",marketFresh?100:marketAgeMin==null?null:25,15,[],marketFresh?"Latest market snapshot is within 30 minutes.":marketAgeMin==null?"No market snapshot timestamp is available.":"Market snapshot is older than 30 minutes.",marketFresh?"observed":marketAgeMin==null?"unknown":"partial"),
       factor("liquidity","Liquidity depth",market.liquidityUsd==null?null:Math.min(100,Math.round(Math.log10(Math.max(1,market.liquidityUsd))*20)),15,[],market.liquidityUsd==null?"Liquidity is unavailable.":`Reported liquidity is $${market.liquidityUsd.toFixed(0)}; this is not an exit guarantee.`,market.liquidityUsd==null?"unknown":"observed"),
@@ -116,6 +137,10 @@ export class AiDecisionEngine {
       token:{mint,name:token.name,symbol:token.symbol,source:token.source,launchpad:token.launchpad,firstSeenAt:token.first_seen_at},
       market, risk:{score:asNumber(token.risk_score),status:token.risk_status||null,flags,riskUnknowns,assessedAt:token.risk_assessed_at||null},
       creator:{attribution:parse(token.creator_resolution_json,{}),profile:creatorData,
+        launchOutcomes: (creatorLaunches.results || []).map((row:any) => ({ mint:row.mint,status:row.status,basis:row.status_basis,currentLiquidityUsd:asNumber(row.current_liquidity_usd),peakLiquidityUsd:asNumber(row.peak_liquidity_usd),computedAt:row.computed_at })),
+        observedWalletActivities: (creatorActivities.results || []).map((row:any) => ({ mint:row.mint,activityType:row.activity_type,amountUsd:asNumber(row.amount_usd),observedAt:row.observed_at,signature:row.tx_signature })),
+        possibleCoordinationPatterns: possibleCoordination,
+        suspiciousWalletIndicators,
         fundingEdges:(funding.results||[]).map((r:any)=>({from:r.from_wallet,to:r.to_wallet,signature:r.signature,blockTime:r.block_time,solAmount:r.sol_amount,confidence:r.confidence,evidence:parse(r.evidence_json,{})})),
         relationships:(relations.results||[]).map((r:any)=>({walletA:r.wallet_a,walletB:r.wallet_b,type:r.relationship_type,confidenceScore:r.confidence_score,evidence:parse(r.evidence_json,{})}))},
       narrative:{score:asNumber(token.viral_potential_score),status:token.narrative_status||null,confidence:token.narrative_confidence||null,thesis:token.narrative_thesis||null,catalysts:parse(token.catalysts_json,[]),risks:parse(token.risks_json,[]),evidence:narrativeEvidence},
