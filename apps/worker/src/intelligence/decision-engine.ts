@@ -72,7 +72,7 @@ export class AiDecisionEngine {
     const token = await env.DB.prepare(
       `SELECT t.mint,t.name,t.symbol,t.source,t.launchpad,t.first_seen_at,t.creator_address,t.creator_confidence,t.creator_resolution_json,
         s.price_usd,s.liquidity_usd,s.volume_5m_usd,s.volume_1h_usd,s.market_cap_usd,s.observed_at AS market_observed_at,
-        s.price_change_5m_pct,s.price_change_1h_pct,s.price_change_24h_pct,
+        s.momentum_score,
         r.risk_score,r.status AS risk_status,r.flags_json,r.unknowns_json,r.assessed_at AS risk_assessed_at,
         n.viral_potential_score,n.thesis AS narrative_thesis,n.catalysts_json,n.risks_json,n.evidence_json AS narrative_evidence,
         n.assessed_at AS narrative_assessed_at,n.status AS narrative_status,n.confidence AS narrative_confidence
@@ -95,7 +95,7 @@ export class AiDecisionEngine {
     const evidenceIds = evidence.map(row=>row.id);
     const marketAgeMin = token.market_observed_at ? Math.max(0,(Date.now()-Date.parse(token.market_observed_at))/60000) : null;
     const marketFresh = marketAgeMin != null && marketAgeMin <= 30;
-    const market = {priceUsd:asNumber(token.price_usd),marketCapUsd:asNumber(token.market_cap_usd),liquidityUsd:asNumber(token.liquidity_usd),volume5mUsd:asNumber(token.volume_5m_usd),volume1hUsd:asNumber(token.volume_1h_usd),priceChange5mPct:asNumber(token.price_change_5m_pct),priceChange1hPct:asNumber(token.price_change_1h_pct),priceChange24hPct:asNumber(token.price_change_24h_pct),observedAt:token.market_observed_at || null,ageMinutes:marketAgeMin,fresh:marketFresh};
+    const market = {priceUsd:asNumber(token.price_usd),marketCapUsd:asNumber(token.market_cap_usd),liquidityUsd:asNumber(token.liquidity_usd),volume5mUsd:asNumber(token.volume_5m_usd),volume1hUsd:asNumber(token.volume_1h_usd),momentumScore:asNumber(token.momentum_score),observedAt:token.market_observed_at || null,ageMinutes:marketAgeMin,fresh:marketFresh};
     const flags = parse(token.flags_json,[]) || [];
     const riskUnknowns = parse(token.unknowns_json,[]) || [];
     const narrativeEvidence = parse(token.narrative_evidence,[]) || [];
@@ -104,7 +104,7 @@ export class AiDecisionEngine {
     const factors: Factor[] = [
       factor("market_freshness","Market data freshness",marketFresh?100:marketAgeMin==null?null:25,15,[],marketFresh?"Latest market snapshot is within 30 minutes.":marketAgeMin==null?"No market snapshot timestamp is available.":"Market snapshot is older than 30 minutes.",marketFresh?"observed":marketAgeMin==null?"unknown":"partial"),
       factor("liquidity","Liquidity depth",market.liquidityUsd==null?null:Math.min(100,Math.round(Math.log10(Math.max(1,market.liquidityUsd))*20)),15,[],market.liquidityUsd==null?"Liquidity is unavailable.":`Reported liquidity is $${market.liquidityUsd.toFixed(0)}; this is not an exit guarantee.`,market.liquidityUsd==null?"unknown":"observed"),
-      factor("momentum","Price and volume momentum",market.priceChange1hPct==null||market.volume5mUsd==null?null:Math.max(0,Math.min(100,50+market.priceChange1hPct*1.5+Math.log10(Math.max(1,market.volume5mUsd))*5)),15,[],market.priceChange1hPct==null||market.volume5mUsd==null?"Required price-change or volume fields are missing.":"Derived from observed 1h price change and 5m volume; short-window noise is possible.",market.priceChange1hPct==null||market.volume5mUsd==null?"unknown":"observed"),
+      factor("momentum","Price and volume momentum",market.momentumScore==null||market.volume5mUsd==null?null:Math.max(0,Math.min(100,market.momentumScore*0.7+Math.min(30,Math.log10(Math.max(1,market.volume5mUsd))*5))),15,[],market.momentumScore==null||market.volume5mUsd==null?"Required momentum or volume fields are missing.":"Derived from the stored momentum score and 5m volume; short-window noise is possible.",market.priceChange1hPct==null||market.volume5mUsd==null?"unknown":"observed"),
       factor("risk","Contract and token risk",token.risk_score==null?null:Math.max(0,100-Number(token.risk_score)),20,[],token.risk_score==null?"No risk assessment is available.":`Risk service score is ${token.risk_score} (${token.risk_status || "status unavailable"}); flags and unknowns must be reviewed.`,token.risk_score==null?"unknown":"observed"),
       factor("creator_history","Creator history",creatorData?Math.max(0,Math.min(100,Number(creatorData.score)||0)):null,15,[],creatorData?`Observed creator history: ${creatorData.totalLaunches} launches, ${creatorData.rugCount} flagged outcomes, ${creatorData.successfulTokens} successful outcomes. Attribution does not prove beneficial ownership.`:"Creator attribution/profile is unavailable.",creatorData?"partial":"unknown"),
       factor("narrative","Public narrative",token.viral_potential_score==null?null:Number(token.viral_potential_score),10,[],token.viral_potential_score==null?"No narrative score is available; this is unknown, not zero.":`Narrative research status: ${token.narrative_status || "unknown"}; ${text(token.narrative_thesis,240)}`,token.viral_potential_score==null?"unknown":"partial"),
