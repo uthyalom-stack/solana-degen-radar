@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, phase-2/scanner-market-data-engine]
+    branches: [main, phase-2/scanner-market-data-engine, phase-3/coin-discovery-market-cap]
   pull_request:
-    branches: [main]
+    branches: [main, phase-2/scanner-market-data-engine]
 
 concurrency:
   group: radar-ci-${{ github.event.pull_request.number || github.ref }}

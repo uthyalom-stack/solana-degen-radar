@@ -9,6 +9,8 @@ import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
 import { DexScreenerClient } from "../src/discovery/dexscreener.ts";
 import { getPumpPortalEventId, PumpPortalStream } from "../src/pumpportal.ts";
 import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
+import { rankDiscoveryPairs, scoreDiscoveryPair } from "../src/discovery/ranking.ts";
+import { assessNarrativeEvidence, matchNarrativeAlias } from "../src/discovery/narrative-research.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
 import { filterTransactionsForWallet } from "../../web/src/lib/wallet-scope.ts";
@@ -51,6 +53,33 @@ test("SOL/USD conversion falls back to a public spot quote when DEX pair data is
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("narrative research requires exact token alias matches and does not reward ticker collisions", () => {
+  const candidate = { mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", name: "Pepe Solana", symbol: "PEPE" };
+  assert.equal(matchNarrativeAlias("PEPE is trending on Solana", candidate), true);
+  assert.equal(matchNarrativeAlias("Pepper farming is trending on Solana", candidate), false);
+  assert.equal(matchNarrativeAlias("A random meme token is trending", candidate), false);
+});
+
+test("narrative research preserves unknown when public evidence is absent", () => {
+  const candidate = { mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", name: "Pepe Solana", symbol: "PEPE" };
+  const result = assessNarrativeEvidence(candidate, []);
+  assert.equal(result.score, 0);
+  assert.equal(result.momentum, "insufficient_data");
+  assert.match(result.thesis, /unknown/i);
+});
+
+test("narrative research uses source breadth and recent engagement as bounded signals", () => {
+  const candidate = { mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", name: "Pepe Solana", symbol: "PEPE" };
+  const evidence = [
+    { source: "google_news", sourceId: "news-1", url: "https://news.example/1", title: "PEPE", text: "PEPE meme trend community growing", observedAt: new Date().toISOString(), engagement: 0 },
+    { source: "reddit_search", sourceId: "reddit-1", url: "https://reddit.com/r/solana/1", title: "PEPE", text: "PEPE meme trend community growing", observedAt: new Date().toISOString(), engagement: 80 },
+  ];
+  const result = assessNarrativeEvidence(candidate, evidence);
+  assert.ok(result.score > 0);
+  assert.equal(result.momentum, "emerging");
+  assert.equal(result.confidence, "low");
 });
 
 test("PumpPortal source evidence stays idempotent when SOL/USD conversion changes", () => {
@@ -810,4 +839,47 @@ test("PnL card SVG contains a shareable result with entry, exit, hold time and m
   assert.match(svg, /1h 30m/);
   assert.match(svg, /7GCihgDB8fe6/);
   assert.match(svg, /pnl-test1234/);
+});
+
+
+test("discovery ranking keeps arbitrary low market caps eligible and does not treat missing data as zero", () => {
+  const now = Date.now();
+  const lowCap = {
+    chainId: "solana",
+    baseToken: { address: "low-mint" },
+    pairCreatedAt: now - 5 * 60_000,
+    marketCap: 1_200,
+    liquidity: { usd: 900 },
+    volume: { h1: 1_100 },
+    txns: { h1: { buys: 18, sells: 4 } },
+    priceChange: { h1: 12 },
+  };
+  const higherCap = {
+    chainId: "solana",
+    baseToken: { address: "high-mint" },
+    pairCreatedAt: now - 48 * 60 * 60_000,
+    marketCap: 250_000,
+    liquidity: { usd: 15_000 },
+    volume: { h1: 500 },
+    txns: { h1: { buys: 2, sells: 9 } },
+    priceChange: { h1: -8 },
+  };
+  const ranked = rankDiscoveryPairs([higherCap, lowCap], 10, now);
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].marketCap, 1_200);
+  const arbitraryLowCaps = [1_000, 1_200, 1_500, 2_000, 3_000, 5_000, 20_000]
+    .map(marketCap => ({ chainId: "solana", marketCap }));
+  assert.equal(rankDiscoveryPairs(arbitraryLowCaps, 10, now).length, arbitraryLowCaps.length);
+  assert.ok(ranked[0].discoveryRank.score > ranked[1].discoveryRank.score);
+  assert.ok(ranked[0].discoveryRank.coverage > 0);
+  assert.equal(scoreDiscoveryPair(lowCap, now, 4).factors.sourceConvergence, 100);
+  assert.equal(scoreDiscoveryPair(lowCap, now, 4, 82).factors.narrativePotential, 82);
+  assert.equal(scoreDiscoveryPair(lowCap, now).factors.narrativePotential, null);
+  const narrativeRanked = rankDiscoveryPairs([lowCap, higherCap], 10, now, new Map(), new Map([["low-mint", 95]]));
+  assert.equal(narrativeRanked[0].baseToken.address, lowCap.baseToken.address);
+
+  const unknown = scoreDiscoveryPair({ chainId: "solana" }, now);
+  assert.equal(unknown.factors.earlyMarketCap, null);
+  assert.equal(unknown.factors.launchFreshness, null);
+  assert.equal(unknown.coverage, 0);
 });
