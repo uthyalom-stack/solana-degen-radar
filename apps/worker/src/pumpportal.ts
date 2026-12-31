@@ -109,21 +109,12 @@ export class PumpPortalStream {
       const eventType = String(event.txType || event.type || "unknown").slice(0, 40);
       const eventId = getPumpPortalEventId({ mint, txType: event.txType, type: event.type, signature: event.signature, txHash: event.txHash });
       const metadata = JSON.stringify({ provider: "pumpportal", eventType, uri: event.uri ?? null, raw: event });
-      await this.env.DB.batch([
-        this.env.DB.prepare(`INSERT INTO tokens (mint,name,symbol,first_seen_at,source,metadata_json,launchpad) VALUES (?,?,?,?,?,?,?)
-          ON CONFLICT(mint) DO UPDATE SET
-            name=COALESCE(tokens.name,excluded.name),
-            symbol=COALESCE(tokens.symbol,excluded.symbol),
-            launchpad=COALESCE(tokens.launchpad,excluded.launchpad),
-            metadata_json=CASE WHEN tokens.metadata_json IS NULL OR tokens.metadata_json='{}' THEN excluded.metadata_json ELSE tokens.metadata_json END
-          WHERE (tokens.name IS NULL AND excluded.name IS NOT NULL)
-             OR (tokens.symbol IS NULL AND excluded.symbol IS NOT NULL)
-             OR (tokens.launchpad IS NULL AND excluded.launchpad IS NOT NULL)
-             OR tokens.metadata_json IS NULL OR tokens.metadata_json='{}'`)
-          .bind(mint, typeof event.name === "string" ? event.name.slice(0, 160) : null, typeof event.symbol === "string" ? event.symbol.slice(0, 40) : null, observedAt, "pumpportal", metadata, String(event.pool || "pumpfun").toLowerCase().includes("pump") ? "pumpfun" : null),
-        this.env.DB.prepare("INSERT OR IGNORE INTO pumpportal_events (id,mint,event_type,observed_at,raw_json) VALUES (?,?,?,?,?)")
-          .bind(eventId, mint, eventType, observedAt, metadata),
-      ]);
+      // Persist the raw launch event immediately. Token rows and market
+      // snapshots are created by the bounded scanner pass, not for every feed
+      // message; this avoids two D1 writes for every unfiltered PumpPortal event.
+      await this.env.DB.prepare(
+        "INSERT OR IGNORE INTO pumpportal_events (id,mint,event_type,observed_at,raw_json) VALUES (?,?,?,?,?)",
+      ).bind(eventId, mint, eventType, observedAt, metadata).run();
       const status = await this.state.storage.get<StreamStatus>("status") ?? { state: "connected" as const };
       await this.state.storage.put("status", { ...status, state: "connected", lastMessageAt: observedAt, receivedEvents: (status.receivedEvents ?? 0) + 1 });
     } catch (error) {
