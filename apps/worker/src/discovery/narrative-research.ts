@@ -214,7 +214,10 @@ export async function researchTokenNarratives(env: Env, limit = 5): Promise<Reco
         title: aliases, text, observedAt: String(row.observed_at || now), engagement: Number(metrics.engagement) || 0 }];
     }).slice(0, 10);
     const combined = [...news, ...reddit, ...socialItems]
-      .filter(item => Number.isFinite(Date.parse(item.observedAt)))
+      .filter(item => {
+        const ageMs = Date.now() - Date.parse(item.observedAt);
+        return Number.isFinite(ageMs) && ageMs >= -5 * 60_000 && ageMs <= 7 * 24 * 60 * 60_000;
+      })
       .sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt));
     const unique = new Map<string, WebEvidence>();
     for (const item of combined) unique.set(item.url || item.sourceId, item);
