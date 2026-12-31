@@ -14,7 +14,7 @@ export async function collectPoolOhlcv(
   const existingPools = await env.DB.prepare(
     `SELECT mint,pool_address FROM pool_ohlcv_backfill_cursors
      ORDER BY backfill_complete ASC,updated_at ASC LIMIT ?`,
-  ).bind(Math.max(0, poolLimit - 1)).all<{ mint: string; pool_address: string }>();
+  ).bind(poolLimit).all<{ mint: string; pool_address: string }>();
   const recentSnapshots = await env.DB.prepare(
     `SELECT mint,pair_address FROM token_snapshots
      WHERE pair_address IS NOT NULL AND pair_address<>''
@@ -38,7 +38,9 @@ export async function collectPoolOhlcv(
     seenNewPools.add(row.pair_address);
     newPools.push({ mint: row.mint, pool_address: row.pair_address });
   }
-  const selectedPools = [...newPools, ...(existingPools.results || [])]
+  const existing = existingPools.results || [];
+  const newPoolBudget = existing.length ? 1 : poolLimit;
+  const selectedPools = [...newPools.slice(0, newPoolBudget), ...existing]
     .filter((row, index, all) => all.findIndex(item => item.pool_address === row.pool_address) === index)
     .slice(0, poolLimit);
   const pools = { results: selectedPools };
