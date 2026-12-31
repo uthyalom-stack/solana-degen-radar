@@ -1713,6 +1713,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           (SELECT ts.liquidity_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS liquidity_usd,
           (SELECT ts.volume_5m_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS volume_5m_usd,
           (SELECT ts.volume_1h_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS volume_1h_usd,
+          (SELECT json_extract(ts.raw_json,'$.discoveryRank.score') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS market_rank_score,
+          (SELECT json_extract(ts.raw_json,'$.discoveryRank.coverage') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS market_rank_coverage,
           COALESCE(
             (SELECT ts.market_cap_usd FROM token_snapshots ts WHERE ts.mint=dc.mint AND ts.market_cap_usd IS NOT NULL AND julianday(ts.observed_at)>=julianday('now','-30 minutes') ORDER BY ts.observed_at DESC LIMIT 1),
             (SELECT json_extract(ts.raw_json,'$.marketCapUsd') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
