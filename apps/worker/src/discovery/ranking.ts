@@ -21,8 +21,10 @@ export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now()): DiscoveryRan
   const marketCap = finitePositive(pair.marketCap);
   const liquidity = finitePositive(pair.liquidity?.usd);
   const volume1h = finitePositive(pair.volume?.h1);
-  const buys = Number.isFinite(Number(pair.txns?.h1?.buys)) ? Number(pair.txns?.h1?.buys) : null;
-  const sells = Number.isFinite(Number(pair.txns?.h1?.sells)) ? Number(pair.txns?.h1?.sells) : null;
+  const buysValue = pair.txns?.h1?.buys;
+  const sellsValue = pair.txns?.h1?.sells;
+  const buys = buysValue == null || buysValue === "" || !Number.isFinite(Number(buysValue)) ? null : Number(buysValue);
+  const sells = sellsValue == null || sellsValue === "" || !Number.isFinite(Number(sellsValue)) ? null : Number(sellsValue);
   const priceChange = pair.priceChange?.h1;
   const change = priceChange == null || !Number.isFinite(Number(priceChange)) ? null : Number(priceChange);
   const createdAt = Number(pair.pairCreatedAt);
