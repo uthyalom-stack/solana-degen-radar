@@ -24,7 +24,8 @@ function validateAssessment(raw: string, evidenceIds: Set<string>) {
     if (!x || typeof x !== "object") return [];
     const refs = Array.isArray(x.evidenceIds) ? x.evidenceIds.map(String).filter((id:string)=>evidenceIds.has(id)) : [];
     const claim = text(x.claim,500);
-    const kind = ["fact","inference","hypothesis","unknown"].includes(x.kind)?x.kind:"inference";\n    return claim && (kind !== "fact" || refs.length > 0) ? [{claim,evidenceIds:refs,kind}] : [];
+    const kind = ["fact","inference","hypothesis","unknown"].includes(x.kind) ? x.kind : "inference";
+    return claim && (kind !== "fact" || refs.length > 0) ? [{claim,evidenceIds:refs,kind}] : [];
   }).slice(0,15) : [];
   return {
     summary: text(parsed.summary,1200),
