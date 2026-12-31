@@ -328,7 +328,7 @@ async function runMarketScan(env: Env) {
         ? await env.DB.prepare(
             `SELECT mint,observed_at,raw_json FROM pumpportal_events
              WHERE mint IN (${launchMints.map(() => "?").join(",")})
-               AND lower(event_type) LIKE '%create%'
+               AND (lower(event_type) LIKE '%create%' OR lower(event_type) LIKE '%migration%')
              ORDER BY observed_at DESC`,
           ).bind(...launchMintsToPersist).all<any>()
         : { results: [] as any[] };
