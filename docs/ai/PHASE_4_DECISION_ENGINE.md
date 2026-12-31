@@ -3,11 +3,11 @@
 ## Implemented in this phase branch
 
 - `POST /api/ai/model-status` performs a real, small verification request against the configured Cloudflare Workers AI binding or external OpenAI-compatible provider. It reports `connected`, `not_configured`, or `error`; configuration presence alone is not called a successful connection.
-- `POST /api/ai/decision` accepts a token mint and builds an evidence context from the latest market snapshot, risk assessment, narrative research, captured social observations, creator profile, bounded funding edges, wallet relationship records and the canonical evidence ledger.
+- The dashboard workspace is available at `/decision` (linked from the Analyst page) and presents the model probe, score coverage, factor breakdown, supporting/counter evidence, assumptions, unknowns and conditional entry/exit considerations.\n- `POST /api/ai/decision` accepts a token mint and builds an evidence context from the latest market snapshot, risk assessment, narrative research, captured social observations, creator profile, bounded funding edges, wallet relationship records and the canonical evidence ledger.
 - A deterministic factor breakdown separates market freshness, liquidity, momentum, token risk, creator history, narrative and social attention. Each factor can be observed, partial or unknown. Missing inputs are excluded from the weighted score and lower coverage; they are never silently changed to zero or treated as positive.
 - When a model is configured and daily AI budget remains, the model returns a structured thesis, status, supporting/opposing claims, assumptions, unknowns, entry/exit considerations and invalidation conditions. Factual claims without a valid evidence-ledger reference are discarded.
 - Every assessment is versioned and persisted in `ai_decision_assessments` with model status, deterministic score, coverage, status, assessment JSON and evidence IDs.
-- Creator/funder logic explicitly treats a direct SOL transfer as funding evidence only. It does not prove common ownership or coordinated control.
+- Creator/funder logic inspects prior launch outcomes, observed wallet activity, direct SOL funding edges and repeated upstream funders across wallets that launched tokens. Closely timed common-funder patterns are surfaced only as weak investigation hypotheses; they do not prove common ownership or coordinated control.
 - The endpoints require admin authentication. No wallet signing, live trading or transaction submission is part of this phase.
 
 ## API usage
