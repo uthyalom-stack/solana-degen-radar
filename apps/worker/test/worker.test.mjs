@@ -136,6 +136,7 @@ test("PumpPortal launch discovery uses an indexed time range and bounds event re
   const mints = await PumpFunDiscovery.getRecentPumpPortalLaunches(db, 100);
   assert.deepEqual(mints, ["mint-a", "mint-b"]);
   assert.match(sql, /observed_at >= \?/);
+  assert.match(sql, /NOT EXISTS \(SELECT 1 FROM tokens/);
   assert.doesNotMatch(sql, /julianday\(/i);
   assert.equal(params[1], 2000);
 });
