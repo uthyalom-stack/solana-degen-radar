@@ -17,7 +17,7 @@ const clamp = (value: number, min = 0, max = 100) => Math.max(min, Math.min(max,
  * a modest component, not an eligibility threshold or a stand-alone signal.
  * Missing inputs are excluded and coverage is returned separately.
  */
-export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now(), sourceCount = 0): DiscoveryRank {
+export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now(), sourceCount = 0, narrativeScore: number | null = null): DiscoveryRank {
   const marketCap = finitePositive(pair.marketCap);
   const liquidity = finitePositive(pair.liquidity?.usd);
   const volume1h = finitePositive(pair.volume?.h1);
@@ -38,15 +38,17 @@ export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now(), sourceCount =
     liquidityDepth: liquidity == null ? null : clamp(Math.log10(Math.max(1, liquidity)) * 16.67),
     priceMomentum: change == null ? null : clamp(50 + change * 2),
     sourceConvergence: sourceCount > 0 ? clamp((sourceCount / 4) * 100) : null,
+    narrativePotential: narrativeScore == null || !Number.isFinite(narrativeScore) ? null : clamp(narrativeScore),
   };
   const weights: Record<string, number> = {
     earlyMarketCap: 0.10,
-    launchFreshness: 0.18,
-    volumeToLiquidity: 0.18,
-    buyPressure: 0.14,
+    launchFreshness: 0.15,
+    volumeToLiquidity: 0.15,
+    buyPressure: 0.12,
     liquidityDepth: 0.10,
-    priceMomentum: 0.15,
-    sourceConvergence: 0.15,
+    priceMomentum: 0.13,
+    sourceConvergence: 0.10,
+    narrativePotential: 0.15,
   };
   let weighted = 0;
   let availableWeight = 0;
@@ -62,9 +64,9 @@ export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now(), sourceCount =
   };
 }
 
-export function rankDiscoveryPairs(pairs: Pair[], limit = 30, nowMs = Date.now(), sourceCounts: Map<string, number> = new Map()): Array<Pair & { discoveryRank: DiscoveryRank }> {
+export function rankDiscoveryPairs(pairs: Pair[], limit = 30, nowMs = Date.now(), sourceCounts: Map<string, number> = new Map(), narrativeScores: Map<string, number> = new Map()): Array<Pair & { discoveryRank: DiscoveryRank }> {
   return pairs
-    .map(pair => ({ ...pair, discoveryRank: scoreDiscoveryPair(pair, nowMs, sourceCounts.get(String(pair.baseToken?.address || "")) || 0) }))
+    .map(pair => ({ ...pair, discoveryRank: scoreDiscoveryPair(pair, nowMs, sourceCounts.get(String(pair.baseToken?.address || "")) || 0, narrativeScores.get(String(pair.baseToken?.address || "")) ?? null) }))
     .sort((a, b) => b.discoveryRank.score - a.discoveryRank.score
       || b.discoveryRank.coverage - a.discoveryRank.coverage
       || (finitePositive(b.liquidity?.usd) ?? 0) - (finitePositive(a.liquidity?.usd) ?? 0))
