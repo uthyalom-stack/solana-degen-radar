@@ -35,9 +35,10 @@ export class PumpFunDiscovery {
     const eventLimit = Math.max(200, Math.min(2_000, limit * 20));
     const rows = await db
       .prepare(
-        `SELECT mint FROM pumpportal_events
-         WHERE observed_at >= ?
-         ORDER BY observed_at DESC LIMIT ?`
+        `SELECT e.mint FROM pumpportal_events e
+         WHERE e.observed_at >= ?
+           AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.mint=e.mint)
+         ORDER BY e.observed_at DESC LIMIT ?`
       )
       .bind(cutoff, eventLimit)
       .all<{ mint: string }>();
