@@ -1737,7 +1737,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             json_extract(t.metadata_json,'$.raw.marketCapSol')
           ) AS market_cap_sol,
           COALESCE(
-            (SELECT COALESCE(json_extract(ts.raw_json,'$.marketDataSource'),json_extract(ts.raw_json,'$.source')) FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
+            (SELECT COALESCE(json_extract(ts.raw_json,'$.marketDataSource'),json_extract(ts.raw_json,'$.source')) FROM token_snapshots ts WHERE ts.mint=dc.mint
+              AND (ts.market_cap_usd IS NOT NULL OR ts.market_cap_sol IS NOT NULL OR json_extract(ts.raw_json,'$.marketCapUsd') IS NOT NULL OR json_extract(ts.raw_json,'$.marketCapSol') IS NOT NULL)
+              ORDER BY ts.observed_at DESC LIMIT 1),
             CASE WHEN json_extract(t.metadata_json,'$.raw.marketCapSol') IS NOT NULL THEN 'pumpportal_bonding_curve' END,
             'market_pair_observation'
           ) AS market_cap_source,
