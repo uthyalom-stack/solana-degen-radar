@@ -137,7 +137,7 @@ test("PumpPortal launch discovery uses an indexed time range and bounds event re
   assert.deepEqual(mints, ["mint-a", "mint-b"]);
   assert.match(sql, /observed_at >= \?/);
   assert.doesNotMatch(sql, /julianday\(/i);
-  assert.equal(params[1], 5000);
+  assert.equal(params[1], 2000);
 });
 
 test("PumpPortal launch discovery does not hide event-store failures", async () => {
