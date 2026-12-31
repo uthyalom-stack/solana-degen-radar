@@ -2,7 +2,7 @@ import type { Env } from "../types.ts";
 import { recordDiscoveryEvidence } from "./multi-source.ts";
 
 type ResearchCandidate = { mint: string; symbol: string | null; name: string | null };
-type WebEvidence = { source: string; sourceId: string; url: string; title: string; text: string; observedAt: string; engagement: number };
+type WebEvidence = { source: string; sourceId: string; url: string; title: string; text: string; observedAt: string; engagement: number; metrics?: Record<string, unknown> };
 type Assessment = {
   mint: string;
   score: number | null;
@@ -63,7 +63,7 @@ async function researchWeb(candidate: ResearchCandidate): Promise<WebEvidence[]>
       const text = `${title} ${description}`.trim();
       if (!text || !matchNarrativeAlias(text, candidate) || !link.startsWith("http")) return [];
       return [{ source: "google_news", sourceId: link || `google-news:${index}`, url: link, title, text: text.slice(0, 1200),
-        observedAt: published && Number.isFinite(Date.parse(published)) ? new Date(published).toISOString() : isoNow(), engagement: 0 }];
+        observedAt: published && Number.isFinite(Date.parse(published)) ? new Date(published).toISOString() : isoNow(), engagement: 0, metrics: {} }];
     });
   } catch { return []; }
 }
@@ -211,7 +211,7 @@ export async function researchTokenNarratives(env: Env, limit = 5): Promise<Reco
       let metrics: any = {};
       try { metrics = JSON.parse(row.metrics_json || "{}"); } catch { metrics = {}; }
       return [{ source: String(row.source || "social"), sourceId: String(row.source_id || ""), url: String(row.url || ""),
-        title: aliases, text, observedAt: String(row.observed_at || now), engagement: Number(metrics.engagement) || 0 }];
+        title: aliases, text, observedAt: String(row.observed_at || now), engagement: Number(metrics.engagement) || 0, metrics }];
     }).slice(0, 10);
     const combined = [...news, ...reddit, ...socialItems]
       .filter(item => {
@@ -254,7 +254,7 @@ export async function researchTokenNarratives(env: Env, limit = 5): Promise<Reco
     ).bind(
       candidate.mint, observedAt, new Date(Date.now() + 60 * 60_000).toISOString(), assessment.score,
       assessment.thesis, JSON.stringify(assessment.catalysts), JSON.stringify(assessment.risks),
-      JSON.stringify(evidence.map(item => ({ source: item.source, url: item.url, title: item.title, text: item.text, observedAt: item.observedAt, engagement: item.engagement }))),
+      JSON.stringify(evidence.map(item => ({ source: item.source, url: item.url, title: item.title, text: item.text, observedAt: item.observedAt, engagement: item.engagement, metrics: item.metrics || {} }))),
       sources.size, evidence.length, assessment.momentum, assessment.confidence,
       status === "ai_assessed" ? "Cloudflare Workers AI" : null,
       status === "ai_assessed" ? (env.AI_MODEL || "@cf/zai-org/glm-4.7-flash") : null,
@@ -262,7 +262,7 @@ export async function researchTokenNarratives(env: Env, limit = 5): Promise<Reco
     ).run();
     for (const item of evidence.slice(0, 8)) {
       await recordDiscoveryEvidence(env.DB, candidate.mint, platformOf(item.source), item.sourceId || item.url,
-        "public_narrative_research", "weak", { title: item.title, url: item.url, text: item.text.slice(0, 500), engagement: item.engagement }, item.observedAt);
+        "public_narrative_research", "weak", { title: item.title, url: item.url, text: item.text.slice(0, 500), engagement: item.engagement, metrics: item.metrics || {} }, item.observedAt);
     }
     saved++;
   }
