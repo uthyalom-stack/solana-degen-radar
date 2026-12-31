@@ -17,7 +17,7 @@ const clamp = (value: number, min = 0, max = 100) => Math.max(min, Math.min(max,
  * a modest component, not an eligibility threshold or a stand-alone signal.
  * Missing inputs are excluded and coverage is returned separately.
  */
-export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now()): DiscoveryRank {
+export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now(), sourceCount = 0): DiscoveryRank {
   const marketCap = finitePositive(pair.marketCap);
   const liquidity = finitePositive(pair.liquidity?.usd);
   const volume1h = finitePositive(pair.volume?.h1);
@@ -37,14 +37,16 @@ export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now()): DiscoveryRan
     buyPressure: buys == null || sells == null || buys + sells <= 0 ? null : clamp((buys / (buys + sells)) * 100),
     liquidityDepth: liquidity == null ? null : clamp(Math.log10(Math.max(1, liquidity)) * 16.67),
     priceMomentum: change == null ? null : clamp(50 + change * 2),
+    independentSources: sourceCount > 0 ? clamp((sourceCount / 4) * 100) : null,
   };
   const weights: Record<string, number> = {
-    earlyMarketCap: 0.15,
-    launchFreshness: 0.20,
-    volumeToLiquidity: 0.20,
-    buyPressure: 0.15,
+    earlyMarketCap: 0.10,
+    launchFreshness: 0.18,
+    volumeToLiquidity: 0.18,
+    buyPressure: 0.14,
     liquidityDepth: 0.10,
-    priceMomentum: 0.20,
+    priceMomentum: 0.15,
+    independentSources: 0.15,
   };
   let weighted = 0;
   let availableWeight = 0;
@@ -60,9 +62,9 @@ export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now()): DiscoveryRan
   };
 }
 
-export function rankDiscoveryPairs(pairs: Pair[], limit = 30, nowMs = Date.now()): Array<Pair & { discoveryRank: DiscoveryRank }> {
+export function rankDiscoveryPairs(pairs: Pair[], limit = 30, nowMs = Date.now(), sourceCounts: Map<string, number> = new Map()): Array<Pair & { discoveryRank: DiscoveryRank }> {
   return pairs
-    .map(pair => ({ ...pair, discoveryRank: scoreDiscoveryPair(pair, nowMs) }))
+    .map(pair => ({ ...pair, discoveryRank: scoreDiscoveryPair(pair, nowMs, sourceCounts.get(String(pair.baseToken?.address || "")) || 0) }))
     .sort((a, b) => b.discoveryRank.score - a.discoveryRank.score
       || b.discoveryRank.coverage - a.discoveryRank.coverage
       || (finitePositive(b.liquidity?.usd) ?? 0) - (finitePositive(a.liquidity?.usd) ?? 0))
