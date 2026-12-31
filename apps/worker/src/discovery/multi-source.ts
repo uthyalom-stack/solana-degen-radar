@@ -187,36 +187,43 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
     const events = await db.prepare(
       "SELECT event_type,observed_at,raw_json FROM pumpportal_events WHERE mint=? ORDER BY observed_at DESC LIMIT 10"
     ).bind(token.mint).all<any>();
-    for (const event of events.results || []) {
+    for (const [eventIndex, event] of (events.results || []).entries()) {
+      // Use a stable row ID so repeated scheduled passes do not append the same
+      // PumpPortal event to launchpad_observations again.
+      const launchpadEventId = `launchpad:${token.mint}:${event.event_type}:${event.observed_at}`;
       await db.prepare(
         `INSERT OR IGNORE INTO launchpad_observations (id,mint,launchpad,event_type,observed_at,evidence_json)
          VALUES (?,?,?,?,?,?)`
-      ).bind(makeId(), token.mint, token.launchpad || "pumpfun", event.event_type, event.observed_at, event.raw_json || "{}").run();
+      ).bind(launchpadEventId, token.mint, token.launchpad || "pumpfun", event.event_type, event.observed_at, event.raw_json || "{}").run();
       await recordDiscoveryEvidence(db, token.mint, "launchpad", `pumpportal:${event.event_type}:${event.observed_at}`,
         "launchpad_event", "confirmed", { launchpad: token.launchpad || "pumpfun", eventType: event.event_type, raw: event.raw_json }, event.observed_at);
-      await EvidenceLedger.record(db, {
-        entityType: "token",
-        entityId: token.mint,
-        evidenceFamily: "launchpad",
-        evidenceType: "pumpportal_launch_event",
-        provider: "pumpportal",
-        sourceRecordId: `pumpportal:${token.mint}:${event.event_type}:${event.observed_at}`,
-        sourceEventAt: null,
-        observedAt: isoNow(),
-        payload: {
-          launchpad: token.launchpad || "pumpfun",
-          eventType: event.event_type,
-          providerObservedAt: event.observed_at,
-          raw: event.raw_json || "{}",
-          timestampCaveat: "The stored timestamp is when this worker observed the PumpPortal event; no independent provider event timestamp was parsed here.",
-        },
-        schemaVersion: "1",
-        parserVersion: "pumpportal-event-v1",
-        qualityStatus: "observed",
-        confidenceClass: "strong",
-        confidenceReason: "A persisted PumpPortal event is linked to this mint; launchpad event data does not establish future tradability or project legitimacy.",
-        idempotencyKey: `pumpportal:${token.mint}:${event.event_type}:${event.observed_at}`,
-      });
+      // pumpportal_events and discovery_evidence retain the full event history.
+      // The canonical evidence ledger only needs the latest event per token.
+      if (eventIndex === 0) {
+        await EvidenceLedger.record(db, {
+          entityType: "token",
+          entityId: token.mint,
+          evidenceFamily: "launchpad",
+          evidenceType: "pumpportal_launch_event",
+          provider: "pumpportal",
+          sourceRecordId: `pumpportal:${token.mint}:${event.event_type}:${event.observed_at}`,
+          sourceEventAt: null,
+          observedAt: isoNow(),
+          payload: {
+            launchpad: token.launchpad || "pumpfun",
+            eventType: event.event_type,
+            providerObservedAt: event.observed_at,
+            raw: event.raw_json || "{}",
+            timestampCaveat: "The stored timestamp is when this worker observed the PumpPortal event; no independent provider event timestamp was parsed here.",
+          },
+          schemaVersion: "1",
+          parserVersion: "pumpportal-event-v1",
+          qualityStatus: "observed",
+          confidenceClass: "strong",
+          confidenceReason: "A persisted PumpPortal event is linked to this mint; launchpad event data does not establish future tradability or project legitimacy.",
+          idempotencyKey: `pumpportal:${token.mint}:${event.event_type}:${event.observed_at}`,
+        });
+      }
       evidenceCount++;
     }
     if (token.launchpad) {
