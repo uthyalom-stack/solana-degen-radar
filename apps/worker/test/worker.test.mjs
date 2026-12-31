@@ -839,6 +839,7 @@ test("discovery ranking keeps arbitrary low market caps eligible and does not tr
   assert.equal(ranked[0].marketCap, 1_200);
   assert.ok(ranked[0].discoveryRank.score > ranked[1].discoveryRank.score);
   assert.ok(ranked[0].discoveryRank.coverage > 0);
+  assert.equal(scoreDiscoveryPair(lowCap, now, 4).factors.sourceConvergence, 100);
 
   const unknown = scoreDiscoveryPair({ chainId: "solana" }, now);
   assert.equal(unknown.factors.earlyMarketCap, null);
