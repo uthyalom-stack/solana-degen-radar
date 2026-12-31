@@ -28,16 +28,29 @@ export class PumpFunDiscovery {
   }
 
   static async getRecentPumpPortalLaunches(db: D1Database, limit = 50): Promise<string[]> {
+    // observed_at is stored as an ISO-8601 UTC string. Comparing it directly
+    // keeps the existing observed_at index usable; wrapping it in julianday()
+    // forced a full scan of the high-volume PumpPortal event table.
+    const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const eventLimit = Math.max(500, Math.min(5_000, limit * 50));
     const rows = await db
       .prepare(
         `SELECT mint FROM pumpportal_events
-         WHERE julianday(observed_at) >= julianday('now','-7 days')
-         GROUP BY mint ORDER BY MAX(observed_at) DESC LIMIT ?`
+         WHERE observed_at >= ?
+         ORDER BY observed_at DESC LIMIT ?`
       )
-      .bind(limit)
+      .bind(cutoff, eventLimit)
       .all<{ mint: string }>();
 
-    return (rows.results || []).map(r => r.mint);
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const row of rows.results || []) {
+      if (!row.mint || seen.has(row.mint)) continue;
+      seen.add(row.mint);
+      unique.push(row.mint);
+      if (unique.length >= limit) break;
+    }
+    return unique;
   }
 
   static async checkPumpPortalHealth(env: Env): Promise<ProviderHealth> {
