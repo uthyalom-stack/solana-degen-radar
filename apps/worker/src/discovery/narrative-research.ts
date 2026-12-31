@@ -24,7 +24,7 @@ function decodeXml(value: string): string {
 }
 
 function xmlTag(block: string, tag: string): string {
-  const match = block.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, "i"));
+  const match = block.match(new RegExp(`<${tag}(?:\s[^>]*)?>([\s\S]*?)</${tag}>`, "i"));
   return match ? decodeXml(match[1]) : "";
 }
 
@@ -52,7 +52,7 @@ async function researchWeb(candidate: ResearchCandidate): Promise<WebEvidence[]>
     const response = await fetchWithTimeout(url, { Accept: "application/rss+xml, application/xml, text/xml", "User-Agent": "SolanaDegenRadar/1.0" });
     if (!response.ok) return [];
     const xml = await response.text();
-    const blocks = [...xml.matchAll(/<item(?:\\s[^>]*)?>([\\s\\S]*?)<\\/item>/gi)].slice(0, 12);
+    const blocks = [...xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi)].slice(0, 12);
     return blocks.flatMap((match, index) => {
       const block = match[1];
       const title = xmlTag(block, "title");
@@ -83,7 +83,7 @@ async function researchReddit(candidate: ResearchCandidate): Promise<WebEvidence
       const title = safeText(post.title, 300);
       const body = safeText(post.selftext, 900);
       const text = `${title} ${body}`.trim();
-      if (!text || !aliasMatches(text, candidate)) return [];
+      if (!text || !matchNarrativeAlias(text, candidate)) return [];
       const url = post.permalink ? `https://www.reddit.com${post.permalink}` : "";
       if (!url) return [];
       const upvotes = Number(post.ups) || 0;
@@ -206,7 +206,7 @@ export async function researchTokenNarratives(env: Env, limit = 5): Promise<Reco
     const aliases = [candidate.name, candidate.symbol].filter(Boolean).join(" ");
     const socialItems: WebEvidence[] = (social.results || []).flatMap((row: any) => {
       const text = safeText(row.text_content, 1200);
-      if (!text || !aliasMatches(text, candidate)) return [];
+      if (!text || !matchNarrativeAlias(text, candidate)) return [];
       let metrics: any = {};
       try { metrics = JSON.parse(row.metrics_json || "{}"); } catch { metrics = {}; }
       return [{ source: String(row.source || "social"), sourceId: String(row.source_id || ""), url: String(row.url || ""),
