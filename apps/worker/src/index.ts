@@ -175,11 +175,11 @@ async function runMarketScan(env: Env) {
        WHERE NOT EXISTS (
          SELECT 1 FROM scanner_runs
          WHERE job_name=? AND status='running'
-           AND julianday(started_at)>=julianday('now','-10 minutes')
+           AND started_at>=?
        )`,
     ).bind(
       "market-discovery-solana", "running", started, JSON.stringify({ phase: "started" }),
-      "market-discovery-solana",
+      "market-discovery-solana", new Date(Date.parse(started) - 10 * 60 * 1000).toISOString(),
     ).run();
     if (Number(runInsert.meta?.changes || 0) === 0) {
       return { status: "skipped", candidateCount: 0, saved: 0, errors: [], reason: "A recent market-discovery scan is already running. Wait for it to finish before starting another." };
