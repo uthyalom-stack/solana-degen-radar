@@ -27,12 +27,12 @@ The market rank is a research ordering, not a buy signal. It combines:
 - Buy pressure when transaction counts are available.
 - Liquidity depth.
 - Short-term price momentum.
-- Independent source convergence when prior source-attributed evidence exists.
+- Convergence across distinct recorded evidence source types when prior evidence exists.
 - Market-cap stage as a modest component.
 
 Market cap contributes only 10% of the available weighted score. There is no market-cap cutoff. The rank is normalized over available inputs, and a separate coverage percentage indicates how much evidence was available. Missing fields are excluded from the score rather than interpreted as zero or as a negative signal. Candidates with sparse evidence remain discoverable but should be treated as lower-confidence research.
 
-The market rank includes independent source convergence when available and is separate from the persisted multi-source evidence score. The latter reflects source-attributed discovery evidence and source count; neither score is a probability of success.
+The market rank includes source-type convergence when available and is separate from the persisted multi-source evidence score. The latter reflects source-attributed discovery evidence and source-type count; neither score is a probability of success.
 
 ## Candidate coverage and limits
 
