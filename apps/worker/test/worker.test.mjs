@@ -111,6 +111,35 @@ test("DEX Screener exposes provider failures to the scanner instead of silently 
   }
 });
 
+test("PumpPortal launch discovery uses an indexed time range and bounds event reads", async () => {
+  let sql = "";
+  let params = [];
+  const db = {
+    prepare(value) {
+      sql = value;
+      return {
+        bind(...values) {
+          params = values;
+          return {
+            all: async () => ({
+              results: [
+                { mint: "mint-a" },
+                { mint: "mint-a" },
+                { mint: "mint-b" },
+              ],
+            }),
+          };
+        },
+      };
+    },
+  };
+  const mints = await PumpFunDiscovery.getRecentPumpPortalLaunches(db, 100);
+  assert.deepEqual(mints, ["mint-a", "mint-b"]);
+  assert.match(sql, /observed_at >= \?/);
+  assert.doesNotMatch(sql, /julianday\(/i);
+  assert.equal(params[1], 5000);
+});
+
 test("PumpPortal launch discovery does not hide event-store failures", async () => {
   const db = {
     prepare() {
