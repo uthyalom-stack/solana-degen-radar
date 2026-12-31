@@ -28,7 +28,7 @@ function xmlTag(block: string, tag: string): string {
   return match ? decodeXml(match[1]) : "";
 }
 
-function aliasMatches(text: string, candidate: ResearchCandidate): boolean {
+export function matchNarrativeAlias(text: string, candidate: ResearchCandidate): boolean {
   const haystack = text.toLowerCase();
   const aliases = [candidate.name, candidate.symbol]
     .map(value => String(value || "").trim())
@@ -60,7 +60,7 @@ async function researchWeb(candidate: ResearchCandidate): Promise<WebEvidence[]>
       const link = xmlTag(block, "link");
       const published = xmlTag(block, "pubDate");
       const text = `${title} ${description}`.trim();
-      if (!text || !aliasMatches(text, candidate) || !link.startsWith("http")) return [];
+      if (!text || !matchNarrativeAlias(text, candidate) || !link.startsWith("http")) return [];
       return [{ source: "google_news", sourceId: link || `google-news:${index}`, url: link, title, text: text.slice(0, 1200),
         observedAt: published && Number.isFinite(Date.parse(published)) ? new Date(published).toISOString() : isoNow(), engagement: 0 }];
     });
@@ -95,7 +95,7 @@ async function researchReddit(candidate: ResearchCandidate): Promise<WebEvidence
   } catch { return []; }
 }
 
-function fallbackAssessment(candidate: ResearchCandidate, evidence: WebEvidence[]): Assessment {
+export function assessNarrativeEvidence(candidate: ResearchCandidate, evidence: WebEvidence[]): Assessment {
   const uniqueSources = new Set(evidence.map(item => item.source));
   const recent = evidence.filter(item => Date.now() - Date.parse(item.observedAt) <= 24 * 60 * 60_000);
   const engagement = recent.reduce((sum, item) => sum + Math.max(0, item.engagement), 0);
@@ -225,7 +225,7 @@ export async function researchTokenNarratives(env: Env, limit = 5): Promise<Reco
   let saved = 0;
   for (const candidate of candidates) {
     const evidence = evidenceByMint.get(candidate.mint) || [];
-    const fallback = fallbackAssessment(candidate, evidence);
+    const fallback = assessNarrativeEvidence(candidate, evidence);
     const assessment = aiByMint.get(candidate.mint) || fallback;
     const sources = new Set(evidence.map(item => item.source));
     const observedAt = isoNow();
