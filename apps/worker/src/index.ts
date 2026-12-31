@@ -316,7 +316,7 @@ async function runMarketScan(env: Env) {
       // Bound expensive per-token RPC/security work so scheduled discovery finishes
       // within its five-minute cadence. New PumpPortal launches are preserved by
       // the lightweight bonding-curve observation path below.
-      // Pull previously observed independent-source convergence in one bounded
+      // Pull previously observed source-type convergence in one bounded
       // query so narrative/market corroboration contributes without N+1 reads.
       const pairMints = Array.from(bestPairs.keys());
       const sourceCounts = new Map<string, number>();
