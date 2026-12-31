@@ -195,11 +195,12 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
         `INSERT OR IGNORE INTO launchpad_observations (id,mint,launchpad,event_type,observed_at,evidence_json)
          VALUES (?,?,?,?,?,?)`
       ).bind(launchpadEventId, token.mint, token.launchpad || "pumpfun", event.event_type, event.observed_at, event.raw_json || "{}").run();
-      await recordDiscoveryEvidence(db, token.mint, "launchpad", `pumpportal:${event.event_type}:${event.observed_at}`,
-        "launchpad_event", "confirmed", { launchpad: token.launchpad || "pumpfun", eventType: event.event_type, raw: event.raw_json }, event.observed_at);
-      // pumpportal_events and discovery_evidence retain the full event history.
-      // The canonical evidence ledger only needs the latest event per token.
+      // pumpportal_events and launchpad_observations retain the full event history.
+      // Discovery evidence and the canonical ledger keep the latest event per
+      // token; the raw event table remains the source for older launch events.
       if (eventIndex === 0) {
+        await recordDiscoveryEvidence(db, token.mint, "launchpad", `pumpportal:${event.event_type}:${event.observed_at}`,
+          "launchpad_event", "confirmed", { launchpad: token.launchpad || "pumpfun", eventType: event.event_type, raw: event.raw_json }, event.observed_at);
         await EvidenceLedger.record(db, {
           entityType: "token",
           entityId: token.mint,
