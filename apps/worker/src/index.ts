@@ -39,6 +39,7 @@ import { PerformanceService } from "./intelligence/performance-service.ts";
 import { EvidenceLedger } from "./intelligence/evidence-ledger.ts";
 import { HistoricalFeatureReconstructionService } from "./intelligence/historical-feature-reconstruction.ts";
 import { AiAnalystService } from "./intelligence/ai-analyst.ts";
+import { AiDecisionEngine } from "./intelligence/decision-engine.ts";
 import { KnowledgeBaseService } from "./intelligence/knowledge-base.ts";
 import { backfillWalletTransferHistory } from "./intelligence/wallet-backfill.ts";
 import { LiveSwapService } from "./trading/live-swap-service.ts";
@@ -2029,6 +2030,23 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const query = url.searchParams.get("q") || "";
       const limit = Math.max(1, Math.min(10, Number(url.searchParams.get("limit")) || 5));
       return json(await KnowledgeBaseService.search(env.DB, query, limit));
+    }
+
+    if (path === "/api/ai/model-status" && method === "POST") {
+      if (!authenticateAdminRequest(request, env)) {
+        return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      }
+      return json(await AiDecisionEngine.probe(env));
+    }
+
+    if (path === "/api/ai/decision" && method === "POST") {
+      if (!authenticateAdminRequest(request, env)) {
+        return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      }
+      const body = await parseJson<{ mint?: string }>(request);
+      const mint = String(body.mint || "").trim();
+      if (!mint) throw new ApiError("Token mint is required", 400);
+      return json(await AiDecisionEngine.assess(env, mint));
     }
 
     if (path === "/api/ai/analyst" && method === "POST") {
