@@ -88,15 +88,25 @@ function domainOf(url: string): string | null {
 export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, unknown>> {
   const db = env.DB;
   const summary: Record<string, number | string> = {};
+  // Read only the newest market snapshots. The former tokens-first query
+  // sorted the entire tokens table by COALESCE(snapshot time, first-seen time),
+  // which caused millions of D1 row reads for a 30-token result.
   const tokens = await db.prepare(
     `SELECT t.mint,t.name,t.symbol,t.source,t.launchpad,t.creator_address,t.metadata_json,t.decimals,
        s.price_usd,s.liquidity_usd,s.volume_5m_usd,s.volume_1h_usd,s.observed_at
-     FROM tokens t LEFT JOIN token_snapshots s ON s.id = (
-       SELECT s2.id FROM token_snapshots s2 WHERE s2.mint=t.mint ORDER BY s2.observed_at DESC LIMIT 1
-     )
-     ORDER BY COALESCE(s.observed_at,t.first_seen_at) DESC LIMIT 30`
+     FROM token_snapshots s
+     JOIN tokens t ON t.mint=s.mint
+     ORDER BY s.observed_at DESC LIMIT 500`
   ).all<any>();
-  const rows = tokens.results || [];
+  const rows: any[] = [];
+  const seenMints = new Set<string>();
+  for (const row of tokens.results || []) {
+    const mint = String(row.mint || "");
+    if (!mint || seenMints.has(mint)) continue;
+    seenMints.add(mint);
+    rows.push(row);
+    if (rows.length >= 30) break;
+  }
   let evidenceCount = 0;
   let routeChecks = 0;
 
@@ -146,8 +156,17 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
   for (const token of rows) {
     const terms = [asText(token.symbol), asText(token.name)].filter(x => x.length >= 4).slice(0, 2);
     for (const term of terms) {
+      // Bound the text scan to the latest 1,000 indexed events per alias.
+      // A leading-wildcard LIKE cannot use a normal text index, so scanning the
+      // full social_events history on every token was prohibitively expensive.
       const mentions = await db.prepare(
-        "SELECT source,source_id,observed_at,url,text_content,metrics_json FROM social_events WHERE lower(text_content) LIKE ? ORDER BY observed_at DESC LIMIT 8"
+        `WITH recent_events AS (
+           SELECT source,source_id,observed_at,url,text_content,metrics_json
+           FROM social_events ORDER BY observed_at DESC LIMIT 1000
+         )
+         SELECT source,source_id,observed_at,url,text_content,metrics_json
+         FROM recent_events WHERE lower(text_content) LIKE ?
+         ORDER BY observed_at DESC LIMIT 8`
       ).bind(`%${term.toLowerCase()}%`).all<any>();
       for (const mention of mentions.results || []) {
         await recordDiscoveryEvidence(db, token.mint, "social_narrative", `${mention.source}:${mention.source_id}`,
