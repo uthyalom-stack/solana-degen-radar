@@ -18,6 +18,7 @@ import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
 import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
 import { rankDiscoveryPairs } from "./discovery/ranking.ts";
+import { researchTokenNarratives } from "./discovery/narrative-research.ts";
 import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
@@ -1022,6 +1023,15 @@ async function runMarketScan(env: Env) {
       }
     }
 
+    let narrativeResearchSummary: unknown = null;
+    try {
+      // A bounded hourly refresh researches newly discovered candidates against
+      // public web/social sources. It is isolated from market ingestion failures.
+      narrativeResearchSummary = await researchTokenNarratives(env, 5);
+    } catch (error) {
+      errors.push(`Narrative research: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
     let outcomeSummary: unknown = null;
     let opportunitySummary: unknown = null;
     try {
@@ -1052,7 +1062,7 @@ async function runMarketScan(env: Env) {
         ? `Scan partially completed: saved ${saved} observation(s), but one or more data sources or enrichment steps failed.`
         : `Scan failed: ${errors[0] || "No usable token candidates or market observations were returned."}`;
     const finishedAt = now();
-    const details = JSON.stringify({ candidateCount: candidates.length, saved, errors, scanMessage, outcomeSummary, opportunitySummary });
+    const details = JSON.stringify({ candidateCount: candidates.length, saved, errors, scanMessage, narrativeResearchSummary, outcomeSummary, opportunitySummary });
     if (runId != null) {
       await env.DB.prepare("UPDATE scanner_runs SET status=?,finished_at=?,details_json=? WHERE id=?")
         .bind(status, finishedAt, details, runId).run();
@@ -1062,7 +1072,7 @@ async function runMarketScan(env: Env) {
       ).bind("market-discovery-solana", status, started, finishedAt, details).run();
     }
 
-    return { status, candidateCount: candidates.length, saved, errors, message: scanMessage, outcomeSummary, opportunitySummary };
+    return { status, candidateCount: candidates.length, saved, errors, message: scanMessage, narrativeResearchSummary, outcomeSummary, opportunitySummary };
   } catch (err) {
     errors.push(String(err));
     const finishedAt = now();
@@ -1579,7 +1589,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     ) {
       return json({ error: "Unauthorized Telegram webhook" }, 401);
     }
-  } else if (path === "/api/scan" || path === "/api/social/scan" || path === "/api/breakouts/scan" || path === "/api/research/features/reconstruct") {
+  } else if (path === "/api/scan" || path === "/api/social/scan" || path === "/api/breakouts/scan" || path === "/api/research/features/reconstruct" || path === "/api/discovery/narrative-research") {
     if (!authenticateInternalRequest(request, env) && !authenticateAdminRequest(request, env)) {
       return json({ error: "Unauthorized: Internal or admin authorization required for scanner triggers" }, 401);
     }
@@ -1773,6 +1783,22 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
          WHERE dc.last_discovered_at >= ?
          ORDER BY dc.discovery_score DESC,dc.last_discovered_at DESC LIMIT ?`
       ).bind(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), limit).all<any>();
+      return json(rows.results || []);
+    }
+
+    if (path === "/api/discovery/narrative-research" && method === "POST") {
+      return json(await researchTokenNarratives(env, 8));
+    }
+
+    if (path === "/api/discovery/narrative-assessments" && method === "GET") {
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 60));
+      const rows = await env.DB.prepare(
+        `SELECT na.mint,t.name,t.symbol,na.assessed_at,na.fresh_until,na.viral_potential_score,
+          na.thesis,na.catalysts_json,na.risks_json,na.evidence_json,na.source_count,na.mention_count,
+          na.momentum_label,na.confidence,na.model_provider,na.model_name,na.status,na.coverage_json
+         FROM token_narrative_assessments na JOIN tokens t ON t.mint=na.mint
+         ORDER BY na.viral_potential_score DESC,na.assessed_at DESC LIMIT ?`
+      ).bind(limit).all<any>();
       return json(rows.results || []);
     }
 
