@@ -341,19 +341,9 @@ async function runMarketScan(env: Env) {
         try { envelope = JSON.parse(String(row.raw_json || "{}")); } catch { envelope = {}; }
         const event = envelope?.raw || envelope;
         const estimate = derivePumpPortalMarketEstimate(event || {}, solUsdPrice);
-        if (estimate.marketCapSol == null || estimate.priceSol == null) continue;
-        const payload = {
-          marketDataSource: "pumpportal_bonding_curve",
-          source: "pumpportal_bonding_curve",
-          launchEventObservedAt: row.observed_at,
-          ...estimate,
-          bondingCurveKey: event?.bondingCurveKey || null,
-          signature: event?.signature || null,
-          note: "Indicative spot estimate from PumpPortal virtual bonding-curve reserves. Virtual reserves are not withdrawable liquidity; no DEX pool, real liquidity, volume, or executable route is implied.",
-        };
-        // Keep the evidence for a source event immutable. USD conversion changes
-        // as the SOL/USD quote changes and belongs in the time-stamped snapshot.
-        const sourceEvidencePayload = buildPumpPortalSourceEvidence(event || {}, estimate);
+        // Materialize this launch candidate only when the bounded scanner takes
+        // it from the unprocessed PumpPortal queue. The raw event remains in
+        // pumpportal_events even when no safe market estimate is available.
         await env.DB.prepare(
           `INSERT INTO tokens (mint,name,symbol,first_seen_at,source,metadata_json,launchpad)
            VALUES (?,?,?,?,?,?,?)
@@ -375,6 +365,22 @@ async function runMarketScan(env: Env) {
           String(row.raw_json || "{}"),
           "pumpfun",
         ).run();
+        if (estimate.marketCapSol == null || estimate.priceSol == null) {
+          errors.push(`PumpPortal candidate ${mint} was retained, but no valid bonding-curve price estimate was available.`);
+          continue;
+        }
+        const payload = {
+          marketDataSource: "pumpportal_bonding_curve",
+          source: "pumpportal_bonding_curve",
+          launchEventObservedAt: row.observed_at,
+          ...estimate,
+          bondingCurveKey: event?.bondingCurveKey || null,
+          signature: event?.signature || null,
+          note: "Indicative spot estimate from PumpPortal virtual bonding-curve reserves. Virtual reserves are not withdrawable liquidity; no DEX pool, real liquidity, volume, or executable route is implied.",
+        };
+        // Keep the evidence for a source event immutable. USD conversion changes
+        // as the SOL/USD quote changes and belongs in the time-stamped snapshot.
+        const sourceEvidencePayload = buildPumpPortalSourceEvidence(event || {}, estimate);
         await env.DB.prepare(
           `INSERT INTO token_snapshots
             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
