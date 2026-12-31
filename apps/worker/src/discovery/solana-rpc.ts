@@ -126,6 +126,8 @@ export class SolanaRpcClient {
         : []),
     ];
     if (!endpoints.length) {
+      const message = `Solana RPC ${method} skipped because all configured endpoints are in their rate-limit cooldown.`;
+      if (!this.errors.includes(message)) this.errors.push(message);
       return { result: null, error: { message: "rpc_rate_limit_circuit_open" }, status: 429 };
     }
 
@@ -173,6 +175,9 @@ export class SolanaRpcClient {
       } catch (error) {
         last = { result: null, error, status: 0 };
         if (endpoint.primary) continue;
+        const detail = error instanceof Error ? error.message : String(error);
+        const message = `Solana RPC ${method} failed on fallback endpoint: ${detail.slice(0, 300)}`;
+        if (!this.errors.includes(message)) this.errors.push(message);
         return last;
       }
     }
