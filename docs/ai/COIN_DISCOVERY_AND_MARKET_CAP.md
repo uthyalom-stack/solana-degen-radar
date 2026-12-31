@@ -51,3 +51,12 @@ This is bounded polling, not complete chain indexing. A token can be missed betw
 - Ranking uses multiple observed signals and reports evidence coverage.
 - Duplicate mints are collapsed and stale market-cap observations are labelled.
 - PumpPortal virtual-reserve estimates remain explicitly distinct from real pool liquidity.
+
+
+## Public narrative and viral-potential research
+
+Phase 3 also researches whether a token's meme or cultural narrative could attract wider attention. A bounded hourly pass checks Google News RSS search, public Reddit search and previously captured social observations. Exact token name/symbol matching reduces ticker collisions; each retained item keeps its URL, source, timestamp and available engagement.
+
+When Cloudflare Workers AI is configured and the shared daily AI budget permits, one batch inference evaluates the meme hook, cultural timing, shareability, community participation, creator/influencer pickup, cross-platform spread, attention acceleration and counter-evidence. It returns a qualitative score, thesis, catalysts, risks, momentum label and confidence. The score is not a probability of virality. If AI is unavailable or rate-limited, an explicitly labelled deterministic evidence-only fallback is saved.
+
+Narrative potential contributes 15% of the market-discovery rank when research is present. Missing research stays unknown and lowers coverage; it is not imputed as a positive or zero signal. Research is capped at five due candidates per scan, with a one-hour per-token refresh window. See `NARRATIVE_VIRAL_POTENTIAL_RESEARCH.md`.
