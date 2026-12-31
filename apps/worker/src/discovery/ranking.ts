@@ -23,8 +23,8 @@ export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now(), sourceCount =
   const volume1h = finitePositive(pair.volume?.h1);
   const buysValue = pair.txns?.h1?.buys;
   const sellsValue = pair.txns?.h1?.sells;
-  const buys = buysValue == null || buysValue === "" || !Number.isFinite(Number(buysValue)) ? null : Number(buysValue);
-  const sells = sellsValue == null || sellsValue === "" || !Number.isFinite(Number(sellsValue)) ? null : Number(sellsValue);
+  const buys = buysValue == null || !Number.isFinite(Number(buysValue)) ? null : Number(buysValue);
+  const sells = sellsValue == null || !Number.isFinite(Number(sellsValue)) ? null : Number(sellsValue);
   const priceChange = pair.priceChange?.h1;
   const change = priceChange == null || !Number.isFinite(Number(priceChange)) ? null : Number(priceChange);
   const createdAt = Number(pair.pairCreatedAt);
