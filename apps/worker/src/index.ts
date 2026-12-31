@@ -1862,8 +1862,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       collectStepErrors(advanced, "Advanced discovery");
       collectStepErrors(poolDiscovery, "Direct pool discovery");
       collectStepErrors(marketHistory, "Market history");
-      const extraWork = Number(advanced?.evidence_written || 0) +
-        Number(poolDiscovery?.eventsInserted || 0) + Number(marketHistory?.candlesInserted || 0);
+      const advancedResult = advanced as Record<string, unknown>;
+      const poolDiscoveryResult = poolDiscovery as Record<string, unknown>;
+      const marketHistoryResult = marketHistory as Record<string, unknown>;
+      const extraWork = Number(advancedResult.evidence_written || 0) +
+        Number(poolDiscoveryResult.eventsInserted || 0) + Number(marketHistoryResult.candlesInserted || 0);
       const status = scanErrors.length
         ? ((Number(market.saved || 0) > 0 || extraWork > 0) ? "partial" : "error")
         : market.status;
