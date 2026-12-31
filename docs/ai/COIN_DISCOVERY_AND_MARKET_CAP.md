@@ -27,15 +27,18 @@ The market rank is a research ordering, not a buy signal. It combines:
 - Buy pressure when transaction counts are available.
 - Liquidity depth.
 - Short-term price momentum.
+- Independent source convergence when prior source-attributed evidence exists.
 - Market-cap stage as a modest component.
 
-Market cap contributes only 15% of the available weighted score. There is no market-cap cutoff. The rank is normalized over available inputs, and a separate coverage percentage indicates how much evidence was available. Missing fields are excluded from the score rather than interpreted as zero or as a negative signal. Candidates with sparse evidence remain discoverable but should be treated as lower-confidence research.
+Market cap contributes only 10% of the available weighted score. There is no market-cap cutoff. The rank is normalized over available inputs, and a separate coverage percentage indicates how much evidence was available. Missing fields are excluded from the score rather than interpreted as zero or as a negative signal. Candidates with sparse evidence remain discoverable but should be treated as lower-confidence research.
 
-The market rank is separate from the persisted multi-source evidence score. The latter reflects source-attributed discovery evidence and source count; neither score is a probability of success.
+The market rank includes independent source convergence when available and is separate from the persisted multi-source evidence score. The latter reflects source-attributed discovery evidence and source count; neither score is a probability of success.
 
 ## Candidate coverage and limits
 
 The scanner merges recent Solana mint initialization, PumpPortal launch events, DEX Screener latest profiles/boosts and social-originated token candidates. Market pairs are deduplicated by mint, with the deepest observed pair retained for that mint. Up to 30 market pairs are persisted per pass for richer early discovery; the scanner remains bounded to protect free-tier resources. PumpPortal raw launch events remain retained even when a token has not yet obtained a DEX pair.
+
+The discovery candidates endpoint removes records that have not been rediscovered within the previous 24 hours. Market-cap observations older than 30 minutes are still displayed as stale rather than silently presented as current.
 
 This is bounded polling, not complete chain indexing. A token can be missed between polls, and a token without an indexed pair may have no price, liquidity, or volume yet. Source failures and missing data must be surfaced rather than hidden.
 
