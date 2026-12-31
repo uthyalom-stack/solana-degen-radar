@@ -14,6 +14,7 @@ type Assessment = {
 };
 
 const isoNow = () => new Date().toISOString();
+const platformOf = (source: string) => source.split(":")[0].toLowerCase();
 const safeText = (value: unknown, max = 1200) => String(value ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 
 function decodeXml(value: string): string {
@@ -96,7 +97,7 @@ async function researchReddit(candidate: ResearchCandidate): Promise<WebEvidence
 }
 
 export function assessNarrativeEvidence(candidate: ResearchCandidate, evidence: WebEvidence[]): Assessment {
-  const uniqueSources = new Set(evidence.map(item => item.source));
+  const uniqueSources = new Set(evidence.map(item => platformOf(item.source)));
   const recent = evidence.filter(item => Date.now() - Date.parse(item.observedAt) <= 24 * 60 * 60_000);
   const engagement = recent.reduce((sum, item) => sum + Math.max(0, item.engagement), 0);
   const positiveTerms = /viral|meme|trend|trending|community|creator|influencer|launch|culture|attention|popular|growing|hype/gi;
@@ -227,7 +228,7 @@ export async function researchTokenNarratives(env: Env, limit = 5): Promise<Reco
     const evidence = evidenceByMint.get(candidate.mint) || [];
     const fallback = assessNarrativeEvidence(candidate, evidence);
     const assessment = aiByMint.get(candidate.mint) || fallback;
-    const sources = new Set(evidence.map(item => item.source));
+    const sources = new Set(evidence.map(item => platformOf(item.source)));
     const observedAt = isoNow();
     const status = aiByMint.has(candidate.mint) ? "ai_assessed" : "heuristic";
     const coverage = {
@@ -257,7 +258,7 @@ export async function researchTokenNarratives(env: Env, limit = 5): Promise<Reco
       status, JSON.stringify(coverage),
     ).run();
     for (const item of evidence.slice(0, 8)) {
-      await recordDiscoveryEvidence(env.DB, candidate.mint, item.source, item.sourceId || item.url,
+      await recordDiscoveryEvidence(env.DB, candidate.mint, platformOf(item.source), item.sourceId || item.url,
         "public_narrative_research", "weak", { title: item.title, url: item.url, text: item.text.slice(0, 500), engagement: item.engagement }, item.observedAt);
     }
     saved++;
