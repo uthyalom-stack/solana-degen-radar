@@ -17,6 +17,7 @@ import { XAdapter } from "./adapters/x.ts";
 import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
 import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
+import { rankDiscoveryPairs } from "./discovery/ranking.ts";
 import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
@@ -260,10 +261,10 @@ async function runMarketScan(env: Env) {
     const candidates = Array.from(new Set([
       ...rawRpcMints.map(item => item.mint),
       ...launchMints.slice(0, 60),
-      ...profileMints.slice(0, 10),
-      ...boostMints.slice(0, 10),
+      ...profileMints.slice(0, 30),
+      ...boostMints.slice(0, 20),
       ...xSocialMints.slice(0, 10),
-    ])).slice(0, 100);
+    ])).slice(0, 120);
     errors.push(...dexClient.getErrors().filter(message => !errors.includes(message)));
 
     if (candidates.length === 0) {
@@ -315,9 +316,22 @@ async function runMarketScan(env: Env) {
       // Bound expensive per-token RPC/security work so scheduled discovery finishes
       // within its five-minute cadence. New PumpPortal launches are preserved by
       // the lightweight bonding-curve observation path below.
-      const sortedPairs = Array.from(bestPairs.values()).sort(
-        (a, b) => (num(b.liquidity?.usd) ?? 0) - (num(a.liquidity?.usd) ?? 0)
-      ).slice(0, 10);
+      // Pull previously observed source-type convergence in one bounded
+      // query so narrative/market corroboration contributes without N+1 reads.
+      const pairMints = Array.from(bestPairs.keys());
+      const sourceCounts = new Map<string, number>();
+      if (pairMints.length) {
+        const sourceRows = await env.DB.prepare(
+          `SELECT mint,source_count FROM discovery_candidates WHERE mint IN (${pairMints.map(() => "?").join(",")})`
+        ).bind(...pairMints).all<{ mint: string; source_count: number }>();
+        for (const row of sourceRows.results || []) sourceCounts.set(row.mint, Number(row.source_count) || 0);
+      }
+
+      // Keep a wider early-discovery window. No minimum market-cap filter is
+      // applied: $1k, $1.2k, $1.5k and other values remain eligible. Ranking
+      // blends launch freshness, activity, buy pressure, liquidity, market-cap
+      // stage and independent source convergence; missing values reduce coverage.
+      const sortedPairs = rankDiscoveryPairs(Array.from(bestPairs.values()), 30, Date.now(), sourceCounts);
       const dexObservedMints = new Set(sortedPairs.map(pair => pair.baseToken?.address).filter(Boolean));
 
       // Preserve Pump.fun launch candidates before a DEX indexer has created a
@@ -366,6 +380,28 @@ async function runMarketScan(env: Env) {
           "pumpfun",
         ).run();
         if (estimate.marketCapSol == null || estimate.priceSol == null) {
+          // Keep the launch visible even when the provider has not supplied
+          // enough reserve data to calculate a market estimate. Missing is not
+          // a zero valuation and must not make the token disappear.
+          await recordDiscoveryEvidence(
+            env.DB,
+            mint,
+            "pumpportal",
+            typeof event?.signature === "string" ? event.signature : mint,
+            "bonding_curve_launch_observation",
+            "weak",
+            {
+              marketDataSource: "pumpportal_bonding_curve",
+              marketCapStatus: "missing",
+              priceStatus: "missing",
+              launchEventObservedAt: row.observed_at,
+              missingFields: [
+                ...(estimate.marketCapSol == null ? ["marketCapSol"] : []),
+                ...(estimate.priceSol == null ? ["priceSol"] : []),
+              ],
+            },
+            row.observed_at,
+          );
           errors.push(`PumpPortal candidate ${mint} was retained, but no valid bonding-curve price estimate was available.`);
           continue;
         }
@@ -467,8 +503,8 @@ async function runMarketScan(env: Env) {
         ).run();
         await env.DB.prepare(
           `INSERT OR IGNORE INTO token_snapshots
-             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,fdv_usd,momentum_score,txns_5m_json,raw_json)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         ).bind(
           `snap:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
           mint,
@@ -479,10 +515,18 @@ async function runMarketScan(env: Env) {
           num(pair.volume?.m5),
           num(pair.volume?.h1),
           num(pair.marketCap),
+          num(pair.marketCap) != null && solUsdPrice != null && solUsdPrice > 0 ? num(pair.marketCap)! / solUsdPrice : null,
           num(pair.fdv),
           momentum,
           JSON.stringify(pair.txns?.m5 || {}),
-          JSON.stringify({ ...pair, marketDataSource: "dexscreener_pair" }),
+          JSON.stringify({
+            ...pair,
+            marketDataSource: marketProvider === "geckoterminal" ? "geckoterminal_pool" : "dexscreener_pair",
+            discoveryRank: pair.discoveryRank,
+            marketCapStatus: num(pair.marketCap) == null ? "missing" : "observed",
+            marketCapUsd: num(pair.marketCap),
+            marketCapSol: num(pair.marketCap) != null && solUsdPrice != null && solUsdPrice > 0 ? num(pair.marketCap)! / solUsdPrice : null,
+          }),
         ).run();
         await EvidenceLedger.record(env.DB, {
           entityType: "token",
@@ -501,6 +545,9 @@ async function runMarketScan(env: Env) {
             volume5mUsd: num(pair.volume?.m5),
             volume1hUsd: num(pair.volume?.h1),
             marketCapUsd: num(pair.marketCap),
+            marketCapSol: num(pair.marketCap) != null && solUsdPrice != null && solUsdPrice > 0 ? num(pair.marketCap)! / solUsdPrice : null,
+            marketCapStatus: num(pair.marketCap) == null ? "missing" : "observed",
+            discoveryRank: pair.discoveryRank,
             fdvUsd: num(pair.fdv),
             priceChange: pair.priceChange || null,
             transactions: pair.txns || null,
@@ -1697,6 +1744,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           (SELECT COALESCE(ts.price_usd,json_extract(ts.raw_json,'$.priceUsd')) FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS price_usd,
           (SELECT json_extract(ts.raw_json,'$.priceSol') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS price_sol,
           (SELECT ts.liquidity_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS liquidity_usd,
+          (SELECT ts.volume_5m_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS volume_5m_usd,
+          (SELECT ts.volume_1h_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS volume_1h_usd,
+          (SELECT json_extract(ts.raw_json,'$.discoveryRank.score') FROM token_snapshots ts WHERE ts.mint=dc.mint AND json_extract(ts.raw_json,'$.discoveryRank.score') IS NOT NULL ORDER BY ts.observed_at DESC LIMIT 1) AS market_rank_score,
+          (SELECT json_extract(ts.raw_json,'$.discoveryRank.coverage') FROM token_snapshots ts WHERE ts.mint=dc.mint AND json_extract(ts.raw_json,'$.discoveryRank.coverage') IS NOT NULL ORDER BY ts.observed_at DESC LIMIT 1) AS market_rank_coverage,
           COALESCE(
             (SELECT ts.market_cap_usd FROM token_snapshots ts WHERE ts.mint=dc.mint AND ts.market_cap_usd IS NOT NULL AND julianday(ts.observed_at)>=julianday('now','-30 minutes') ORDER BY ts.observed_at DESC LIMIT 1),
             (SELECT json_extract(ts.raw_json,'$.marketCapUsd') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
@@ -1708,7 +1759,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             json_extract(t.metadata_json,'$.raw.marketCapSol')
           ) AS market_cap_sol,
           COALESCE(
-            (SELECT COALESCE(json_extract(ts.raw_json,'$.marketDataSource'),json_extract(ts.raw_json,'$.source')) FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
+            (SELECT COALESCE(json_extract(ts.raw_json,'$.marketDataSource'),json_extract(ts.raw_json,'$.source')) FROM token_snapshots ts WHERE ts.mint=dc.mint
+              AND (ts.market_cap_usd IS NOT NULL OR ts.market_cap_sol IS NOT NULL OR json_extract(ts.raw_json,'$.marketCapUsd') IS NOT NULL OR json_extract(ts.raw_json,'$.marketCapSol') IS NOT NULL)
+              ORDER BY ts.observed_at DESC LIMIT 1),
             CASE WHEN json_extract(t.metadata_json,'$.raw.marketCapSol') IS NOT NULL THEN 'pumpportal_bonding_curve' END,
             'market_pair_observation'
           ) AS market_cap_source,
@@ -1717,8 +1770,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             ORDER BY ts.observed_at DESC LIMIT 1) AS market_cap_observed_at,
           (SELECT risk_score FROM risk_assessments ra WHERE ra.mint=dc.mint ORDER BY assessed_at DESC LIMIT 1) AS risk_score
          FROM discovery_candidates dc JOIN tokens t ON t.mint=dc.mint
+         WHERE dc.last_discovered_at >= ?
          ORDER BY dc.discovery_score DESC,dc.last_discovered_at DESC LIMIT ?`
-      ).bind(limit).all<any>();
+      ).bind(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), limit).all<any>();
       return json(rows.results || []);
     }
 
