@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, phase-2/scanner-market-data-engine]
   pull_request:
     branches: [main]
 
 concurrency:
-  group: phase-1-ci-${{ github.event.pull_request.number || github.ref }}
+  group: radar-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
