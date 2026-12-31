@@ -110,6 +110,14 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
   let evidenceCount = 0;
   let routeChecks = 0;
 
+  // Load one bounded, index-ordered social window for the whole pass. Querying
+  // the same 1,000-row window separately for every token alias multiplied D1
+  // reads by the number of tokens and aliases.
+  const recentSocialEvents = await db.prepare(
+    "SELECT source,source_id,observed_at,url,text_content,metrics_json FROM social_events ORDER BY observed_at DESC LIMIT 1000",
+  ).all<any>();
+  const socialRows = recentSocialEvents.results || [];
+
   // (1) Raw RPC discovery is performed by SolanaRpcClient and inserted before this pass.
   const rawRpcCandidates = await db.prepare(
     "SELECT mint FROM tokens WHERE source='solana_rpc' ORDER BY first_seen_at DESC LIMIT 500",
@@ -161,19 +169,12 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
   for (const token of rows) {
     const terms = [asText(token.symbol), asText(token.name)].filter(x => x.length >= 4).slice(0, 2);
     for (const term of terms) {
-      // Bound the text scan to the latest 1,000 indexed events per alias.
-      // A leading-wildcard LIKE cannot use a normal text index, so scanning the
-      // full social_events history on every token was prohibitively expensive.
-      const mentions = await db.prepare(
-        `WITH recent_events AS (
-           SELECT source,source_id,observed_at,url,text_content,metrics_json
-           FROM social_events ORDER BY observed_at DESC LIMIT 1000
-         )
-         SELECT source,source_id,observed_at,url,text_content,metrics_json
-         FROM recent_events WHERE lower(text_content) LIKE ?
-         ORDER BY observed_at DESC LIMIT 8`
-      ).bind(`%${term.toLowerCase()}%`).all<any>();
-      for (const mention of mentions.results || []) {
+      // Match against the one bounded recent window already loaded above.
+      // A leading-wildcard LIKE cannot use a normal text index.
+      const mentions = socialRows
+        .filter(mention => String(mention.text_content || "").toLowerCase().includes(term.toLowerCase()))
+        .slice(0, 8);
+      for (const mention of mentions) {
         await recordDiscoveryEvidence(db, token.mint, "social_narrative", `${mention.source}:${mention.source_id}`,
           "token_alias_mention", "weak", { matchedTerm: term, source: mention.source, url: mention.url, text: String(mention.text_content || "").slice(0, 500), metrics: mention.metrics_json }, mention.observed_at);
         evidenceCount++;
