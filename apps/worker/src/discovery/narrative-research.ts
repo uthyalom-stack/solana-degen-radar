@@ -195,13 +195,13 @@ export async function researchTokenNarratives(env: Env, limit = 5): Promise<Reco
   if (!candidates.length) return { status: "skipped", researched: 0, reason: "No newly discovered candidates are due for narrative refresh." };
 
   const evidenceByMint = new Map<string, WebEvidence[]>();
+  const social = await env.DB.prepare(
+    "SELECT source,source_id,url,text_content,observed_at,metrics_json FROM social_events WHERE observed_at >= ? ORDER BY observed_at DESC LIMIT 1000",
+  ).bind(new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString()).all<any>().catch(() => ({ results: [] }));
   await Promise.all(candidates.map(async candidate => {
-    const [news, reddit, social] = await Promise.all([
+    const [news, reddit] = await Promise.all([
       researchWeb(candidate),
       researchReddit(candidate),
-      env.DB.prepare(
-        "SELECT source,source_id,url,text_content,observed_at,metrics_json FROM social_events WHERE observed_at >= ? ORDER BY observed_at DESC LIMIT 1000",
-      ).bind(new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString()).all<any>().catch(() => ({ results: [] })),
     ]);
     const aliases = [candidate.name, candidate.symbol].filter(Boolean).join(" ");
     const socialItems: WebEvidence[] = (social.results || []).flatMap((row: any) => {
