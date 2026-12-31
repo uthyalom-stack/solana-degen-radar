@@ -10,6 +10,7 @@ import { DexScreenerClient } from "../src/discovery/dexscreener.ts";
 import { getPumpPortalEventId, PumpPortalStream } from "../src/pumpportal.ts";
 import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
 import { rankDiscoveryPairs, scoreDiscoveryPair } from "../src/discovery/ranking.ts";
+import { assessNarrativeEvidence, matchNarrativeAlias } from "../src/discovery/narrative-research.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
 import { filterTransactionsForWallet } from "../../web/src/lib/wallet-scope.ts";
@@ -52,6 +53,33 @@ test("SOL/USD conversion falls back to a public spot quote when DEX pair data is
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("narrative research requires exact token alias matches and does not reward ticker collisions", () => {
+  const candidate = { mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", name: "Pepe Solana", symbol: "PEPE" };
+  assert.equal(matchNarrativeAlias("PEPE is trending on Solana", candidate), true);
+  assert.equal(matchNarrativeAlias("Pepper farming is trending on Solana", candidate), false);
+  assert.equal(matchNarrativeAlias("A random meme token is trending", candidate), false);
+});
+
+test("narrative research preserves unknown when public evidence is absent", () => {
+  const candidate = { mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", name: "Pepe Solana", symbol: "PEPE" };
+  const result = assessNarrativeEvidence(candidate, []);
+  assert.equal(result.score, 0);
+  assert.equal(result.momentum, "insufficient_data");
+  assert.match(result.thesis, /unknown/i);
+});
+
+test("narrative research uses source breadth and recent engagement as bounded signals", () => {
+  const candidate = { mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", name: "Pepe Solana", symbol: "PEPE" };
+  const evidence = [
+    { source: "google_news", sourceId: "news-1", url: "https://news.example/1", title: "PEPE", text: "PEPE meme trend community growing", observedAt: new Date().toISOString(), engagement: 0 },
+    { source: "reddit_search", sourceId: "reddit-1", url: "https://reddit.com/r/solana/1", title: "PEPE", text: "PEPE meme trend community growing", observedAt: new Date().toISOString(), engagement: 80 },
+  ];
+  const result = assessNarrativeEvidence(candidate, evidence);
+  assert.ok(result.score > 0);
+  assert.equal(result.momentum, "emerging");
+  assert.equal(result.confidence, "low");
 });
 
 test("PumpPortal source evidence stays idempotent when SOL/USD conversion changes", () => {
