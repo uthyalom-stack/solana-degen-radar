@@ -65,7 +65,7 @@ test("narrative research requires exact token alias matches and does not reward 
 test("narrative research preserves unknown when public evidence is absent", () => {
   const candidate = { mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", name: "Pepe Solana", symbol: "PEPE" };
   const result = assessNarrativeEvidence(candidate, []);
-  assert.equal(result.score, 0);
+  assert.equal(result.score, null);
   assert.equal(result.momentum, "insufficient_data");
   assert.match(result.thesis, /unknown/i);
 });
