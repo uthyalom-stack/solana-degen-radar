@@ -401,6 +401,7 @@ export default function Home() {
   const [backtestRuns, setBacktestRuns] = useState<BacktestRun[]>([]);
   const [discoveryCandidates, setDiscoveryCandidates] = useState<any[]>([]);
   const [discoverySources, setDiscoverySources] = useState<any[]>([]);
+  const [narrativeAssessments, setNarrativeAssessments] = useState<any[]>([]);
   const [emergingNarratives, setEmergingNarratives] = useState<any[]>([]);
 
   // Filtering & Search
@@ -513,7 +514,7 @@ export default function Home() {
       if (!health?.ok) throw new Error("Radar API health check returned an unhealthy response");
       setApiConnected(true);
       const shouldRefreshProviderHealth = Date.now() - providerHealthRefreshAtRef.current >= 5 * 60_000;
-      const [o, t, a, n, p, f, pr, bks, bts, dc, ds, en, performanceData, opportunityData, creatorsData, sessionsData] = await Promise.all([
+      const [o, t, a, n, p, f, pr, bks, bts, dc, ds, en, narrativeResearch, performanceData, opportunityData, creatorsData, sessionsData] = await Promise.all([
         apiRequest<Overview>("/api/status").catch(() => null),
         apiRequest<Token[]>("/api/tokens").catch(() => []),
         apiRequest<Alert[]>("/api/alerts").catch(() => []),
@@ -528,6 +529,7 @@ export default function Home() {
         apiRequest<any[]>("/api/discovery/candidates").catch(() => []),
         apiRequest<any[]>("/api/discovery/sources").catch(() => []),
         apiRequest<any[]>("/api/discovery/narratives").catch(() => []),
+        apiRequest<any[]>("/api/discovery/narrative-assessments").catch(() => []),
         apiRequest<any>("/api/performance").catch(() => null),
         apiRequest<OpportunityRecord[]>("/api/opportunities?limit=25").catch(() => []),
         apiRequest<any[]>("/api/creators?limit=25").catch(() => []),
@@ -549,6 +551,7 @@ export default function Home() {
       setDiscoveryCandidates(dc);
       setDiscoverySources(ds);
       setEmergingNarratives(en);
+      setNarrativeAssessments(narrativeResearch);
       if (performanceData) setStreakSummary(performanceData);
       setOpportunities(opportunityData);
       setCreatorDirectory(creatorsData);
@@ -846,6 +849,16 @@ export default function Home() {
     const summary = r.message || `Market scan ${r.status || "finished"}: ${Number(r.saved) || 0} token snapshots saved.`;
     const providerErrors = Array.isArray(r.errors) ? r.errors.filter(Boolean) : [];
     setMessage(providerErrors.length ? `${summary} Issues: ${providerErrors.join("; ")}` : summary);
+  }
+
+  async function researchNarratives() {
+    const result: any = await action("Public narrative research finished", () =>
+      apiRequest("/api/discovery/narrative-research", { method: "POST", body: "{}" })
+    );
+    if (!result) return;
+    const rows = await apiRequest<any[]>("/api/discovery/narrative-assessments").catch(() => []);
+    setNarrativeAssessments(rows);
+    setMessage("Narrative research finished: " + (result.researched || 0) + " candidate(s), " + (result.aiAssessed || 0) + " AI-assessed, " + (result.heuristicFallbacks || 0) + " evidence-only fallback(s).");
   }
 
   async function scanSocials() {
@@ -1631,6 +1644,32 @@ export default function Home() {
                     </tr>
                   ))}
                   {!discoveryCandidates.length && <tr><td colSpan={10} className="muted">No evidence-backed candidates yet. Run a market scan and check that the Worker migration is applied.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <div className="discovery-view-intro"><div><span className="workspace-kicker">NARRATIVE INTELLIGENCE</span><h3>Could this meme catch on?</h3><p className="muted small">Public web and social research checks cultural hooks, attention, community pickup and counter-evidence. Scores are qualitative signals, not probabilities.</p></div><button className="filter-pill" onClick={researchNarratives} disabled={busy}>Research new candidates</button></div>
+            <div className="table-wrap discovery-table-wrap">
+              <table>
+                <thead><tr><th>Token</th><th>Viral potential</th><th>Momentum</th><th>Research thesis</th><th>Evidence</th><th>Risks / caveats</th><th>Last researched</th></tr></thead>
+                <tbody>
+                  {narrativeAssessments.map(item => {
+                    let evidence: any[] = [];
+                    let catalysts: string[] = [];
+                    let risks: string[] = [];
+                    try { evidence = JSON.parse(item.evidence_json || "[]"); } catch { evidence = []; }
+                    try { catalysts = JSON.parse(item.catalysts_json || "[]"); } catch { catalysts = []; }
+                    try { risks = JSON.parse(item.risks_json || "[]"); } catch { risks = []; }
+                    return <tr key={item.mint}>
+                      <td><strong>{item.symbol || "UNKNOWN"}</strong><div className="muted tiny">{item.name || item.mint}</div></td>
+                      <td><strong>{item.viral_potential_score == null ? "Unknown" : String(item.viral_potential_score) + "/100"}</strong><div className="muted tiny">{String(item.status || "unavailable").replaceAll("_"," ")} · {item.confidence || "low"} confidence</div></td>
+                      <td>{String(item.momentum_label || "insufficient data").replaceAll("_"," ")}</td>
+                      <td>{item.thesis || "No research summary available."}<div className="muted tiny">{catalysts.slice(0,2).join(" · ")}</div></td>
+                      <td>{item.mention_count || 0} matching items · {item.source_count || 0} source types<div className="muted tiny">{evidence.slice(0,3).map((source:any) => source.url ? <a key={source.url} href={source.url} target="_blank" rel="noreferrer">{source.source}</a> : source.source).reduce((prev:any, curr:any) => prev ? <>{prev} · {curr}</> : curr, null)}</div></td>
+                      <td>{risks.slice(0,3).join(" · ") || "No specific caution found; coverage may be incomplete."}</td>
+                      <td>{item.assessed_at ? new Date(item.assessed_at).toLocaleString() : "—"}<div className="muted tiny">{item.fresh_until && Date.parse(item.fresh_until) > Date.now() ? "Fresh" : "Refresh due"}</div></td>
+                    </tr>;
+                  })}
+                  {!narrativeAssessments.length && <tr><td colSpan={7} className="muted">Narrative research has not run yet. A bounded web research pass runs during market discovery; use Research new candidates to trigger it manually.</td></tr>}
                 </tbody>
               </table>
             </div>
