@@ -37,7 +37,7 @@ export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now(), sourceCount =
     buyPressure: buys == null || sells == null || buys + sells <= 0 ? null : clamp((buys / (buys + sells)) * 100),
     liquidityDepth: liquidity == null ? null : clamp(Math.log10(Math.max(1, liquidity)) * 16.67),
     priceMomentum: change == null ? null : clamp(50 + change * 2),
-    independentSources: sourceCount > 0 ? clamp((sourceCount / 4) * 100) : null,
+    sourceConvergence: sourceCount > 0 ? clamp((sourceCount / 4) * 100) : null,
   };
   const weights: Record<string, number> = {
     earlyMarketCap: 0.10,
@@ -46,7 +46,7 @@ export function scoreDiscoveryPair(pair: Pair, nowMs = Date.now(), sourceCount =
     buyPressure: 0.14,
     liquidityDepth: 0.10,
     priceMomentum: 0.15,
-    independentSources: 0.15,
+    sourceConvergence: 0.15,
   };
   let weighted = 0;
   let availableWeight = 0;
