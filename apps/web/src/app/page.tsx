@@ -1609,12 +1609,13 @@ export default function Home() {
             </div>
             <div className="table-wrap discovery-table-wrap">
               <table>
-                <thead><tr><th>Token</th><th>Discovery score</th><th>Sources</th><th>Market Cap</th><th>Price</th><th>Liquidity</th><th>Volume 5m / 1h</th><th>Risk</th><th>Last discovered</th></tr></thead>
+                <thead><tr><th>Token</th><th>Evidence score</th><th>Market rank</th><th>Sources</th><th>Market Cap</th><th>Price</th><th>Liquidity</th><th>Volume 5m / 1h</th><th>Risk</th><th>Last discovered</th></tr></thead>
                 <tbody>
                   {discoveryCandidates.map(candidate => (
                     <tr key={candidate.mint}>
                       <td><strong>{candidate.symbol || "UNKNOWN"}</strong><div className="muted small">{candidate.name || candidate.mint}</div><div className="muted tiny">{candidate.mint}</div></td>
                       <td>{candidate.discovery_score ?? 0}</td>
+                      <td>{candidate.market_rank_score == null ? "Not scored" : `${Number(candidate.market_rank_score).toFixed(1)}/100`}<div className="muted tiny">{candidate.market_rank_coverage == null ? "No market evidence" : `${candidate.market_rank_coverage}% coverage`}</div></td>
                       <td>{candidate.source_count ?? 0}<div className="muted tiny">{safeJsonStringArray(candidate.source_summary_json).join(" · ")}</div></td>
                       <td title={candidate.market_cap_source || "Market-cap source unavailable"}>
                         {candidate.market_cap_usd != null ? <strong>{money(candidate.market_cap_usd)}</strong> : candidate.market_cap_sol != null ? <strong>{Number(candidate.market_cap_sol).toFixed(3)} SOL</strong> : "Missing"}
@@ -1629,7 +1630,7 @@ export default function Home() {
                       <td>{candidate.last_discovered_at ? new Date(candidate.last_discovered_at).toLocaleString() : "—"}</td>
                     </tr>
                   ))}
-                  {!discoveryCandidates.length && <tr><td colSpan={9} className="muted">No evidence-backed candidates yet. Run a market scan and check that the Worker migration is applied.</td></tr>}
+                  {!discoveryCandidates.length && <tr><td colSpan={10} className="muted">No evidence-backed candidates yet. Run a market scan and check that the Worker migration is applied.</td></tr>}
                 </tbody>
               </table>
             </div>
