@@ -148,7 +148,7 @@ async function assessWithWorkersAi(env: Env, candidates: ResearchCandidate[], ev
     ...candidate,
     evidence: (evidenceByMint.get(candidate.mint) || []).map(item => ({
       source: item.source, url: item.url, title: item.title, text: item.text,
-      observedAt: item.observedAt, engagement: item.engagement,
+      observedAt: item.observedAt, engagement: item.engagement, metrics: item.metrics || {},
     })),
   }));
   const messages = [
