@@ -846,6 +846,7 @@ test("discovery ranking keeps arbitrary low market caps eligible and does not tr
   const now = Date.now();
   const lowCap = {
     chainId: "solana",
+    baseToken: { address: "low-mint" },
     pairCreatedAt: now - 5 * 60_000,
     marketCap: 1_200,
     liquidity: { usd: 900 },
@@ -855,6 +856,7 @@ test("discovery ranking keeps arbitrary low market caps eligible and does not tr
   };
   const higherCap = {
     chainId: "solana",
+    baseToken: { address: "high-mint" },
     pairCreatedAt: now - 48 * 60 * 60_000,
     marketCap: 250_000,
     liquidity: { usd: 15_000 },
@@ -873,7 +875,7 @@ test("discovery ranking keeps arbitrary low market caps eligible and does not tr
   assert.equal(scoreDiscoveryPair(lowCap, now, 4).factors.sourceConvergence, 100);
   assert.equal(scoreDiscoveryPair(lowCap, now, 4, 82).factors.narrativePotential, 82);
   assert.equal(scoreDiscoveryPair(lowCap, now).factors.narrativePotential, null);
-  const narrativeRanked = rankDiscoveryPairs([lowCap, higherCap], 10, now, new Map(), new Map([[lowCap.baseToken.address, 95]]));
+  const narrativeRanked = rankDiscoveryPairs([lowCap, higherCap], 10, now, new Map(), new Map([["low-mint", 95]]));
   assert.equal(narrativeRanked[0].baseToken.address, lowCap.baseToken.address);
 
   const unknown = scoreDiscoveryPair({ chainId: "solana" }, now);
