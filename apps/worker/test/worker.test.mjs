@@ -9,6 +9,7 @@ import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
 import { DexScreenerClient } from "../src/discovery/dexscreener.ts";
 import { getPumpPortalEventId, PumpPortalStream } from "../src/pumpportal.ts";
 import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
+import { rankDiscoveryPairs, scoreDiscoveryPair } from "../src/discovery/ranking.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
 import { filterTransactionsForWallet } from "../../web/src/lib/wallet-scope.ts";
@@ -810,4 +811,37 @@ test("PnL card SVG contains a shareable result with entry, exit, hold time and m
   assert.match(svg, /1h 30m/);
   assert.match(svg, /7GCihgDB8fe6/);
   assert.match(svg, /pnl-test1234/);
+});
+
+
+test("discovery ranking keeps arbitrary low market caps eligible and does not treat missing data as zero", () => {
+  const now = Date.now();
+  const lowCap = {
+    chainId: "solana",
+    pairCreatedAt: now - 5 * 60_000,
+    marketCap: 1_200,
+    liquidity: { usd: 900 },
+    volume: { h1: 1_100 },
+    txns: { h1: { buys: 18, sells: 4 } },
+    priceChange: { h1: 12 },
+  };
+  const higherCap = {
+    chainId: "solana",
+    pairCreatedAt: now - 48 * 60 * 60_000,
+    marketCap: 250_000,
+    liquidity: { usd: 15_000 },
+    volume: { h1: 500 },
+    txns: { h1: { buys: 2, sells: 9 } },
+    priceChange: { h1: -8 },
+  };
+  const ranked = rankDiscoveryPairs([higherCap, lowCap], 10, now);
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].marketCap, 1_200);
+  assert.ok(ranked[0].discoveryRank.score > ranked[1].discoveryRank.score);
+  assert.ok(ranked[0].discoveryRank.coverage > 0);
+
+  const unknown = scoreDiscoveryPair({ chainId: "solana" }, now);
+  assert.equal(unknown.factors.earlyMarketCap, null);
+  assert.equal(unknown.factors.launchFreshness, null);
+  assert.equal(unknown.coverage, 0);
 });
