@@ -1735,8 +1735,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             ORDER BY ts.observed_at DESC LIMIT 1) AS market_cap_observed_at,
           (SELECT risk_score FROM risk_assessments ra WHERE ra.mint=dc.mint ORDER BY assessed_at DESC LIMIT 1) AS risk_score
          FROM discovery_candidates dc JOIN tokens t ON t.mint=dc.mint
+         WHERE dc.last_discovered_at >= ?
          ORDER BY dc.discovery_score DESC,dc.last_discovered_at DESC LIMIT ?`
-      ).bind(limit).all<any>();
+      ).bind(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), limit).all<any>();
       return json(rows.results || []);
     }
 
