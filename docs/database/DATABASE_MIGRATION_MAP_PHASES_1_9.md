@@ -78,7 +78,7 @@ Cloudflare reported a current D1 file size of **178,221,056 bytes (~170 MiB)** a
 
 ## Table-by-table target placement
 
-The inspected development-branch migrations define 78 application tables. Cloudflare's D1 metadata currently reports 76 tables for production; the live table-inventory query was blocked by the exhausted Free read quota, so the two-table discrepancy and exact production schema version remain unverified. The table placement below maps the full development-branch schema and is a target proposal; it does not imply that a migration has happened.
+The inspected development-branch migrations define 78 application tables. The production schema export contains 75 application tables plus the `d1_migrations` ledger. Production has applied migrations 0001–0022 only; migrations 0023–0027 are not applied. The missing application tables introduced by those migrations are `operational_errors` (0023), `token_narrative_assessments` (0025) and `ai_decision_assessments` (0026); 0024 adds indexes and 0027 alters `live_transactions`. The table placement below maps the full development-branch schema and is a target proposal; it does not imply that a migration has happened.
 
 | Table | Migration / phase | Target | Role and consistency note |
 |---|---|---|---|
@@ -207,7 +207,7 @@ The per-table row counts, average payload sizes, index overhead and daily databa
 - `token_snapshots` and `pool_ohlcv_candles`: time-series growth; define per-mint/pool retention, hourly/daily aggregation and cold export.
 - `knowledge_chunks.content`: corpus growth is user-driven; keep document metadata and chunks together in Turso to avoid split ingestion transactions.
 
-For planning only, stress-test Turso's 5 GB limit against the conditional ~2.3 GB/month proxy; do not treat that proxy as the forecast. No storage forecast should be approved until we capture baseline row counts and bytes per table, then measure daily deltas for at least 7 representative days.
+For planning only, stress-test Turso's 5 GB limit against the conditional ~2.3 GB/month proxy; do not treat that proxy as the forecast. No storage forecast should be approved until the two largest unresolved table counts are recovered, physical per-table bytes are measured with an offline SQLite-aware parser, and daily size deltas are measured for at least 7 representative days.
 
 ## Read/write budget and controls
 
@@ -244,7 +244,7 @@ For planning only, stress-test Turso's 5 GB limit against the conditional ~2.3 G
 
 ## Migration sequence (not yet authorised or executed)
 
-1. **Baseline:** when D1 quota resets, export schema and data safely; capture counts and per-table storage estimates; preserve an immutable backup.
+1. **Baseline:** the full D1 data export and schema-only export have already been captured. Finish parsing the `tokens` and `pumpportal_events` data exports, obtain physical per-table sizes with an offline SQLite-aware parser, and preserve an immutable backup.
 2. **Schema design:** create Supabase Postgres schemas/constraints and Turso SQLite schemas. Replace cross-database FKs with stable IDs and explicit application-level reconciliation.
 3. **Repository layer:** remove direct D1 assumptions from `Env.DB`; create typed Supabase and Turso repositories. Keep query ownership explicit so no hidden fallback sends core writes to the observation store.
 4. **Shadow reads:** mirror a read-only subset to the new stores and compare outputs against D1 without changing user-visible writes.
@@ -255,7 +255,7 @@ For planning only, stress-test Turso's 5 GB limit against the conditional ~2.3 G
 
 ## Explicit blockers / decisions before implementation
 
-- D1 table-level inventory and per-table bytes are still blocked by the current exhausted daily quota.
+- Exact `tokens` and `pumpportal_events` row counts and physical per-table bytes remain unresolved because the current extraction service rejects large SQL dumps; D1 SQL reads are still blocked until the daily allowance resets.
 - Turso usage counters must be benchmarked; D1 read/write counts are not a direct substitute.
 - Supabase Free's 500 MB database cap and lack of automatic backups make payload minimisation and independent backups mandatory.
 - Current app code uses D1's `prepare/bind/first/all/run/batch` interface and SQLite-specific SQL. Turso should require less SQL conversion than Supabase, but it still needs a proper client/repository adapter. Supabase requires PostgreSQL SQL and transaction rewrites; it is not a connection-string swap.
