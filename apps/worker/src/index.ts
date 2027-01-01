@@ -2401,7 +2401,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const inputMint = url.searchParams.get("inputMint") || "So11111111111111111111111111111111111111112"; // SOL
       const outputMint = url.searchParams.get("outputMint");
       const amount = url.searchParams.get("amount"); // in lamports
-      const slippageBps = Math.min(Number(url.searchParams.get("slippageBps")) || 50, 100);
+      const requestedSlippage = Number(url.searchParams.get("slippageBps") ?? 50);
+      if (!Number.isInteger(requestedSlippage) || requestedSlippage < 1 || requestedSlippage > 100) {
+        throw new ApiError("Live quote slippage must be between 1 and 100 basis points", 400);
+      }
+      const slippageBps = requestedSlippage;
 
       if (!outputMint || !amount) {
         throw new ApiError("outputMint and amount parameters are required");
@@ -2460,6 +2464,21 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return json(await LiveSwapService.buildSwapTransaction(quoteResponse, userPublicKey, prioritizationFeeLamports));
     }
 
+    if (path === "/api/swap/simulate" && method === "POST") {
+      if (env.LIVE_TRADING_ENABLED !== "true") {
+        throw new ApiError("Live trading is disabled; transaction simulation is unavailable until separately authorised.", 403);
+      }
+      const body: any = await parseJson(request);
+      if (typeof body.swapTransaction !== "string") {
+        throw new ApiError("Serialized swapTransaction is required", 400);
+      }
+      const simulation = await LiveSwapService.simulateSwapTransaction(env, body.swapTransaction);
+      if (!simulation.ok) {
+        return json({ ...simulation, message: "Solana simulation rejected this transaction; it must not be signed." }, 422);
+      }
+      return json(simulation);
+    }
+
     if (path === "/api/swap/track" && method === "POST") {
       if (env.LIVE_TRADING_ENABLED !== "true") {
         throw new ApiError("Live trading is disabled; transactions cannot be recorded as live", 403);
@@ -2479,7 +2498,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     }
 
     if (path === "/api/swap/history" && method === "GET") {
-      const wallet = url.searchParams.get("wallet") || undefined;
+      const wallet = url.searchParams.get("wallet") || "";
+      if (!wallet) throw new ApiError("wallet address is required to retrieve wallet-specific transaction history", 400);
       return json(await LiveSwapService.getTransactionHistory(env.DB, wallet));
     }
 
