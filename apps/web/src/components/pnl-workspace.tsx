@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { buildPnlCardSvg } from "../lib/pnl-card";
 import { filterTransactionsForWallet } from "../lib/wallet-scope";
 
@@ -64,8 +64,10 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const loadGeneration = useRef(0);
 
   const load = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     setError("");
     // Clear the previous session and wallet immediately. If the next request fails,
     // stale positions or another account's transactions must never remain visible.
@@ -74,17 +76,19 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
     setLiveTransactions([]);
     try {
       const portfolio = await request<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(sessionId)}`);
+      if (generation !== loadGeneration.current) return;
       setPositions(portfolio.positions || []);
       setPaperTrades(portfolio.trades || []);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not load paper trades.");
+      if (generation === loadGeneration.current) setError(cause instanceof Error ? cause.message : "Could not load paper trades.");
     }
-    if (walletAddress) {
+    if (walletAddress && generation === loadGeneration.current) {
       try {
         const history = await request<LiveTransaction[]>(`/api/swap/history?wallet=${encodeURIComponent(walletAddress)}`);
+        if (generation !== loadGeneration.current) return;
         setLiveTransactions(filterTransactionsForWallet(history, walletAddress));
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Could not load live wallet transactions.");
+        if (generation === loadGeneration.current) setError(cause instanceof Error ? cause.message : "Could not load live wallet transactions.");
       }
     }
   }, [walletAddress, sessionId]);
