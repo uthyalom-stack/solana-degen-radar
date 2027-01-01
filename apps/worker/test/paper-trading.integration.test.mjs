@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { PaperTradingEngine } from "../src/paper-trading.ts";
+import { LiveSwapService } from "../src/trading/live-swap-service.ts";
 
 const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
 const MINT = "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr";
@@ -120,4 +121,51 @@ test("Paper portfolio marks missing and stale prices unavailable instead of inve
   assert.equal(portfolio.positions[0].current_value_usd, null);
   assert.equal(portfolio.positions[0].unrealized_pnl_usd, null);
   assert.equal(portfolio.positions[0].id, buy.positionId);
+});
+
+
+test("Live transaction records are idempotent, wallet-bound and expire only after blockhash validity ends", async () => {
+  const db = createDatabase();
+  const signature = "5".repeat(64);
+  const walletAddress = "11111111111111111111111111111111";
+  const otherWallet = "SysvarRent111111111111111111111111111111111";
+  const tx = {
+    signature, walletAddress,
+    inputMint: "So11111111111111111111111111111111111111112",
+    outputMint: MINT,
+    inputAmount: 0.1, outputAmount: 250,
+    slippageBps: 50, lastValidBlockHeight: 100,
+    priorityFeeLamports: 12_000,
+  };
+  await LiveSwapService.recordSubmittedTransaction(db, tx);
+  await LiveSwapService.recordSubmittedTransaction(db, tx);
+  await assert.rejects(
+    LiveSwapService.recordSubmittedTransaction(db, { ...tx, walletAddress: otherWallet }),
+    /different wallet/,
+  );
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (_input, init) => {
+    calls += 1;
+    const body = JSON.parse(init.body);
+    if (body.method === "getSignatureStatuses") {
+      return new Response(JSON.stringify({ result: { value: [null] } }), { status: 200 });
+    }
+    if (body.method === "getBlockHeight") {
+      return new Response(JSON.stringify({ result: 101 }), { status: 200 });
+    }
+    throw new Error("Unexpected RPC method " + body.method);
+  };
+  try {
+    const status = await LiveSwapService.checkTransactionStatus(db, { SOLANA_RPC_URL: "https://rpc.example" }, signature);
+    assert.equal(status.status, "expired");
+    assert.equal(calls, 2);
+    const history = await LiveSwapService.getTransactionHistory(db, walletAddress);
+    assert.equal(history.length, 1);
+    assert.equal(history[0].status, "expired");
+    assert.equal(history[0].priorityFeeLamports, 12_000);
+    assert.equal(await LiveSwapService.getTransactionHistory(db, otherWallet).then(rows => rows.length), 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
