@@ -223,6 +223,10 @@ export class LiveSwapService {
     }
 
     const data: any = await res.json();
+    if (typeof data?.swapTransaction !== "string" || !data.swapTransaction ||
+        !Number.isSafeInteger(data?.lastValidBlockHeight) || data.lastValidBlockHeight <= 0) {
+      throw new Error("Jupiter did not return a complete transaction and blockhash expiry");
+    }
     return {
       swapTransaction: data.swapTransaction,
       lastValidBlockHeight: data.lastValidBlockHeight,
@@ -325,8 +329,28 @@ export class LiveSwapService {
         return { signature, status: "failed", err: statusObj.err };
       }
       if (statusObj?.confirmationStatus === "finalized" || statusObj?.confirmationStatus === "confirmed") {
-        await db.prepare("UPDATE live_transactions SET status='confirmed',confirmed_at=COALESCE(confirmed_at,?) WHERE signature=?")
-          .bind(new Date().toISOString(), signature).run();
+        let networkFeeLamports: number | null = null;
+        let confirmedSlot: number | null = Number.isSafeInteger(statusObj.slot) ? statusObj.slot : null;
+        try {
+          const txRes = await fetch(rpcUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0", id: 3, method: "getTransaction",
+              params: [signature, { encoding: "json", commitment: "confirmed", maxSupportedTransactionVersion: 0 }],
+            }),
+          });
+          if (txRes.ok) {
+            const txData: any = await txRes.json();
+            const fee = Number(txData?.result?.meta?.fee);
+            if (Number.isSafeInteger(fee) && fee >= 0) networkFeeLamports = fee;
+            const slot = Number(txData?.result?.slot);
+            if (Number.isSafeInteger(slot) && slot >= 0) confirmedSlot = slot;
+          }
+        } catch { /* Confirmation is still authoritative if fee enrichment is temporarily unavailable. */ }
+        await db.prepare(
+          "UPDATE live_transactions SET status='confirmed',confirmed_at=COALESCE(confirmed_at,?),network_fee_lamports=COALESCE(?,network_fee_lamports),confirmed_slot=COALESCE(?,confirmed_slot) WHERE signature=?",
+        ).bind(new Date().toISOString(), networkFeeLamports, confirmedSlot, signature).run();
         return { signature, status: "confirmed", confirmations: statusObj.confirmations };
       }
       if (statusObj) {
@@ -381,6 +405,8 @@ export class LiveSwapService {
       routePlan: JSON.parse(r.route_plan_json || "{}"),
       lastValidBlockHeight: r.last_valid_block_height ?? undefined,
       priorityFeeLamports: r.priority_fee_lamports ?? undefined,
+      networkFeeLamports: r.network_fee_lamports ?? undefined,
+      confirmedSlot: r.confirmed_slot ?? undefined,
     }));
   }
 }
