@@ -2578,7 +2578,7 @@ export default function Home() {
                         disabled={swapExecuting}
                         onClick={executeDirectSwap}
                       >
-                        {swapExecuting ? "Signing & Confirming on Solana..." : "⚡ Approve & Execute Swap in {walletProviderName || "your wallet"}"}
+                        {swapExecuting ? "Signing & Confirming on Solana..." : `⚡ Approve & Execute Swap in ${walletProviderName || "your wallet"}`}
                       </button>
                     </div>
 
