@@ -110,11 +110,18 @@ export class LiveSwapService {
         const accounts = data?.result?.value || [];
         for (const a of accounts) {
           const info = a.account?.data?.parsed?.info;
+          const decimals = info?.tokenAmount?.decimals;
+          const amount = info?.tokenAmount?.amount;
+          if (typeof info?.mint !== "string" || !Number.isInteger(decimals) || decimals < 0 || decimals > 18 ||
+              typeof amount !== "string" || !/^\d+$/.test(amount)) continue;
+          const parsedUiAmount = info?.tokenAmount?.uiAmountString != null
+            ? Number(info.tokenAmount.uiAmountString)
+            : Number(amount) / (10 ** decimals);
           allBalances.push({
-            mint: info?.mint,
-            amount: info?.tokenAmount?.amount || "0",
-            decimals: info?.tokenAmount?.decimals || 6,
-            uiAmount: info?.tokenAmount?.uiAmount || 0,
+            mint: info.mint,
+            amount,
+            decimals,
+            uiAmount: Number.isFinite(parsedUiAmount) ? parsedUiAmount : 0,
             program: prog.name,
           });
         }
