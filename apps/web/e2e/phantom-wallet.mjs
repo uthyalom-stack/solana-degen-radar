@@ -112,6 +112,7 @@ try {
 
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: /Live Mode/ }).click();
+  await page.getByRole("button", { name: "Wallet & Live Swaps" }).click();
   await page.getByRole("button", { name: "Connect Phantom" }).click();
   await page.getByRole("button", { name: "Disconnect" }).waitFor({ timeout: 10_000 });
 
