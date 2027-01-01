@@ -231,8 +231,8 @@ export class LiveSwapService {
       swapTransaction: data.swapTransaction,
       lastValidBlockHeight: data.lastValidBlockHeight,
       feePayer: userPublicKey,
-      prioritizationFeeLamports: Number.isFinite(Number(data.prioritizationFeeLamports)) ? Number(data.prioritizationFeeLamports) : null,
-      computeUnitLimit: Number.isFinite(Number(data.computeUnitLimit)) ? Number(data.computeUnitLimit) : null,
+      prioritizationFeeLamports: data.prioritizationFeeLamports != null && Number.isFinite(Number(data.prioritizationFeeLamports)) ? Number(data.prioritizationFeeLamports) : null,
+      computeUnitLimit: data.computeUnitLimit != null && Number.isFinite(Number(data.computeUnitLimit)) ? Number(data.computeUnitLimit) : null,
     };
   }
 
