@@ -464,6 +464,9 @@ export default function Home() {
   const [resetAmount, setResetAmount] = useState("100");
   const [paperSessions, setPaperSessions] = useState<any[]>([]);
   const [activeSession, setActiveSession] = useState("default");
+  const activeSessionRef = useRef(activeSession);
+  activeSessionRef.current = activeSession;
+  const portfolioGenerationRef = useRef(0);
   const paperOrderLockRef = useRef(false);
   const paperOrderKeysRef = useRef(new Map<string, string>());
   const [newSessionName, setNewSessionName] = useState("");
@@ -516,6 +519,7 @@ export default function Home() {
 
   const refresh = useCallback(async () => {
     if (refreshInFlightRef.current) return;
+    const sessionAtStart = activeSession;
     refreshInFlightRef.current = true;
     try {
       // Confirm the API itself before loading optional dashboard resources. A
@@ -545,11 +549,12 @@ export default function Home() {
         apiRequest<any[]>("/api/creators?limit=25").catch(() => []),
         apiRequest<any[]>("/api/paper/sessions").catch(() => []),
       ]);
+      if (sessionAtStart !== activeSessionRef.current) return;
       if (o) setOverview(o);
       setTokens(t);
       setAlerts(a);
       setNarratives(n);
-      if (p) setPortfolio(p);
+      setPortfolio(p);
       setSocialEvents(f);
       if (pr) {
         setProvidersHealth(pr);
@@ -573,6 +578,25 @@ export default function Home() {
     } finally {
       refreshInFlightRef.current = false;
     }
+  }, [activeSession]);
+
+  useEffect(() => {
+    const generation = ++portfolioGenerationRef.current;
+    setPortfolio(null);
+    void apiRequest<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(activeSession)}`)
+      .then(result => {
+        if (generation === portfolioGenerationRef.current && activeSessionRef.current === activeSession) {
+          setPortfolio(result);
+        }
+      })
+      .catch(cause => {
+        if (generation === portfolioGenerationRef.current && activeSessionRef.current === activeSession) {
+          setError(cause instanceof Error ? cause.message : "Could not load the selected paper session.");
+        }
+      });
+    return () => {
+      if (generation === portfolioGenerationRef.current) portfolioGenerationRef.current += 1;
+    };
   }, [activeSession]);
 
   useEffect(() => {
