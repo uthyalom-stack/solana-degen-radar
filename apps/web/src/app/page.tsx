@@ -9,6 +9,7 @@ import PnlWorkspace from "../components/pnl-workspace";
 import XDiscoveryWorkspace from "../components/x-discovery-workspace";
 import { WalletOperationGuard } from "../lib/wallet-operation-guard";
 import { getInjectedSolanaWallets, getSolanaAddress, removeWalletListener } from "../lib/solana-wallet-provider";
+import { decimalToBaseUnits } from "../lib/token-amount";
 
 function safeJsonStringArray(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
@@ -1012,23 +1013,26 @@ export default function Home() {
   }
 
   // Get Jupiter Swap Quote
-  async function fetchJupiterQuote(tokenMint: string, amount: number, direction: "buy" | "sell" = liveSwapDirection) {
+  async function fetchJupiterQuote(tokenMint: string, amount: string | number, direction: "buy" | "sell" = liveSwapDirection) {
     setQuoteBusy(true);
     setLiveQuote(null);
     setError("");
     try {
-      if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter a positive swap amount.");
+      const amountText = String(amount).trim();
+      if (!Number.isFinite(Number(amountText)) || Number(amountText) <= 0) throw new Error("Enter a positive swap amount.");
       const tokenInfo = await apiRequest<{ decimals: number }>(`/api/tokens/${encodeURIComponent(tokenMint)}/decimals`);
       const inputMint = direction === "buy" ? "So11111111111111111111111111111111111111112" : tokenMint;
       const outputMint = direction === "buy" ? tokenMint : "So11111111111111111111111111111111111111112";
       const inputDecimals = direction === "buy" ? 9 : tokenInfo.decimals;
       const outputDecimals = direction === "buy" ? tokenInfo.decimals : 9;
-      const baseUnits = Math.floor(amount * (10 ** inputDecimals));
-      if (!Number.isSafeInteger(baseUnits) || baseUnits <= 0) throw new Error("Swap amount is outside the supported range.");
+      const baseUnits = decimalToBaseUnits(amountText, inputDecimals);
       const quote = await apiRequest<any>(
         `/api/swap/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${baseUnits}&slippageBps=${slippageToleranceBps}`
       );
-      setLiveQuote({ ...quote, inputMint, outputMint, inputDecimals, outputDecimals, decimals: outputDecimals, direction });
+      setLiveQuote({
+        ...quote, inputMint, outputMint, inputDecimals, outputDecimals, decimals: outputDecimals, direction,
+        request: { tokenMint, amount: amountText, slippageBps: slippageToleranceBps },
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to fetch Jupiter swap quote");
       setLiveQuote(null);
@@ -1045,6 +1049,15 @@ export default function Home() {
     const operationGeneration = signerOperation.generation;
     const quote = liveQuote;
     const inputAmount = Number(liveSwapAmount);
+    if (
+      quote.request?.tokenMint !== liveSwapMint.trim() ||
+      quote.request?.amount !== String(liveSwapAmount).trim() ||
+      quote.request?.slippageBps !== slippageToleranceBps
+    ) {
+      setLiveQuote(null);
+      setError("The quote no longer matches the current token, amount or slippage. Request a fresh quote before signing.");
+      return;
+    }
     const operationSlippageBps = slippageToleranceBps;
     const provider = walletProviderRef.current || (window as any).phantom?.solana || (window as any).solana;
     if (!provider || !provider.publicKey || provider.publicKey.toString() !== signerAddress) {
@@ -2561,7 +2574,7 @@ export default function Home() {
                     <input
                       placeholder="Paste Solana token mint address..."
                       value={liveSwapMint}
-                      onChange={e => setLiveSwapMint(e.target.value)}
+                      onChange={e => { setLiveSwapMint(e.target.value); setLiveQuote(null); }}
                     />
                   </label>
                   <div style={{display:"flex",gap:8,marginBottom:12}}>
@@ -2575,13 +2588,13 @@ export default function Home() {
                       step="any"
                       min="0.000000001"
                       value={liveSwapAmount}
-                      onChange={e => setLiveSwapAmount(e.target.value)}
+                      onChange={e => { setLiveSwapAmount(e.target.value); setLiveQuote(null); }}
                     />
                   </label>
                   <button
                     className="button primary"
                     disabled={quoteBusy || !liveSwapMint.trim()}
-                    onClick={() => fetchJupiterQuote(liveSwapMint.trim(), Number(liveSwapAmount), liveSwapDirection)}
+                    onClick={() => fetchJupiterQuote(liveSwapMint.trim(), liveSwapAmount, liveSwapDirection)}
                   >
                     {quoteBusy ? "Quoting…" : `Get Live ${liveSwapDirection === "buy" ? "Buy" : "Sell"} Quote`}
                   </button>
