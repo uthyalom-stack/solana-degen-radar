@@ -135,6 +135,15 @@ export class LiveSwapService {
     amountLamports: string,
     slippageBps = 50
   ): Promise<any> {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(inputMint) || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(outputMint)) {
+      throw new Error("Valid input and output Solana mint addresses are required");
+    }
+    if (!/^\\d{1,20}$/.test(amountLamports) || BigInt(amountLamports) <= 0n) {
+      throw new Error("Quote amount must be a positive integer string in base units");
+    }
+    if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 100) {
+      throw new Error("Live quote slippage must be between 1 and 100 basis points");
+    }
     const url = `https://api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(
       inputMint
     )}&outputMint=${encodeURIComponent(
@@ -162,9 +171,25 @@ export class LiveSwapService {
     swapTransaction: string;
     lastValidBlockHeight: number;
     feePayer: string;
+    prioritizationFeeLamports: number | null;
+    computeUnitLimit: number | null;
   }> {
     if (!userPublicKey || !quoteResponse) {
       throw new Error("Missing userPublicKey or quoteResponse");
+    }
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(userPublicKey) ||
+        !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(quoteResponse.inputMint || "")) ||
+        !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(quoteResponse.outputMint || "")) ||
+        !/^\\d{1,20}$/.test(String(quoteResponse.inAmount || "")) ||
+        !/^\\d{1,20}$/.test(String(quoteResponse.outAmount || "")) ||
+        BigInt(String(quoteResponse.inAmount)) <= 0n || BigInt(String(quoteResponse.outAmount)) <= 0n ||
+        !Number.isInteger(Number(quoteResponse.slippageBps)) || Number(quoteResponse.slippageBps) < 1 ||
+        Number(quoteResponse.slippageBps) > 100) {
+      throw new Error("Jupiter quote is incomplete or contains invalid amounts, mints or slippage");
+    }
+    if (prioritizationFeeLamports !== "auto" &&
+        (!Number.isSafeInteger(prioritizationFeeLamports) || prioritizationFeeLamports < 0 || prioritizationFeeLamports > 1_000_000_000)) {
+      throw new Error("Priority fee must be auto or a valid lamport amount");
     }
 
     const res = await fetch("https://api.jup.ag/swap/v1/swap", {
@@ -193,6 +218,8 @@ export class LiveSwapService {
       swapTransaction: data.swapTransaction,
       lastValidBlockHeight: data.lastValidBlockHeight,
       feePayer: userPublicKey,
+      prioritizationFeeLamports: Number.isFinite(Number(data.prioritizationFeeLamports)) ? Number(data.prioritizationFeeLamports) : null,
+      computeUnitLimit: Number.isFinite(Number(data.computeUnitLimit)) ? Number(data.computeUnitLimit) : null,
     };
   }
 
