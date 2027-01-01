@@ -2,6 +2,48 @@ import type { Env } from "../types.ts";
 import type { LiveTransactionRecord } from "@radar/shared";
 
 export class LiveSwapService {
+  /** Simulate the exact unsigned Jupiter transaction through Solana RPC before wallet approval. */
+  static async simulateSwapTransaction(env: Env, swapTransaction: string): Promise<{
+    ok: boolean;
+    error: unknown | null;
+    logs: string[];
+    unitsConsumed: number | null;
+  }> {
+    if (typeof swapTransaction !== "string" || swapTransaction.length < 100 || swapTransaction.length > 100_000 ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(swapTransaction)) {
+      throw new Error("A valid serialized base64 swap transaction is required for simulation");
+    }
+    const rpcUrl = env.HELIUS_API_KEY
+      ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
+      : (env.SOLANA_RPC_URL || "https://solana-rpc.publicnode.com");
+    const res = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "simulateTransaction",
+        params: [swapTransaction, {
+          encoding: "base64",
+          sigVerify: false,
+          replaceRecentBlockhash: true,
+          commitment: "confirmed",
+        }],
+      }),
+    });
+    if (!res.ok) throw new Error(`Solana transaction simulation failed (HTTP ${res.status})`);
+    const data: any = await res.json();
+    if (data?.error) throw new Error(`Solana simulation RPC error: ${JSON.stringify(data.error)}`);
+    const value = data?.result?.value;
+    if (!value) throw new Error("Solana RPC returned no transaction simulation result");
+    return {
+      ok: value.err == null,
+      error: value.err ?? null,
+      logs: Array.isArray(value.logs) ? value.logs.slice(-30) : [],
+      unitsConsumed: Number.isFinite(Number(value.unitsConsumed)) ? Number(value.unitsConsumed) : null,
+    };
+  }
+
   /**
    * Get dynamic decimals for token mint via RPC.
    * Removes silent 6-decimal fallback; throws on error or unknown state.
