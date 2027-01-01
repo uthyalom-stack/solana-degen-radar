@@ -106,7 +106,7 @@ export class PaperTradingEngine {
         .prepare(
           `SELECT p.*, t.symbol, t.name, s.price_usd, s.observed_at as price_observed_at
            FROM paper_positions p
-           JOIN tokens t ON t.mint = p.mint
+           LEFT JOIN tokens t ON t.mint = p.mint
            LEFT JOIN token_snapshots s ON s.id = (
              SELECT id FROM token_snapshots x WHERE x.mint = p.mint ORDER BY observed_at DESC LIMIT 1
            )
@@ -415,8 +415,8 @@ export class PaperTradingEngine {
          WHERE EXISTS (SELECT 1 FROM paper_portfolios WHERE id = ? AND last_operation_id = ?)`
       ).bind(id(), portfolio.id, normalizedSession, positionId, triggerSignal || null, operationId, mint, tradeTime, price, simulatedFill, quantity, usdAmount, feeUsd, effectiveSlippage, portfolio.id, operationId),
       db.prepare(
-        "UPDATE paper_sessions SET cash_balance=cash_balance-?, updated_at=? WHERE id=? AND cash_balance>=?",
-      ).bind(usdAmount, tradeTime, normalizedSession, usdAmount),
+        "UPDATE paper_sessions SET cash_balance=cash_balance-?, updated_at=? WHERE id=? AND cash_balance>=? AND EXISTS (SELECT 1 FROM paper_portfolios WHERE id=? AND last_operation_id=?)",
+      ).bind(usdAmount, tradeTime, normalizedSession, usdAmount, portfolio.id, operationId),
     ]);
 
     if (!results[0]?.meta.changes) {
@@ -520,8 +520,8 @@ export class PaperTradingEngine {
          WHERE EXISTS (SELECT 1 FROM paper_positions WHERE id = ? AND close_operation_id = ?)`
       ).bind(id(), portfolio.id, normalizedSession, positionId, operationId, position.mint, tradeTime, price, simulatedFill, sellQuantity, grossProceeds, feeUsd, effectiveSlippage, positionId, operationId),
       db.prepare(
-        "UPDATE paper_sessions SET cash_balance=cash_balance+?, updated_at=? WHERE id=?",
-      ).bind(netProceeds, tradeTime, normalizedSession),
+        "UPDATE paper_sessions SET cash_balance=cash_balance+?, updated_at=? WHERE id=? AND EXISTS (SELECT 1 FROM paper_positions WHERE id=? AND close_operation_id=?)",
+      ).bind(netProceeds, tradeTime, normalizedSession, positionId, operationId),
     ]);
 
     if (!results[0]?.meta.changes) {
