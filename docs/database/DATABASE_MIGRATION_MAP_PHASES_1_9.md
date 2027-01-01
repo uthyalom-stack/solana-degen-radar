@@ -318,3 +318,37 @@ Cloudflare Workers Observability returned 73 persisted events for the period, al
 ### Updated baseline blocker
 
 The full D1 export and production schema inventory are complete. Table-specific exports recovered exact row counts for a substantial set of tables, including `token_snapshots`. Exact counts for `tokens` and `pumpportal_events`, physical bytes per table, and the API Worker's cron/log attribution remain open. The large table exports exceed the current extraction service's content-size limit, and D1 SQL reads remain blocked by the exhausted daily allowance. No migration should be approved until those remaining facts are obtained and the query/cron reliability gaps are addressed.
+
+
+## 19. Decision on unresolved inventory fields — 2027-01-01
+
+The two blocked SQL counts and per-table physical byte allocation are **not blockers to completing the target architecture or repository migration adapter design**. They remain validation items for the eventual backfill, not prerequisites for choosing table ownership.
+
+The migration baseline is now sufficient to proceed with non-production engineering:
+- Production schema and applied migration boundary are known.
+- Total live database footprint is approximately 172.44 MiB.
+- A substantial set of table counts and empty tables is known.
+- The largest read/write query families and their application paths are identified.
+- The target ownership split and transaction boundaries are documented.
+
+### Revised treatment of the remaining unknowns
+
+| Unknown | How to close it | Does it block architecture/design? | Does it block production cutover? |
+|---|---|---|---|
+| Exact `tokens` row count | Retry a single read-only `COUNT(*)` after the D1 daily reset, or count records while parsing the existing export. | No | No, if backfill reconciliation verifies source/target counts and keys. |
+| Exact `pumpportal_events` row count | Same: post-reset count or offline export parser. | No | No, if the backfill is cursor-based, idempotent and independently reconciled. |
+| Physical bytes per table | Parse SQLite page/freelist and record payload data from a complete SQLite-aware export, or measure target sizes after staged backfill. | No | Not by itself. Total source size, target quotas, staged load measurements and safety headroom are sufficient for capacity approval. |
+| API Worker cron/log attribution | Enable/verify deployed telemetry and reconcile scheduled invocations, scanner-run IDs and query-family timings. | No | **Yes for production rollout**, because scanner reliability and recovery must be demonstrated. |
+
+Do not use D1 Insights row-write units or PumpPortal INSERT execution counts as substitute row counts. Do not infer per-table physical bytes from SQL dump character lengths.
+
+### Safe next sequence
+
+1. Continue non-production repository work using the verified 76-table production schema and the 78-table development target schema.
+2. Design the Supabase/Turso schemas and typed repository interfaces without provisioning or modifying production.
+3. Fix the remaining correlated dashboard latest-snapshot/risk lookup before shadow benchmarking.
+4. Add durable event IDs, outbox/replay cursors and batch reconciliation. During the eventual backfill, count source rows as they stream and compare target counts, primary keys, hashes and per-table maxima.
+5. After D1 daily reset, capture the two missing counts if still useful; if not, the streaming backfill itself supplies the authoritative migration counts.
+6. Treat cron observability/recovery as a separate mandatory production-readiness gate.
+
+**Decision:** Do not hold architecture, schema design or migration-adapter implementation for the two exact counts or per-table byte allocation. Do hold actual production cutover until source/target reconciliation, capacity headroom, backup/restore, scanner recovery and telemetry gates pass. No database has been provisioned and no production change is authorised by this document.
