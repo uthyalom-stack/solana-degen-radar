@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
 import { calculatePaperMarkToMarket } from "../src/paper-trading.ts";
 import { calculatePaperBuyExecution, calculatePaperSellExecution, calculatePositionPnl } from "../src/trading/paper-math.ts";
+import { LiveSwapService } from "../src/trading/live-swap-service.ts";
+import { decimalToBaseUnits } from "../../web/src/lib/token-amount.ts";
 import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
@@ -957,5 +959,71 @@ test("Position PnL is reproducible and refuses stale or missing marks", () => {
     assert.equal(unavailable.currentValueUsd, null);
     assert.equal(unavailable.unrealizedPnlUsd, null);
     assert.equal(unavailable.totalPnlUsd, null);
+  }
+});
+
+
+test("Swap decimal amounts convert to exact SPL base units without float rounding", () => {
+  assert.equal(decimalToBaseUnits("0.1", 9), "100000000");
+  assert.equal(decimalToBaseUnits("0.000000001", 9), "1");
+  assert.equal(decimalToBaseUnits("12.3400", 6), "12340000");
+  assert.throws(() => decimalToBaseUnits("0.0000000001", 9), /decimal places/);
+  assert.throws(() => decimalToBaseUnits("0", 9), /greater than zero/);
+  assert.throws(() => decimalToBaseUnits("1e-3", 9), /positive decimal/);
+});
+
+test("Live swap quote rejects invalid slippage before contacting Jupiter", async () => {
+  const originalFetch = globalThis.fetch;
+  let called = false;
+  globalThis.fetch = async () => { called = true; throw new Error("network should not be called"); };
+  try {
+    await assert.rejects(
+      LiveSwapService.getQuote("So11111111111111111111111111111111111111112", "11111111111111111111111111111111", "1000000", 101),
+      /slippage must be between 1 and 100/,
+    );
+    assert.equal(called, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Live swap preflight simulation reports success and compute units", async () => {
+  const originalFetch = globalThis.fetch;
+  let payload;
+  globalThis.fetch = async (_input, init) => {
+    payload = JSON.parse(init.body);
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0",
+      result: { value: { err: null, logs: ["Program success"], unitsConsumed: 180_000 } },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const result = await LiveSwapService.simulateSwapTransaction(
+      { SOLANA_RPC_URL: "https://rpc.example" },
+      "A".repeat(160),
+    );
+    assert.equal(payload.method, "simulateTransaction");
+    assert.equal(payload.params[1].sigVerify, false);
+    assert.equal(result.ok, true);
+    assert.equal(result.unitsConsumed, 180_000);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Live swap preflight simulation blocks transactions rejected by Solana RPC", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    result: { value: { err: { InstructionError: [0, "Custom"] }, logs: ["Program failed"], unitsConsumed: 10_000 } },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const result = await LiveSwapService.simulateSwapTransaction(
+      { SOLANA_RPC_URL: "https://rpc.example" },
+      "A".repeat(160),
+    );
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.error, { InstructionError: [0, "Custom"] });
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
