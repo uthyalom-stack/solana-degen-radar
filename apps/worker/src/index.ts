@@ -2550,8 +2550,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             throw new ApiError("Paper position is not in a reportable state", 409);
           }
           const [buyTrade, sellTradesResult] = await Promise.all([
-            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='buy' ORDER BY executed_at ASC LIMIT 1").bind(body.positionId).first<any>(),
-            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='sell' ORDER BY executed_at ASC").bind(body.positionId).all<any>(),
+            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='buy' ORDER BY executed_at ASC,id ASC LIMIT 1").bind(body.positionId).first<any>(),
+            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='sell' ORDER BY executed_at ASC,id ASC").bind(body.positionId).all<any>(),
           ]);
           const sellTrades = sellTradesResult.results || [];
           if (!buyTrade) throw new ApiError("The paper trade ledger is incomplete; no PnL card was generated", 409);
@@ -2590,7 +2590,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
           if (pos.status === "open") {
             const snapshot = await env.DB.prepare(
-              "SELECT price_usd, market_cap_usd, observed_at FROM token_snapshots WHERE mint=? ORDER BY observed_at DESC LIMIT 1"
+              "SELECT price_usd, market_cap_usd, observed_at, raw_json FROM token_snapshots WHERE mint=? ORDER BY observed_at DESC LIMIT 1"
             ).bind(mint).first<any>();
             const maxAgeMinutes = Math.max(1, Math.min(60, Number((env as any).PAPER_MAX_PRICE_AGE_MINUTES) || 15));
             const snapshotPrice = Number(snapshot?.price_usd) || 0;
@@ -2607,6 +2607,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             currentValueUsd = quantity * snapshotPrice;
             marketCapUsd = Number(snapshot.market_cap_usd) > 0 ? Number(snapshot.market_cap_usd) : null;
             currentObservedAt = snapshot.observed_at || null;
+            try {
+              const raw = JSON.parse(String(snapshot.raw_json || "{}"));
+              const candidates = [raw?.info?.imageUrl, raw?.info?.image_url, raw?.baseToken?.logoURI, raw?.baseToken?.imageUrl];
+              tokenImageUrl = candidates.find((value: unknown) => {
+                if (typeof value !== "string" || value.length > 2048) return false;
+                try { const parsed = new URL(value); return parsed.protocol === "https:" && !parsed.username && !parsed.password; } catch { return false; }
+              }) || null;
+            } catch { tokenImageUrl = null; }
             unrealizedPnl = currentValueUsd - remainingCostBasis;
             realizedPnl = Number(pos.realized_pnl_usd) || 0;
             totalPnlUsd = realizedPnl + unrealizedPnl;
@@ -2616,10 +2624,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             durationSeconds = openedAt ? Math.max(0, Math.floor((Date.now() - Date.parse(openedAt)) / 1000)) : 0;
           } else {
             if (!sellTrades.length) throw new ApiError("The closed paper trade ledger has no recorded sell; no PnL card was generated", 409);
-            const exitSnapshot = closedAt
+            const exitAt = pos.closed_at || sellTrades[sellTrades.length - 1]?.executed_at || null;
+            const exitSnapshot = exitAt
               ? await env.DB.prepare(
                   "SELECT market_cap_usd,raw_json,observed_at FROM token_snapshots WHERE mint=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 1"
-                ).bind(mint, pos.closed_at || sellTrades[sellTrades.length - 1]?.executed_at).first<any>()
+                ).bind(mint, exitAt).first<any>()
               : null;
             marketCapUsd = Number(exitSnapshot?.market_cap_usd) > 0 ? Number(exitSnapshot.market_cap_usd) : null;
             try {
