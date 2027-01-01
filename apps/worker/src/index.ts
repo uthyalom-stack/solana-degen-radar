@@ -2534,6 +2534,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         let marketCapUsd: number | null = null;
         let currentObservedAt: string | null = null;
         let totalPnlUsd = 0;
+        let tokenImageUrl: string | null = null;
+        let sourcePositionId: string | null = null;
+        let sourceTradeIds: string[] = [];
+        let sourceLedgerDigest: string | null = null;
 
         // Verify authenticity against D1 records - never trust client metrics
         if (tradeType === "PAPER") {
@@ -2552,6 +2556,29 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           const sellTrades = sellTradesResult.results || [];
           if (!buyTrade) throw new ApiError("The paper trade ledger is incomplete; no PnL card was generated", 409);
           mint = pos.mint;
+          sourcePositionId = String(pos.id);
+          const ledgerTrades = [buyTrade, ...sellTrades].map((trade: any) => ({
+            id: String(trade.id),
+            side: String(trade.side),
+            executed_at: String(trade.executed_at),
+            simulated_price_usd: Number(trade.simulated_price_usd),
+            quantity: Number(trade.quantity),
+            notional_usd: Number(trade.notional_usd),
+            fees_usd: Number(trade.fees_usd || 0),
+            slippage_bps: Number(trade.slippage_bps || 0),
+          }));
+          sourceTradeIds = ledgerTrades.map(trade => trade.id);
+          sourceLedgerDigest = await computePayloadHash(JSON.stringify({ positionId: sourcePositionId, trades: ledgerTrades }));
+          const positionAfterLedger = await env.DB.prepare(
+            "SELECT status,quantity,entry_value_usd,realized_pnl_usd FROM paper_positions WHERE id=?"
+          ).bind(sourcePositionId).first<any>();
+          if (!positionAfterLedger ||
+              positionAfterLedger.status !== pos.status ||
+              Number(positionAfterLedger.quantity) !== Number(pos.quantity) ||
+              Number(positionAfterLedger.entry_value_usd) !== Number(pos.entry_value_usd) ||
+              Number(positionAfterLedger.realized_pnl_usd || 0) !== Number(pos.realized_pnl_usd || 0)) {
+            throw new ApiError("The paper position changed while its share card was being generated. Refresh and try again.", 409);
+          }
           const soldQuantity = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.quantity) || 0), 0);
           const grossProceeds = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.notional_usd) || 0), 0);
           const originalQuantity = Number(buyTrade.quantity) || (Number(pos.quantity) || 0) + soldQuantity;
@@ -2589,6 +2616,21 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             durationSeconds = openedAt ? Math.max(0, Math.floor((Date.now() - Date.parse(openedAt)) / 1000)) : 0;
           } else {
             if (!sellTrades.length) throw new ApiError("The closed paper trade ledger has no recorded sell; no PnL card was generated", 409);
+            const exitSnapshot = closedAt
+              ? await env.DB.prepare(
+                  "SELECT market_cap_usd,raw_json,observed_at FROM token_snapshots WHERE mint=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 1"
+                ).bind(mint, pos.closed_at || sellTrades[sellTrades.length - 1]?.executed_at).first<any>()
+              : null;
+            marketCapUsd = Number(exitSnapshot?.market_cap_usd) > 0 ? Number(exitSnapshot.market_cap_usd) : null;
+            try {
+              const raw = JSON.parse(String(exitSnapshot?.raw_json || "{}"));
+              const metadata = JSON.parse(String((await env.DB.prepare("SELECT metadata_json FROM tokens WHERE mint=?").bind(mint).first<any>())?.metadata_json || "{}"));
+              const candidates = [metadata.image, metadata.imageUrl, metadata.image_url, metadata.logoURI, metadata.logo_uri, raw?.info?.imageUrl, raw?.info?.image_url, raw?.baseToken?.logoURI, raw?.baseToken?.imageUrl];
+              tokenImageUrl = candidates.find((value: unknown) => {
+                if (typeof value !== "string" || value.length > 2048) return false;
+                try { const parsed = new URL(value); return parsed.protocol === "https:" && !parsed.username && !parsed.password; } catch { return false; }
+              }) || null;
+            } catch { tokenImageUrl = null; }
             quantity = soldQuantity;
             if (quantity <= 0) throw new ApiError("The closed paper trade has no verified sold quantity.", 409);
             realizedPnl = Number(pos.realized_pnl_usd) || 0;
@@ -2607,10 +2649,20 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         }
 
         const tokenMeta = mint
-          ? await env.DB.prepare("SELECT symbol,name FROM tokens WHERE mint=?").bind(mint).first<any>()
+          ? await env.DB.prepare("SELECT symbol,name,metadata_json FROM tokens WHERE mint=?").bind(mint).first<any>()
           : null;
         symbol = String(tokenMeta?.symbol || symbol || "").toUpperCase();
         name = String(tokenMeta?.name || name || symbol);
+        if (!tokenImageUrl && tokenMeta?.metadata_json) {
+          try {
+            const metadata = JSON.parse(String(tokenMeta.metadata_json));
+            const candidates = [metadata.image, metadata.imageUrl, metadata.image_url, metadata.logoURI, metadata.logo_uri];
+            tokenImageUrl = candidates.find((value: unknown) => {
+              if (typeof value !== "string" || value.length > 2048) return false;
+              try { const parsed = new URL(value); return parsed.protocol === "https:" && !parsed.username && !parsed.password; } catch { return false; }
+            }) || null;
+          } catch { tokenImageUrl = null; }
+        }
 
         const isPublic = body.isPublic === 1 || body.isPublic === true ? 1 : 0;
         const details = {
@@ -2618,6 +2670,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           buyPriceUsd: buyPrice, sellPriceUsd: sellPrice, quantity,
           exitTxSignature, positionStatus, currentPriceUsd, currentValueUsd, marketCapUsd,
           currentObservedAt, realizedPnlUsd: realizedPnl, unrealizedPnlUsd: unrealizedPnl, totalPnlUsd,
+          imageUrl: tokenImageUrl,
+          sourcePositionId, sourceTradeIds, sourceLedgerDigest,
           source: tradeType === "PAPER" ? "paper_trade_ledger" : "confirmed_wallet_transaction_pair",
         };
 
@@ -2655,6 +2709,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           mint,
           symbol,
           name,
+          imageUrl: tokenImageUrl,
           buyPriceUsd: buyPrice,
           sellPriceUsd: sellPrice,
           investedUsd: invested,
@@ -2715,10 +2770,45 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         throw new ApiError("PnL Card is private and restricted to the authorized owner", 403);
       }
 
+      const details = card.details_json ? JSON.parse(card.details_json) : null;
+      let verification: any = { status: "unverified", reason: "This card has no independently checkable source ledger." };
+      if (card.card_type === "trade" && card.trade_type === "PAPER" && details?.sourcePositionId && details?.sourceLedgerDigest) {
+        const ledgerResult = await env.DB.prepare(
+          "SELECT id,side,executed_at,simulated_price_usd,quantity,notional_usd,fees_usd,slippage_bps FROM paper_trades WHERE position_id=? ORDER BY executed_at ASC,id ASC"
+        ).bind(details.sourcePositionId).all<any>();
+        const ledgerTrades = (ledgerResult.results || []).map((trade: any) => ({
+          id: String(trade.id),
+          side: String(trade.side),
+          executed_at: String(trade.executed_at),
+          simulated_price_usd: Number(trade.simulated_price_usd),
+          quantity: Number(trade.quantity),
+          notional_usd: Number(trade.notional_usd),
+          fees_usd: Number(trade.fees_usd || 0),
+          slippage_bps: Number(trade.slippage_bps || 0),
+        }));
+        const digest = await computePayloadHash(JSON.stringify({ positionId: String(details.sourcePositionId), trades: ledgerTrades }));
+        const idsMatch = JSON.stringify(ledgerTrades.map((trade: any) => trade.id)) === JSON.stringify(details.sourceTradeIds || []);
+        const digestMatches = digest === details.sourceLedgerDigest;
+        verification = {
+          status: digestMatches && idsMatch ? "verified" : "mismatch",
+          source: "paper_trade_ledger",
+          sourcePositionId: details.sourcePositionId,
+          tradeCount: ledgerTrades.length,
+          ledgerDigest: digest,
+          verifiedAt: now(),
+          ledger: ledgerTrades.map((trade: any) => ({
+            id: trade.id, side: trade.side, executedAt: trade.executed_at,
+            priceUsd: trade.simulated_price_usd, quantity: trade.quantity,
+            notionalUsd: trade.notional_usd, feesUsd: trade.fees_usd,
+          })),
+        };
+      }
+
       return json({
         ...card,
         portfolioSummary: card.portfolio_summary_json ? JSON.parse(card.portfolio_summary_json) : null,
-        details: card.details_json ? JSON.parse(card.details_json) : null,
+        details,
+        verification,
       });
     }
 
