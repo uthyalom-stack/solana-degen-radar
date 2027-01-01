@@ -268,3 +268,53 @@ For planning only, stress-test Turso's 5 GB limit against the conditional ~2.3 G
 - Supabase Free backups: https://supabase.com/kb/faqs/platform/free-plan-backups
 - Supabase backup guide: https://supabase.com/docs/guides/platform/backups
 - Supabase pricing: https://supabase.com/pricing
+
+
+## Production workload audit overlay — Jan 1, 2027
+
+This overlay supersedes earlier assumptions where the development schema was treated as the live production schema. The live schema-only export contains **76 tables total (75 application tables plus `d1_migrations`)**, 93 indexes and 6 triggers. Production has applied migrations 0001–0022 only; migrations 0023–0027 are not applied. The three missing application tables are `operational_errors`, `token_narrative_assessments` and `ai_decision_assessments`.
+
+### Measured production row counts
+
+| Table | Current rows | Placement implication |
+|---|---:|---|
+| `discovery_candidates` | 3,232 | Supabase hot scanner queue/current candidates |
+| `outcome_cohort_tokens` | 406 | Supabase active outcome-research queue |
+| `provider_health_history` | 840 | Turso history; keep latest provider status in Supabase |
+| `token_snapshots` | 818 | Turso detailed history; Supabase latest-market projection |
+| `discovery_evidence` | 873 | Supabase compact current evidence; Turso can retain older/raw history |
+| `evidence_events` | 407 | Supabase canonical evidence ledger/decision references |
+| `scanner_runs` | 230 | Supabase recent operational state; age/archive completed run history |
+| `social_events` | 128 | Turso raw social history; Supabase social-current projection |
+| `wallets` | 79 | Supabase current wallet intelligence |
+| `risk_assessments` | 45 | Supabase latest risk state; historical versions may be archived |
+| `narrative_signals` | 43 | Turso history; Supabase narrative-current projection |
+| `holder_snapshots` | 42 | Turso history; Supabase latest-holder projection |
+| `outcome_labels` | 27 | Supabase canonical outcome labels |
+| `creator_launch_outcomes` | 8 | Supabase current creator-performance state |
+| `creators` | 8 | Supabase current creator identity/reputation |
+| `narratives` | 6 | Supabase current narrative catalog |
+| `pool_creation_scan_failures` | 55 | Supabase operational cursor/failure state |
+| `pool_creation_scan_cursors` | 3 | Supabase operational cursor state |
+| `creator_tokens` | 9 | Supabase creator-token relationship state |
+
+Additional exact empty tables include `pool_ohlcv_candles`, `wallet_funding_edges`, `wallet_token_transfer_observations` and `wallet_native_transfer_observations`. Many other planned feature tables were also empty at export time. The `tokens` table has at least 3,232 rows because every discovery-candidate mint references it; exact token count remains unavailable. The raw `pumpportal_events` table is too large for the current extraction service to parse. D1 Insights recorded 43,108 PumpPortal event INSERT executions across Dec 30, Dec 31 and Jan 1 through 19:00 UTC; this is a strong activity measure, not a certified distinct-row count.
+
+### Revised data-placement rules from the measured workload
+
+1. Keep `tokens`, `discovery_candidates`, active outcome queues, latest risk/creator/wallet state, paper/live ledgers, canonical decision records and hot scanner state in Supabase.
+2. Keep `token_snapshots`, raw PumpPortal events, detailed social history, holder/wallet observations and OHLCV history in Turso when those tables contain real production data. Their current/latest compact state belongs in Supabase.
+3. Keep append-only evidence identity/hash/decision references in Supabase when they are needed to verify a saved decision; bulky raw payloads can be stored in R2/Turso with stable content hashes and references.
+4. Do not treat every table in the development schema as an active migration payload. Several feature tables are currently empty. Create their target schemas when needed, but migrate zero data and do not spend operational complexity on them until production actually emits records.
+5. `pool_ohlcv_candles` currently has zero rows. The expensive pool-selection query is scanning token/snapshot history to discover candidate pools; it is not evidence that the OHLCV archive is already populated.
+6. The 818 `token_snapshots` rows show that a modest history table can still create millions of D1 read units when queried through correlated latest-row subqueries. Query shape and projection design matter more than row count alone.
+
+### Operational findings that affect migration order
+
+The production `scanner_runs` export contains 230 rows: 152 successful social scans, 34 failed market scans and 44 market scans still marked running. Those 44 running rows span from Dec 30 16:00 UTC to Jan 1 17:40 UTC, well beyond the code's 30-minute recovery threshold. The latest live API Worker deployment is version 16 from Dec 30 18:46 UTC, while main's Phase 1 stale-recovery commit is from Dec 30 23:20 UTC. The currently deployed Worker therefore predates that main commit.
+
+Cloudflare Workers Observability returned 73 persisted events for the period, all attributed to `solana-degen-radar-dashboard` or `verane`; no API/scanner Worker telemetry was returned. Cron execution gaps cannot yet be reconciled from the available persisted telemetry. This needs to be fixed before a migration can be considered operationally safe.
+
+### Updated baseline blocker
+
+The full D1 export and production schema inventory are complete. Table-specific exports recovered exact row counts for a substantial set of tables, including `token_snapshots`. Exact counts for `tokens` and `pumpportal_events`, physical bytes per table, and the API Worker's cron/log attribution remain open. The large table exports exceed the current extraction service's content-size limit, and D1 SQL reads remain blocked by the exhausted daily allowance. No migration should be approved until those remaining facts are obtained and the query/cron reliability gaps are addressed.
