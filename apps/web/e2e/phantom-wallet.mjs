@@ -53,6 +53,8 @@ try {
       },
     };
     window.phantom = { solana: provider };
+    const solflareProvider = { ...provider, isSolflare: true };
+    window.solflare = solflareProvider;
     window.__changePhantomAccount = next => {
       address = next;
       for (const handler of handlers.get("accountChanged") || []) handler(key(next));
@@ -111,7 +113,11 @@ try {
   const removals = await page.evaluate(() => window.__phantomListenerRemovals());
   if (removals < 1) throw new Error("Phantom accountChanged listener was not removed on disconnect");
 
-  console.log("PASS: mocked Phantom connect, account switch, stale RPC response rejection and listener cleanup");
+  await page.getByRole("button", { name: "Connect Solflare" }).click();
+  await page.getByText(/Solflare · 2\\.000 SOL/).waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Disconnect" }).click();
+
+  console.log("PASS: Phantom and Solflare connect, account switching, stale balance rejection and listener cleanup");
 } finally {
   if (browser) await browser.close();
   server.kill("SIGTERM");
