@@ -440,6 +440,8 @@ export interface LiveTransactionRecord {
   routePlan?: unknown;
   lastValidBlockHeight?: number;
   priorityFeeLamports?: number;
+  networkFeeLamports?: number;
+  confirmedSlot?: number;
 }
 
 // ==========================================
