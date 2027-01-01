@@ -2473,7 +2473,7 @@ export default function Home() {
           </div>
         )}
 
-        {/* SECTION 9: DIRECT IN-DASHBOARD PHANTOM / JUPITER LIVE SWAPS */}
+        {/* SECTION 9: WALLET CONNECTION / JUPITER SWAP WORKSPACE */}
         {tab === "live_swap" && (
           <div>
             <h3>Wallet connection & Jupiter swap workspace</h3>
@@ -2578,7 +2578,7 @@ export default function Home() {
                         disabled={swapExecuting}
                         onClick={executeDirectSwap}
                       >
-                        {swapExecuting ? "Signing & Confirming on Solana..." : "⚡ Approve & Execute Swap in Phantom"}
+                        {swapExecuting ? "Signing & Confirming on Solana..." : "⚡ Approve & Execute Swap in {walletProviderName || "your wallet"}"}
                       </button>
                     </div>
 
@@ -3054,7 +3054,7 @@ export default function Home() {
               </label>
 
               <div className="notice info" style={{ marginTop: 14 }}>
-                <strong>Trading Principles:</strong> Simulation Mode is always the default. In Live Mode, all transactions are reviewed and signed client-side via Phantom. Your private keys never touch this app.
+                <strong>Trading Principles:</strong> Simulation Mode is always the default. Wallet connection is non-custodial. Any future transaction must be reviewed and signed by the selected wallet; private keys never enter this app. Live trading is currently disabled.
               </div>
             </div>
           </div>
