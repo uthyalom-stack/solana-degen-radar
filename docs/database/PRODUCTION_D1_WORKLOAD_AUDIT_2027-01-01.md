@@ -315,3 +315,28 @@ Before a cutover or production patch, record the exact deployed Worker version/s
 D1's daily SQL read allowance is exhausted, so the normal read-only SQL inventory route is unavailable until reset. The export API still creates full backups without spending the SQL row-read allowance, but the extraction service rejects large table SQL dumps with `content_too_large`. The container cannot directly resolve/download the provider-managed R2 export host in this environment. This is an extraction-path limitation, not a failure to create the backup.
 
 No production data, schema, or Worker deployment was changed during this audit.
+
+
+## 16. Additional table-level data extraction
+
+Further single-table and small-group exports recovered these additional production counts:
+
+| Production table | Exported rows |
+|---|---:|
+| `token_snapshots` | 818 |
+| `outcome_cohort_tokens` | 406 |
+| `creator_launch_outcomes` | 8 |
+| `pool_ohlcv_candles` | 0 |
+| `wallet_funding_edges` | 0 |
+| `wallet_token_transfer_observations` | 0 |
+| `wallet_native_transfer_observations` | 0 |
+
+The `token_snapshots` data-only SQL export was 983,186 extracted characters for 818 rows (about 1.2 KB of SQL serialization per row). This is an export-format size, **not** the table's physical D1 storage allocation; indexes and SQLite page overhead are not included.
+
+The 3,232 exported `discovery_candidates` rows reference `tokens(mint)` with a foreign key, so the production `tokens` table contains at least 3,232 rows. Its exact count remains unextracted.
+
+The production `pool_ohlcv_candles` table is empty at export time. Thus the OHLCV historical store introduced by migration 0015 is currently not carrying production candle history. The current market history actually observed in production is represented by `token_snapshots` and PumpPortal raw events, not the pool-candle table.
+
+The `wallet_funding_edges`, `wallet_token_transfer_observations` and `wallet_native_transfer_observations` tables are also empty at export time. The schema exists, but this particular production dataset does not yet contain persisted wallet funding/transfer graph observations in those tables. The `wallets` table does contain 79 rows and `creator_launch_outcomes` contains 8.
+
+Data-only exports for `tokens` and `pumpportal_events` both exceeded the extraction service's content-size limit. Their exact row counts and per-table export byte sizes remain unavailable through the current extraction path. D1 Insights recorded 43,108 PumpPortal raw-event INSERT executions across Dec 30, Dec 31 and Jan 1 through 19:00 UTC (11,948 + 18,794 + 12,366). Those are executions, not a certified distinct-row count; the query-level rows-written units were exactly four per execution in the same windows, consistent with each successful event insert touching the table row and its three indexes. This strongly suggests a similar number of inserted events, but the exact count must still come from the table dump or a post-reset count query.
