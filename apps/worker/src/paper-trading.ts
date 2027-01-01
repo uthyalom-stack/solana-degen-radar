@@ -209,7 +209,7 @@ export class PaperTradingEngine {
       ? Number(((winningTrades / positionsWithRealized.length) * 100).toFixed(1))
       : 0;
 
-    const totalEquityUsd = Number((row.cash_balance + openPositionsValue).toFixed(4));
+    const totalEquityUsd = Number((row.cash_balance + openPositionsValue).toFixed(8));
 
     return {
       id: row.id,
@@ -218,8 +218,8 @@ export class PaperTradingEngine {
       starting_balance: row.starting_balance,
       cash_balance: row.cash_balance,
       total_equity_usd: totalEquityUsd,
-      unrealized_pnl_usd: Number(unrealizedPnlUsd.toFixed(4)),
-      realized_pnl_usd: Number(realizedPnlUsd.toFixed(4)),
+      unrealized_pnl_usd: Number(unrealizedPnlUsd.toFixed(8)),
+      realized_pnl_usd: Number(realizedPnlUsd.toFixed(8)),
       win_rate_pct: winRatePct,
       total_trades: Number(tradeCountResult?.total || 0),
       winning_trades: winningTrades,
@@ -332,7 +332,7 @@ export class PaperTradingEngine {
     if (!observedAt) throw new Error(`No market observation is available to simulate ${action}`);
     const ageMinutes = (Date.now() - Date.parse(observedAt)) / 60_000;
     const maxAge = this.maxPriceAgeMinutes(env);
-    if (!Number.isFinite(ageMinutes)) throw new Error(`Market observation timestamp is invalid; ${action} blocked`);
+    if (!Number.isFinite(ageMinutes) || ageMinutes < 0) throw new Error(`Market observation timestamp is invalid or in the future; ${action} blocked`);
     if (ageMinutes > maxAge) {
       throw new Error(`Latest market observation is ${ageMinutes.toFixed(0)} minutes old (maximum ${maxAge}); ${action} blocked until a fresh scan is available`);
     }
