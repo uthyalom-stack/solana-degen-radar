@@ -2,12 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
 import { calculatePaperMarkToMarket } from "../src/paper-trading.ts";
+import { calculatePaperBuyExecution, calculatePaperSellExecution, calculatePositionPnl } from "../src/trading/paper-math.ts";
+import { LiveSwapService } from "../src/trading/live-swap-service.ts";
+import { decimalToBaseUnits } from "../../web/src/lib/token-amount.ts";
 import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
 import { GeckoTerminalClient } from "../src/discovery/geckoterminal.ts";
 import { DexScreenerClient } from "../src/discovery/dexscreener.ts";
+import { getPumpPortalEventId, PumpPortalStream } from "../src/pumpportal.ts";
 import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "../src/discovery/pumpportal-market.ts";
+import { rankDiscoveryPairs, scoreDiscoveryPair } from "../src/discovery/ranking.ts";
+import { assessNarrativeEvidence, matchNarrativeAlias } from "../src/discovery/narrative-research.ts";
 import { serializeEvidencePayload } from "../src/intelligence/evidence-ledger.ts";
 import { buildPnlCardSvg } from "../../web/src/lib/pnl-card.ts";
 import { filterTransactionsForWallet } from "../../web/src/lib/wallet-scope.ts";
@@ -52,6 +58,33 @@ test("SOL/USD conversion falls back to a public spot quote when DEX pair data is
   }
 });
 
+test("narrative research requires exact token alias matches and does not reward ticker collisions", () => {
+  const candidate = { mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", name: "Pepe Solana", symbol: "PEPE" };
+  assert.equal(matchNarrativeAlias("PEPE is trending on Solana", candidate), true);
+  assert.equal(matchNarrativeAlias("Pepper farming is trending on Solana", candidate), false);
+  assert.equal(matchNarrativeAlias("A random meme token is trending", candidate), false);
+});
+
+test("narrative research preserves unknown when public evidence is absent", () => {
+  const candidate = { mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", name: "Pepe Solana", symbol: "PEPE" };
+  const result = assessNarrativeEvidence(candidate, []);
+  assert.equal(result.score, null);
+  assert.equal(result.momentum, "insufficient_data");
+  assert.match(result.thesis, /unknown/i);
+});
+
+test("narrative research uses source breadth and recent engagement as bounded signals", () => {
+  const candidate = { mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr", name: "Pepe Solana", symbol: "PEPE" };
+  const evidence = [
+    { source: "google_news", sourceId: "news-1", url: "https://news.example/1", title: "PEPE", text: "PEPE meme trend community growing", observedAt: new Date().toISOString(), engagement: 0 },
+    { source: "reddit_search", sourceId: "reddit-1", url: "https://reddit.com/r/solana/1", title: "PEPE", text: "PEPE meme trend community growing", observedAt: new Date().toISOString(), engagement: 80 },
+  ];
+  const result = assessNarrativeEvidence(candidate, evidence);
+  assert.ok(result.score > 0);
+  assert.equal(result.momentum, "emerging");
+  assert.equal(result.confidence, "low");
+});
+
 test("PumpPortal source evidence stays idempotent when SOL/USD conversion changes", () => {
   const event = {
     mint: "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr",
@@ -91,6 +124,114 @@ test("DEX Screener opens a short circuit after HTTP 429 instead of retrying ever
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("DEX Screener exposes provider failures to the scanner instead of silently returning empty data", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ message: "rate limited" }), {
+    status: 429,
+    headers: { "content-type": "application/json" },
+  });
+  try {
+    const client = new DexScreenerClient({});
+    assert.deepEqual(await client.getLatestProfiles(), []);
+    assert.deepEqual(await client.getPairsForMints(["So11111111111111111111111111111111111111112"]), []);
+    assert.ok(client.getErrors().some(message => message.includes("HTTP 429")));
+    assert.ok(client.getErrors().some(message => message.includes("circuit")));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("PumpPortal launch discovery uses an indexed time range and bounds event reads", async () => {
+  let sql = "";
+  let params = [];
+  const db = {
+    prepare(value) {
+      sql = value;
+      return {
+        bind(...values) {
+          params = values;
+          return {
+            all: async () => ({
+              results: [
+                { mint: "mint-a" },
+                { mint: "mint-a" },
+                { mint: "mint-b" },
+              ],
+            }),
+          };
+        },
+      };
+    },
+  };
+  const mints = await PumpFunDiscovery.getRecentPumpPortalLaunches(db, 100);
+  assert.deepEqual(mints, ["mint-a", "mint-b"]);
+  assert.match(sql, /observed_at >= \?/);
+  assert.match(sql, /NOT EXISTS \(SELECT 1 FROM tokens/);
+  assert.doesNotMatch(sql, /julianday\(/i);
+  assert.equal(params[1], 2000);
+});
+
+test("PumpPortal launch discovery does not hide event-store failures", async () => {
+  const db = {
+    prepare() {
+      return {
+        bind() {
+          return {
+            all: async () => { throw new Error("D1 read unavailable"); },
+          };
+        },
+      };
+    },
+  };
+  await assert.rejects(
+    () => PumpFunDiscovery.getRecentPumpPortalLaunches(db, 100),
+    /D1 read unavailable/,
+  );
+});
+
+test("PumpPortal stream persists raw events and defers token writes to the bounded scanner", async () => {
+  const statements = [];
+  const state = {
+    storage: {
+      get: async () => ({ state: "connected", receivedEvents: 0 }),
+      put: async () => {},
+      setAlarm: async () => {},
+    },
+  };
+  const env = {
+    DB: {
+      prepare(sql) {
+        return {
+          bind(...params) {
+            return {
+              run: async () => { statements.push({ sql, params }); },
+            };
+          },
+        };
+      },
+    },
+  };
+  const stream = new PumpPortalStream(state, env);
+  await stream.handleMessage(JSON.stringify({
+    mint: "So11111111111111111111111111111111111111112",
+    txType: "create",
+    name: "Test Token",
+    symbol: "TEST",
+  }));
+  assert.equal(statements.length, 1);
+  assert.match(statements[0].sql, /INSERT OR IGNORE INTO pumpportal_events/);
+  assert.doesNotMatch(statements[0].sql, /INSERT INTO tokens/);
+});
+
+test("PumpPortal event IDs deduplicate repeated events when transaction IDs are missing", () => {
+  const first = getPumpPortalEventId({ mint: "So11111111111111111111111111111111111111112", txType: "create" });
+  const repeated = getPumpPortalEventId({ mint: "So11111111111111111111111111111111111111112", txType: "create" });
+  const migrated = getPumpPortalEventId({ mint: "So11111111111111111111111111111111111111112", txType: "migration" });
+  assert.equal(first, repeated);
+  assert.notEqual(first, migrated);
+  assert.equal(getPumpPortalEventId({ mint: "So11111111111111111111111111111111111111112", signature: "tx-signature" }), "tx-signature");
 });
 
 test("PumpFunDiscovery accurately classifies launchpads", () => {
@@ -468,6 +609,42 @@ test("SPL balance reconciliation ignores malformed rows and unchanged balances",
 });
 
 
+test("Solana RPC reports fallback network failures when both endpoints are unavailable", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error("network unavailable"); };
+  try {
+    const rpc = new SolanaRpcClient({
+      SOLANA_RPC_URL: "https://rpc.primary.invalid",
+      SOLANA_RPC_FALLBACK_URL: "https://rpc.fallback.invalid",
+    });
+    const result = await rpc.rpcCallRaw("getHealth", []);
+    assert.equal(result.status, 0);
+    assert.ok(rpc.getErrors().some(message => message.includes("fallback endpoint") && message.includes("network unavailable")));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Solana RPC exposes JSON-RPC errors returned with HTTP 200", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    error: { code: -32602, message: "Invalid params" },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const rpc = new SolanaRpcClient({
+      SOLANA_RPC_URL: "https://rpc.primary.invalid",
+      SOLANA_RPC_FALLBACK_URL: "https://rpc.fallback.invalid",
+    });
+    const result = await rpc.rpcCallRaw("getTransaction", []);
+    assert.ok(result.error);
+    assert.ok(rpc.getErrors().some(message => message.includes("Invalid params")));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Solana RPC signature history paginates with a continuation cursor and explicit completeness", async () => {
   const originalFetch = globalThis.fetch;
   const cursors = [];
@@ -665,4 +842,188 @@ test("PnL card SVG contains a shareable result with entry, exit, hold time and m
   assert.match(svg, /1h 30m/);
   assert.match(svg, /7GCihgDB8fe6/);
   assert.match(svg, /pnl-test1234/);
+});
+
+
+test("discovery ranking keeps arbitrary low market caps eligible and does not treat missing data as zero", () => {
+  const now = Date.now();
+  const lowCap = {
+    chainId: "solana",
+    baseToken: { address: "low-mint" },
+    pairCreatedAt: now - 5 * 60_000,
+    marketCap: 1_200,
+    liquidity: { usd: 900 },
+    volume: { h1: 1_100 },
+    txns: { h1: { buys: 18, sells: 4 } },
+    priceChange: { h1: 12 },
+  };
+  const higherCap = {
+    chainId: "solana",
+    baseToken: { address: "high-mint" },
+    pairCreatedAt: now - 48 * 60 * 60_000,
+    marketCap: 250_000,
+    liquidity: { usd: 15_000 },
+    volume: { h1: 500 },
+    txns: { h1: { buys: 2, sells: 9 } },
+    priceChange: { h1: -8 },
+  };
+  const ranked = rankDiscoveryPairs([higherCap, lowCap], 10, now);
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].marketCap, 1_200);
+  const arbitraryLowCaps = [1_000, 1_200, 1_500, 2_000, 3_000, 5_000, 20_000]
+    .map(marketCap => ({ chainId: "solana", marketCap }));
+  assert.equal(rankDiscoveryPairs(arbitraryLowCaps, 10, now).length, arbitraryLowCaps.length);
+  assert.ok(ranked[0].discoveryRank.score > ranked[1].discoveryRank.score);
+  assert.ok(ranked[0].discoveryRank.coverage > 0);
+  assert.equal(scoreDiscoveryPair(lowCap, now, 4).factors.sourceConvergence, 100);
+  assert.equal(scoreDiscoveryPair(lowCap, now, 4, 82).factors.narrativePotential, 82);
+  assert.equal(scoreDiscoveryPair(lowCap, now).factors.narrativePotential, null);
+  const narrativeRanked = rankDiscoveryPairs([lowCap, higherCap], 10, now, new Map(), new Map([["low-mint", 95]]));
+  assert.equal(narrativeRanked[0].baseToken.address, lowCap.baseToken.address);
+
+  const unknown = scoreDiscoveryPair({ chainId: "solana" }, now);
+  assert.equal(unknown.factors.earlyMarketCap, null);
+  assert.equal(unknown.factors.launchFreshness, null);
+  assert.equal(unknown.coverage, 0);
+});
+
+
+test("Paper buy execution reconciles token quantity, fees and slippage exactly", () => {
+  const buy = calculatePaperBuyExecution({
+    notionalUsd: 100,
+    referencePriceUsd: 2,
+    liquidityUsd: 1_000_000,
+    slippageBps: 50,
+    feeBps: 10,
+  });
+  assert.equal(buy.feeUsd, 0.1);
+  assert.ok(buy.fillPriceUsd > buy.referencePriceUsd);
+  assert.ok(Math.abs(buy.quantity * buy.fillPriceUsd + buy.feeUsd - buy.notionalUsd) < 1e-10);
+  assert.ok(buy.slippageBps >= 50);
+});
+
+test("Paper partial exits allocate cost basis once and full close sells every remaining token", () => {
+  const initialQuantity = 50;
+  const initialCostBasis = 100;
+  const first = calculatePaperSellExecution({
+    quantity: initialQuantity, entryValueUsd: initialCostBasis,
+    referencePriceUsd: 2.5, liquidityUsd: 1_000_000,
+    slippageBps: 50, feeBps: 10, portion: 0.25,
+  });
+  assert.equal(first.soldQuantity, 12.5);
+  assert.equal(first.remainingQuantity, 37.5);
+  assert.equal(first.allocatedCostBasisUsd, 25);
+  assert.ok(first.netProceedsUsd < first.grossProceedsUsd);
+  assert.equal(first.realizedPnlUsd, first.netProceedsUsd - 25);
+
+  const second = calculatePaperSellExecution({
+    quantity: first.remainingQuantity, entryValueUsd: initialCostBasis - first.allocatedCostBasisUsd,
+    referencePriceUsd: 2.25, liquidityUsd: 1_000_000,
+    slippageBps: 50, feeBps: 10, portion: 0.5,
+  });
+  const final = calculatePaperSellExecution({
+    quantity: second.remainingQuantity,
+    entryValueUsd: initialCostBasis - first.allocatedCostBasisUsd - second.allocatedCostBasisUsd,
+    referencePriceUsd: 2, liquidityUsd: 1_000_000,
+    slippageBps: 50, feeBps: 10, portion: 1,
+  });
+  assert.equal(final.isFullExit, true);
+  assert.equal(final.remainingQuantity, 0);
+  assert.ok(Math.abs(first.soldQuantity + second.soldQuantity + final.soldQuantity - initialQuantity) < 1e-10);
+  assert.ok(Math.abs(first.allocatedCostBasisUsd + second.allocatedCostBasisUsd + final.allocatedCostBasisUsd - initialCostBasis) < 1e-10);
+});
+
+test("Paper sell rejects invalid portions and never silently rounds a partial exit into a full close", () => {
+  const base = { quantity: 10, entryValueUsd: 20, referencePriceUsd: 3, liquidityUsd: 100_000, slippageBps: 50, feeBps: 10 };
+  assert.throws(() => calculatePaperSellExecution({ ...base, portion: 0 }), /Sell portion/);
+  assert.throws(() => calculatePaperSellExecution({ ...base, portion: 1.01 }), /Sell portion/);
+  const partial = calculatePaperSellExecution({ ...base, portion: 0.999 });
+  assert.equal(partial.isFullExit, false);
+  assert.ok(partial.remainingQuantity > 0);
+});
+
+test("Position PnL is reproducible and refuses stale or missing marks", () => {
+  const fresh = calculatePositionPnl({
+    remainingQuantity: 40, remainingCostBasisUsd: 80, initialCostBasisUsd: 100,
+    realizedPnlUsd: 10, currentPriceUsd: 2.5, priceStatus: "fresh",
+  });
+  assert.equal(fresh.currentValueUsd, 100);
+  assert.equal(fresh.unrealizedPnlUsd, 20);
+  assert.equal(fresh.totalPnlUsd, 30);
+  assert.equal(fresh.roiPct, 30);
+  for (const priceStatus of ["stale", "unknown"]) {
+    const unavailable = calculatePositionPnl({
+      remainingQuantity: 40, remainingCostBasisUsd: 80, initialCostBasisUsd: 100,
+      realizedPnlUsd: 10, currentPriceUsd: 2.5, priceStatus,
+    });
+    assert.equal(unavailable.currentValueUsd, null);
+    assert.equal(unavailable.unrealizedPnlUsd, null);
+    assert.equal(unavailable.totalPnlUsd, null);
+  }
+});
+
+
+test("Swap decimal amounts convert to exact SPL base units without float rounding", () => {
+  assert.equal(decimalToBaseUnits("0.1", 9), "100000000");
+  assert.equal(decimalToBaseUnits("0.000000001", 9), "1");
+  assert.equal(decimalToBaseUnits("12.3400", 6), "12340000");
+  assert.throws(() => decimalToBaseUnits("0.0000000001", 9), /decimal places/);
+  assert.throws(() => decimalToBaseUnits("0", 9), /greater than zero/);
+  assert.throws(() => decimalToBaseUnits("1e-3", 9), /positive decimal/);
+});
+
+test("Live swap quote rejects invalid slippage before contacting Jupiter", async () => {
+  const originalFetch = globalThis.fetch;
+  let called = false;
+  globalThis.fetch = async () => { called = true; throw new Error("network should not be called"); };
+  try {
+    await assert.rejects(
+      LiveSwapService.getQuote("So11111111111111111111111111111111111111112", "11111111111111111111111111111111", "1000000", 101),
+      /slippage must be between 1 and 100/,
+    );
+    assert.equal(called, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Live swap preflight simulation reports success and compute units", async () => {
+  const originalFetch = globalThis.fetch;
+  let payload;
+  globalThis.fetch = async (_input, init) => {
+    payload = JSON.parse(init.body);
+    return new Response(JSON.stringify({
+      jsonrpc: "2.0",
+      result: { value: { err: null, logs: ["Program success"], unitsConsumed: 180_000 } },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const result = await LiveSwapService.simulateSwapTransaction(
+      { SOLANA_RPC_URL: "https://rpc.example" },
+      "A".repeat(160),
+    );
+    assert.equal(payload.method, "simulateTransaction");
+    assert.equal(payload.params[1].sigVerify, false);
+    assert.equal(result.ok, true);
+    assert.equal(result.unitsConsumed, 180_000);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Live swap preflight simulation blocks transactions rejected by Solana RPC", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    result: { value: { err: { InstructionError: [0, "Custom"] }, logs: ["Program failed"], unitsConsumed: 10_000 } },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const result = await LiveSwapService.simulateSwapTransaction(
+      { SOLANA_RPC_URL: "https://rpc.example" },
+      "A".repeat(160),
+    );
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.error, { InstructionError: [0, "Custom"] });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

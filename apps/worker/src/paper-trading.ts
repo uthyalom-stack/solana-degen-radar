@@ -1,6 +1,7 @@
 import type { Env } from "./types.ts";
 import type { PaperPortfolio, PaperPosition, PaperTrade } from "@radar/shared";
 import { normalizeSessionId } from "./lib/session.ts";
+import { calculatePaperBuyExecution, calculatePaperSellExecution } from "./trading/paper-math.ts";
 
 const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
@@ -100,12 +101,12 @@ export class PaperTradingEngine {
     const { normalized, portfolioId, row, session } = await this.ensureSession(db, env, sessionId);
     if (!row) throw new Error("Paper session could not be created");
 
-    const [positionsResult, tradesResult] = await Promise.all([
+    const [positionsResult, tradesResult, tradeCountResult] = await Promise.all([
       db
         .prepare(
           `SELECT p.*, t.symbol, t.name, s.price_usd, s.observed_at as price_observed_at
            FROM paper_positions p
-           JOIN tokens t ON t.mint = p.mint
+           LEFT JOIN tokens t ON t.mint = p.mint
            LEFT JOIN token_snapshots s ON s.id = (
              SELECT id FROM token_snapshots x WHERE x.mint = p.mint ORDER BY observed_at DESC LIMIT 1
            )
@@ -120,10 +121,11 @@ export class PaperTradingEngine {
            FROM paper_trades pt
            LEFT JOIN tokens t ON t.mint = pt.mint
            WHERE pt.portfolio_id = ?
-           ORDER BY pt.executed_at DESC LIMIT 100`
+           ORDER BY pt.executed_at DESC LIMIT 500`
         )
         .bind(portfolioId)
         .all<any>(),
+      db.prepare("SELECT COUNT(*) AS total FROM paper_trades WHERE portfolio_id = ?").bind(portfolioId).first<any>(),
     ]);
 
     const positions: PaperPosition[] = [];
@@ -172,9 +174,11 @@ export class PaperTradingEngine {
         exit_price_usd: p.exit_price_usd,
         realized_pnl_usd: p.realized_pnl_usd,
         current_price_usd: currentPrice ?? undefined,
-        unrealized_pnl_usd: unrealizedPnl,
-        unrealized_pnl_pct: Number(unrealizedPnlPct.toFixed(2)),
-        price_updated_at: p.price_observed_at || p.opened_at,
+        current_value_usd: priceStatus === "fresh" ? currentValue : null,
+        unrealized_pnl_usd: priceStatus === "fresh" ? unrealizedPnl : null,
+        unrealized_pnl_pct: priceStatus === "fresh" ? Number(unrealizedPnlPct.toFixed(2)) : null,
+        total_pnl_usd: priceStatus === "fresh" ? Number(p.realized_pnl_usd || 0) + unrealizedPnl : null,
+        price_updated_at: p.price_observed_at || undefined,
         price_status: priceStatus,
         is_stale_price: priceStatus !== "fresh",
       });
@@ -197,7 +201,7 @@ export class PaperTradingEngine {
     }));
 
     // Aggregate realized P/L across ALL positions (both closed and open with partial exits)
-    const positionsWithRealized = positions.filter(p => (p.realized_pnl_usd || 0) !== 0);
+    const positionsWithRealized = positions.filter(p => p.status === "closed" && (p.realized_pnl_usd || 0) !== 0);
     const winningTrades = positionsWithRealized.filter(p => (p.realized_pnl_usd || 0) > 0).length;
     const losingTrades = positionsWithRealized.filter(p => (p.realized_pnl_usd || 0) < 0).length;
     const realizedPnlUsd = positions.reduce((acc, curr) => acc + (curr.realized_pnl_usd || 0), 0);
@@ -205,7 +209,7 @@ export class PaperTradingEngine {
       ? Number(((winningTrades / positionsWithRealized.length) * 100).toFixed(1))
       : 0;
 
-    const totalEquityUsd = Number((row.cash_balance + openPositionsValue).toFixed(4));
+    const totalEquityUsd = Number((row.cash_balance + openPositionsValue).toFixed(8));
 
     return {
       id: row.id,
@@ -214,10 +218,10 @@ export class PaperTradingEngine {
       starting_balance: row.starting_balance,
       cash_balance: row.cash_balance,
       total_equity_usd: totalEquityUsd,
-      unrealized_pnl_usd: Number(unrealizedPnlUsd.toFixed(4)),
-      realized_pnl_usd: Number(realizedPnlUsd.toFixed(4)),
+      unrealized_pnl_usd: Number(unrealizedPnlUsd.toFixed(8)),
+      realized_pnl_usd: Number(realizedPnlUsd.toFixed(8)),
       win_rate_pct: winRatePct,
-      total_trades: trades.length,
+      total_trades: Number(tradeCountResult?.total || 0),
       winning_trades: winningTrades,
       losing_trades: losingTrades,
       created_at: row.created_at,
@@ -226,6 +230,7 @@ export class PaperTradingEngine {
       session: session
         ? { id: normalized, name: session.name, status: session.status, startingBalance: Number(session.starting_balance) }
         : { id: normalized, name: normalized, status: "active", startingBalance: Number(row.starting_balance) },
+      equity_status: stalePricePositions + unknownPricePositions > 0 ? "partial" : "complete",
       data_quality: {
         stalePricePositions,
         unknownPricePositions,
@@ -327,7 +332,7 @@ export class PaperTradingEngine {
     if (!observedAt) throw new Error(`No market observation is available to simulate ${action}`);
     const ageMinutes = (Date.now() - Date.parse(observedAt)) / 60_000;
     const maxAge = this.maxPriceAgeMinutes(env);
-    if (!Number.isFinite(ageMinutes)) throw new Error(`Market observation timestamp is invalid; ${action} blocked`);
+    if (!Number.isFinite(ageMinutes) || ageMinutes < 0) throw new Error(`Market observation timestamp is invalid or in the future; ${action} blocked`);
     if (ageMinutes > maxAge) {
       throw new Error(`Latest market observation is ${ageMinutes.toFixed(0)} minutes old (maximum ${maxAge}); ${action} blocked until a fresh scan is available`);
     }
@@ -382,12 +387,17 @@ export class PaperTradingEngine {
     }
     const price = latest.price;
 
-    const feeRate = this.feeRate(env);
-    const feeUsd = usdAmount * feeRate;
-    const estimatedImpactBps = Math.ceil(Math.sqrt(usdAmount / latest.liquidityUsd) * 10_000);
-    const effectiveSlippage = Math.max(10, Math.min(5_000, Math.max(0, slippageBps) + estimatedImpactBps));
-    const simulatedFill = price * (1 + effectiveSlippage / 10000);
-    const quantity = (usdAmount - feeUsd) / simulatedFill;
+    const execution = calculatePaperBuyExecution({
+      notionalUsd: usdAmount,
+      referencePriceUsd: price,
+      liquidityUsd: latest.liquidityUsd,
+      slippageBps,
+      feeBps: this.feeRate(env) * 10_000,
+    });
+    const feeUsd = execution.feeUsd;
+    const effectiveSlippage = execution.slippageBps;
+    const simulatedFill = execution.fillPriceUsd;
+    const quantity = execution.quantity;
 
     const positionId = id();
     const operationId = id();
@@ -408,8 +418,8 @@ export class PaperTradingEngine {
          WHERE EXISTS (SELECT 1 FROM paper_portfolios WHERE id = ? AND last_operation_id = ?)`
       ).bind(id(), portfolio.id, normalizedSession, positionId, triggerSignal || null, operationId, mint, tradeTime, price, simulatedFill, quantity, usdAmount, feeUsd, effectiveSlippage, portfolio.id, operationId),
       db.prepare(
-        "UPDATE paper_sessions SET cash_balance=cash_balance-?, updated_at=? WHERE id=? AND cash_balance>=?",
-      ).bind(usdAmount, tradeTime, normalizedSession, usdAmount),
+        "UPDATE paper_sessions SET cash_balance=cash_balance-?, updated_at=? WHERE id=? AND cash_balance>=? AND EXISTS (SELECT 1 FROM paper_portfolios WHERE id=? AND last_operation_id=?)",
+      ).bind(usdAmount, tradeTime, normalizedSession, usdAmount, portfolio.id, operationId),
     ]);
 
     if (!results[0]?.meta.changes) {
@@ -467,33 +477,38 @@ export class PaperTradingEngine {
     }
     const price = latest.price;
 
-    // Calculate sell quantity based on portion before estimating price impact.
-    const sellPortion = Math.max(0.01, Math.min(1.0, portion));
-    const sellQuantity = position.quantity * sellPortion;
-    const estimatedImpactBps = Math.ceil(Math.sqrt((sellQuantity * price) / latest.liquidityUsd) * 10_000);
-    const effectiveSlippage = Math.max(10, Math.min(5_000, Math.max(0, slippageBps) + estimatedImpactBps));
-    const simulatedFill = price * (1 - effectiveSlippage / 10000);
-    const remainingQuantity = position.quantity - sellQuantity;
-    const proportionalEntryValue = position.entry_value_usd * sellPortion;
-
-    const grossProceeds = sellQuantity * simulatedFill;
-    const feeUsd = grossProceeds * this.feeRate(env);
-    const netProceeds = grossProceeds - feeUsd;
-    const realizedPnl = netProceeds - proportionalEntryValue;
+    const execution = calculatePaperSellExecution({
+      quantity: Number(position.quantity),
+      entryValueUsd: Number(position.entry_value_usd),
+      referencePriceUsd: price,
+      liquidityUsd: latest.liquidityUsd,
+      slippageBps,
+      feeBps: this.feeRate(env) * 10_000,
+      portion,
+    });
+    const sellQuantity = execution.soldQuantity;
+    const remainingQuantity = execution.remainingQuantity;
+    const proportionalEntryValue = execution.allocatedCostBasisUsd;
+    const grossProceeds = execution.grossProceedsUsd;
+    const feeUsd = execution.feeUsd;
+    const netProceeds = execution.netProceedsUsd;
+    const realizedPnl = execution.realizedPnlUsd;
+    const effectiveSlippage = execution.slippageBps;
+    const simulatedFill = execution.fillPriceUsd;
+    const isFullExit = execution.isFullExit;
 
     const operationId = id();
     const tradeTime = now();
-    const isFullExit = sellPortion >= 0.9999 || remainingQuantity <= 0.000001;
 
     let positionUpdateQuery;
     if (isFullExit) {
       positionUpdateQuery = db.prepare(
-        "UPDATE paper_positions SET status = 'closed', closed_at = ?, exit_price_usd = ?, realized_pnl_usd = COALESCE(realized_pnl_usd, 0) + ?, quantity = 0, close_operation_id = ? WHERE id = ? AND portfolio_id = ? AND status = 'open'"
-      ).bind(tradeTime, simulatedFill, realizedPnl, operationId, positionId, portfolio.id);
+        "UPDATE paper_positions SET status = 'closed', closed_at = ?, exit_price_usd = ?, realized_pnl_usd = COALESCE(realized_pnl_usd, 0) + ?, fees_usd = fees_usd + ?, quantity = 0, entry_value_usd = 0, close_operation_id = ? WHERE id = ? AND portfolio_id = ? AND status = 'open'"
+      ).bind(tradeTime, simulatedFill, realizedPnl, feeUsd, operationId, positionId, portfolio.id);
     } else {
       positionUpdateQuery = db.prepare(
-        "UPDATE paper_positions SET quantity = ?, entry_value_usd = entry_value_usd - ?, fees_usd = MAX(0, fees_usd * ?), realized_pnl_usd = COALESCE(realized_pnl_usd, 0) + ?, close_operation_id = ? WHERE id = ? AND portfolio_id = ? AND status = 'open'"
-      ).bind(remainingQuantity, proportionalEntryValue, 1 - sellPortion, realizedPnl, operationId, positionId, portfolio.id);
+        "UPDATE paper_positions SET quantity = ?, entry_value_usd = MAX(0, entry_value_usd - ?), fees_usd = fees_usd + ?, realized_pnl_usd = COALESCE(realized_pnl_usd, 0) + ?, close_operation_id = ? WHERE id = ? AND portfolio_id = ? AND status = 'open'"
+      ).bind(remainingQuantity, proportionalEntryValue, feeUsd, realizedPnl, operationId, positionId, portfolio.id);
     }
 
     const results = await db.batch([
@@ -508,8 +523,8 @@ export class PaperTradingEngine {
          WHERE EXISTS (SELECT 1 FROM paper_positions WHERE id = ? AND close_operation_id = ?)`
       ).bind(id(), portfolio.id, normalizedSession, positionId, operationId, position.mint, tradeTime, price, simulatedFill, sellQuantity, grossProceeds, feeUsd, effectiveSlippage, positionId, operationId),
       db.prepare(
-        "UPDATE paper_sessions SET cash_balance=cash_balance+?, updated_at=? WHERE id=?",
-      ).bind(netProceeds, tradeTime, normalizedSession),
+        "UPDATE paper_sessions SET cash_balance=cash_balance+?, updated_at=? WHERE id=? AND EXISTS (SELECT 1 FROM paper_positions WHERE id=? AND close_operation_id=?)",
+      ).bind(netProceeds, tradeTime, normalizedSession, positionId, operationId),
     ]);
 
     if (!results[0]?.meta.changes) {

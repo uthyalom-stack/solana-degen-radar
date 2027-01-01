@@ -4,6 +4,12 @@ import { useEffect, useState, use } from "react";
 import Link from "next/link";
 import { buildPnlCardSvg } from "../../../lib/pnl-card";
 
+function tokenFallbackImageDataUrl(value: string): string {
+  const label = value.slice(0, 2).toUpperCase().replace(/[&<>"]/g, "");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" rx="48" fill="#24364c"/><text x="48" y="58" text-anchor="middle" fill="#fff" font-family="Arial,sans-serif" font-size="32" font-weight="700">${label}</text></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
 interface PnlCard {
   id: string;
   card_type: string;
@@ -22,7 +28,8 @@ interface PnlCard {
   tx_signature?: string;
   is_public: number;
   created_at: string;
-  details?: { openedAt?: string; closedAt?: string; durationSeconds?: number; feesUsd?: number; quantity?: number; exitTxSignature?: string | null; positionStatus?: "open" | "closed"; currentPriceUsd?: number; currentValueUsd?: number; marketCapUsd?: number; currentObservedAt?: string; totalPnlUsd?: number } | null;
+  details?: { openedAt?: string; closedAt?: string; durationSeconds?: number; feesUsd?: number; quantity?: number; exitTxSignature?: string | null; positionStatus?: "open" | "closed"; currentPriceUsd?: number; currentValueUsd?: number; marketCapUsd?: number; currentObservedAt?: string; totalPnlUsd?: number; imageUrl?: string } | null;
+  verification?: { status: "verified" | "mismatch" | "unverified"; source?: string; sourcePositionId?: string; tradeCount?: number; ledgerDigest?: string; verifiedAt?: string; reason?: string; ledger?: Array<{id:string;side:string;executedAt:string;priceUsd:number;quantity:number;notionalUsd:number;feesUsd:number}> };
   portfolioSummary?: any;
 }
 
@@ -124,7 +131,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: "#4ade80" }} />
             <strong style={{ letterSpacing: "0.05em", color: "#60a5fa" }}>SOLANA DEGEN RADAR</strong>
-            <span style={{ fontSize: 11, background: "#1e293b", padding: "2px 6px", borderRadius: 4 }}>VERIFIED RECORD</span>
+            <span style={{ fontSize: 11, background: "#1e293b", padding: "2px 6px", borderRadius: 4, color: card.verification?.status === "verified" ? "#86efac" : "#fbbf24" }}>{card.verification?.status === "verified" ? "LEDGER VERIFIED" : "VERIFICATION INCOMPLETE"}</span>
           </div>
           <Link href="/" style={{ color: "#8b99ac", textDecoration: "none", fontSize: 12 }}>
             Open Terminal ↗
@@ -132,13 +139,12 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
         </div>
 
         <div style={{ borderRadius: 16, padding: 24, background: "linear-gradient(135deg, #0d1522 0%, #060b13 100%)", border: "1px solid #223249" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: 22 }}>
-                {card.symbol || card.name || "Portfolio Performance"}
-              </h2>
-              <div style={{ color: "#8b99ac", fontSize: 12, fontFamily: "monospace", marginTop: 4 }}>
-                Record ID: {card.id}
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
+            <div style={{display:"flex",alignItems:"center",gap:12,minWidth:0}}>
+              {card.details?.imageUrl ? <img src={card.details.imageUrl} alt="" width={52} height={52} referrerPolicy="no-referrer" style={{width:52,height:52,objectFit:"cover",borderRadius:"50%",background:"#1e293b",flexShrink:0}} onError={event => { event.currentTarget.onerror = null; event.currentTarget.src = tokenFallbackImageDataUrl(card.symbol || "T"); }} /> : <div aria-hidden="true" style={{width:52,height:52,borderRadius:"50%",display:"grid",placeItems:"center",background:"#24364c",fontWeight:800,flexShrink:0}}>{(card.symbol || "T").slice(0,2)}</div>}
+              <div style={{minWidth:0}}>
+                <h2 style={{ margin: 0, fontSize: 22 }}>{card.symbol || card.name || "Portfolio Performance"}</h2>
+                <div style={{ color: "#8b99ac", fontSize: 12, fontFamily: "monospace", marginTop: 4 }}>Record ID: {card.id}</div>
               </div>
             </div>
             <span
@@ -168,14 +174,14 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
               {isOpen ? "Current Position Return" : "Realized Trade Return"}
             </div>
             <div style={{ fontSize: 44, fontWeight: 900, color: isPositive ? "#4ade80" : "#f87171", margin: "6px 0" }}>
-              {isPositive ? "+" : ""}{card.roi_pct.toFixed(2)}%
+              {isPositive ? "+" : ""}{Number(card.roi_pct || 0).toFixed(2)}%
             </div>
             <div style={{ fontSize: 16, fontWeight: 700, color: isPositive ? "#86efac" : "#fca5a5" }}>
               {totalPnlUsd >= 0 ? "+" : "−"}${Math.abs(totalPnlUsd).toFixed(2)} USD
             </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 10, fontSize: 13, marginBottom: 16 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10, fontSize: 13, marginBottom: 16 }}>
             {card.buy_price_usd != null && (
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
                 <span style={{ color: "#8b99ac", fontSize: 11 }}>Buy Price</span>
@@ -200,6 +206,14 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
                 <div style={{ fontWeight: 700 }}>{Number(card.quantity).toLocaleString("en-US", { maximumFractionDigits: 4 })}</div>
               </div>
             )}
+            <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+              <span style={{ color: "#8b99ac", fontSize: 11 }}>Realized P&amp;L</span>
+              <div style={{ fontWeight: 700 }}>{Number(card.realized_pnl_usd || 0) >= 0 ? "+" : "−"}${Math.abs(Number(card.realized_pnl_usd || 0)).toFixed(8)}</div>
+            </div>
+            <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+              <span style={{ color: "#8b99ac", fontSize: 11 }}>Unrealized P&amp;L</span>
+              <div style={{ fontWeight: 700 }}>{Number(card.unrealized_pnl_usd || 0) >= 0 ? "+" : "−"}${Math.abs(Number(card.unrealized_pnl_usd || 0)).toFixed(8)}</div>
+            </div>
             {card.details?.openedAt && (
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
                 <span style={{ color: "#8b99ac", fontSize: 11 }}>Entry Time</span>
@@ -224,7 +238,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
                 <div style={{ fontWeight: 700 }}>${Number(card.details.currentValueUsd).toFixed(2)}</div>
               </div>
             )}
-            {isOpen && card.details?.marketCapUsd != null && (
+            {card.details?.marketCapUsd != null && (
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
                 <span style={{ color: "#8b99ac", fontSize: 11 }}>Current Market Cap</span>
                 <div style={{ fontWeight: 700 }}>${Number(card.details.marketCapUsd).toLocaleString("en-US", { maximumFractionDigits: 0 })}</div>
@@ -247,6 +261,14 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
               <div style={{ fontWeight: 700 }}>{new Date(card.created_at).toLocaleString()}</div>
             </div>
           </div>
+
+          {card.verification && (
+            <div style={{marginTop:14,padding:12,borderRadius:8,border:"1px solid rgba(255,255,255,.12)",background:"rgba(255,255,255,.03)"}}>
+              <strong style={{color:card.verification.status === "verified" ? "#86efac" : "#fbbf24"}}>Ledger verification: {card.verification.status.toUpperCase()}</strong>
+              <div style={{color:"#8b99ac",fontSize:12,marginTop:5}}>{card.verification.status === "verified" ? `${card.verification.tradeCount || 0} paper ledger entries matched the saved card digest.` : (card.verification.reason || "The original source ledger could not be independently matched.")}</div>
+              {card.verification.ledger?.length ? <div style={{overflowX:"auto",marginTop:10}}><table style={{width:"100%",fontSize:11,textAlign:"left"}}><thead><tr><th>Side</th><th>Time</th><th>Qty</th><th>Price</th><th>Fees</th></tr></thead><tbody>{card.verification.ledger.map(row => <tr key={row.id}><td>{row.side.toUpperCase()}</td><td>{new Date(row.executedAt).toLocaleString()}</td><td>{Number(row.quantity).toLocaleString()}</td><td>{formatPrice(row.priceUsd)}</td><td>${Number(row.feesUsd).toFixed(4)}</td></tr>)}</tbody></table></div> : null}
+            </div>
+          )}
 
           {card.tx_signature && (
             <div style={{ marginTop: 12, padding: "10px 12px", background: "rgba(59, 130, 246, 0.08)", borderRadius: 8, border: "1px solid rgba(59, 130, 246, 0.2)" }}>

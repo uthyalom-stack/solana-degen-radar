@@ -17,6 +17,8 @@ import { XAdapter } from "./adapters/x.ts";
 import { getProviderConfigurationStatus } from "./provider-configuration.ts";
 import { DexScreenerClient } from "./discovery/dexscreener.ts";
 import { buildPumpPortalSourceEvidence, derivePumpPortalMarketEstimate } from "./discovery/pumpportal-market.ts";
+import { rankDiscoveryPairs } from "./discovery/ranking.ts";
+import { researchTokenNarratives } from "./discovery/narrative-research.ts";
 import { GeckoTerminalClient, type GeckoPoolCandidate } from "./discovery/geckoterminal.ts";
 import { PumpFunDiscovery } from "./discovery/pumpfun.ts";
 import { RugCheckClient } from "./discovery/rugcheck.ts";
@@ -26,6 +28,7 @@ import { recordDiscoveryEvidence, runMultiSourceDiscovery } from "./discovery/mu
 import { runDirectPoolDiscovery } from "./discovery/pool-discovery.ts";
 import { collectPoolOhlcv } from "./discovery/market-history.ts";
 import { PaperTradingEngine } from "./paper-trading.ts";
+import { digestPaperPnlLedger, normalizePaperPnlLedger, verifyPaperPnlLedger } from "./pnl-verification.ts";
 import { WalletIntelligenceEngine } from "./intelligence/wallet-intel.ts";
 import { buildCreatorDossier, getFundingEdgesForWallet, recordCreatorAttribution, resolveAndRecordCreator, traceWalletFunding } from "./intelligence/creator-resolver.ts";
 import type { CreatorResolution } from "@radar/shared";
@@ -37,6 +40,7 @@ import { PerformanceService } from "./intelligence/performance-service.ts";
 import { EvidenceLedger } from "./intelligence/evidence-ledger.ts";
 import { HistoricalFeatureReconstructionService } from "./intelligence/historical-feature-reconstruction.ts";
 import { AiAnalystService } from "./intelligence/ai-analyst.ts";
+import { AiDecisionEngine } from "./intelligence/decision-engine.ts";
 import { KnowledgeBaseService } from "./intelligence/knowledge-base.ts";
 import { backfillWalletTransferHistory } from "./intelligence/wallet-backfill.ts";
 import { LiveSwapService } from "./trading/live-swap-service.ts";
@@ -167,21 +171,33 @@ async function runMarketScan(env: Env) {
   const errors: string[] = [];
 
   try {
-    const activeRun = await env.DB.prepare(
-      "SELECT id,started_at FROM scanner_runs WHERE job_name=? AND status='running' AND julianday(started_at)>=julianday('now','-10 minutes') ORDER BY id DESC LIMIT 1",
-    ).bind("market-discovery-solana").first<any>();
-    if (activeRun) {
-      return { status: "skipped", candidateCount: 0, saved: 0, errors: [], reason: "A recent market-discovery scan is still running." };
-    }
+    // Reserve the scan in one atomic statement. A SELECT followed by INSERT
+    // allowed two simultaneous manual/cron triggers to both pass the lock check.
     const runInsert = await env.DB.prepare(
-      "INSERT INTO scanner_runs (job_name,status,started_at,details_json) VALUES (?,?,?,?)",
-    ).bind("market-discovery-solana", "running", started, JSON.stringify({ phase: "started" })).run();
+      `INSERT INTO scanner_runs (job_name,status,started_at,details_json)
+       SELECT ?,?,?,?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM scanner_runs
+         WHERE job_name=? AND status='running'
+           AND started_at>=?
+       )`,
+    ).bind(
+      "market-discovery-solana", "running", started, JSON.stringify({ phase: "started" }),
+      "market-discovery-solana", new Date(Date.parse(started) - 10 * 60 * 1000).toISOString(),
+    ).run();
+    if (Number(runInsert.meta?.changes || 0) === 0) {
+      return { status: "skipped", candidateCount: 0, saved: 0, errors: [], reason: "A recent market-discovery scan is already running. Wait for it to finish before starting another." };
+    }
     runId = Number(runInsert.meta?.last_row_id) || null;
     const dexClient = new DexScreenerClient(env);
     const rpcClient = new SolanaRpcClient(env);
 
     // Discover mint initialization directly from Tokenkeg and Token-2022 program history.
-    const rawRpcMints = await rpcClient.discoverRecentMintInitializations(6).catch(() => []);
+    const rawRpcMints = await rpcClient.discoverRecentMintInitializations(6).catch(error => {
+      errors.push(`Solana RPC mint discovery failed: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    });
+    errors.push(...rpcClient.getErrors().filter(message => !errors.includes(message)));
     for (const item of rawRpcMints) {
       const observedAt = item.blockTime ? new Date(item.blockTime * 1000).toISOString() : now();
       await env.DB.prepare(
@@ -224,9 +240,15 @@ async function runMarketScan(env: Env) {
     const [profileMints, boostMints, launchMints, xSocialMints] = await Promise.all([
       dexClient.getLatestProfiles().catch(() => []),
       dexClient.getBoostedTokens().catch(() => []),
-      PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 100).catch(() => []),
+      PumpFunDiscovery.getRecentPumpPortalLaunches(env.DB, 100).catch(error => {
+        errors.push(`PumpPortal event-store query failed: ${error instanceof Error ? error.message : String(error)}`);
+        return [];
+      }),
       env.DB.prepare("SELECT mint FROM tokens WHERE source='x_social' ORDER BY first_seen_at DESC LIMIT 20")
-        .all<{ mint: string }>().then(result => (result.results || []).map(row => row.mint)).catch(() => []),
+        .all<{ mint: string }>().then(result => (result.results || []).map(row => row.mint)).catch(error => {
+          errors.push(`Social candidate query failed: ${error instanceof Error ? error.message : String(error)}`);
+          return [];
+        }),
     ]);
     // GeckoTerminal's free discovery endpoints are currently rate-limited; do not
     // let that optional provider block the core DEX Screener + PumpPortal scan.
@@ -242,16 +264,22 @@ async function runMarketScan(env: Env) {
     const candidates = Array.from(new Set([
       ...rawRpcMints.map(item => item.mint),
       ...launchMints.slice(0, 60),
-      ...profileMints.slice(0, 10),
-      ...boostMints.slice(0, 10),
+      ...profileMints.slice(0, 30),
+      ...boostMints.slice(0, 20),
       ...xSocialMints.slice(0, 10),
-    ])).slice(0, 100);
+    ])).slice(0, 120);
+    errors.push(...dexClient.getErrors().filter(message => !errors.includes(message)));
+
+    if (candidates.length === 0) {
+      errors.push("No token candidates were discovered from PumpPortal, DEX Screener, Solana RPC, or social observations during this scan.");
+    }
 
     if (candidates.length > 0) {
       const [pairs, solUsdPrice] = await Promise.all([
         dexClient.getPairsForMints(candidates),
         dexClient.getSolPriceUsd(),
       ]);
+      errors.push(...dexClient.getErrors().filter(message => !errors.includes(message)));
       const bestPairs = new Map<string, Pair>();
 
       for (const pair of pairs) {
@@ -291,21 +319,41 @@ async function runMarketScan(env: Env) {
       // Bound expensive per-token RPC/security work so scheduled discovery finishes
       // within its five-minute cadence. New PumpPortal launches are preserved by
       // the lightweight bonding-curve observation path below.
-      const sortedPairs = Array.from(bestPairs.values()).sort(
-        (a, b) => (num(b.liquidity?.usd) ?? 0) - (num(a.liquidity?.usd) ?? 0)
-      ).slice(0, 10);
+      // Pull previously observed source-type convergence in one bounded
+      // query so narrative/market corroboration contributes without N+1 reads.
+      const pairMints = Array.from(bestPairs.keys());
+      const sourceCounts = new Map<string, number>();
+      const narrativeScores = new Map<string, number>();
+      if (pairMints.length) {
+        const sourceRows = await env.DB.prepare(
+          `SELECT dc.mint,dc.source_count,na.viral_potential_score
+           FROM discovery_candidates dc
+           LEFT JOIN token_narrative_assessments na ON na.mint=dc.mint
+           WHERE dc.mint IN (${pairMints.map(() => "?").join(",")})`
+        ).bind(...pairMints).all<{ mint: string; source_count: number; viral_potential_score: number | null }>();
+        for (const row of sourceRows.results || []) {
+          sourceCounts.set(row.mint, Number(row.source_count) || 0);
+          if (row.viral_potential_score != null) narrativeScores.set(row.mint, Number(row.viral_potential_score));
+        }
+      }
+
+      // No market-cap floor: every positive reported value remains eligible.
+      // Narrative potential contributes only as an explainable, evidence-backed
+      // factor; it is not a probability and missing research reduces coverage.
+      const sortedPairs = rankDiscoveryPairs(Array.from(bestPairs.values()), 30, Date.now(), sourceCounts, narrativeScores);
       const dexObservedMints = new Set(sortedPairs.map(pair => pair.baseToken?.address).filter(Boolean));
 
       // Preserve Pump.fun launch candidates before a DEX indexer has created a
       // searchable pool. This reserve-ratio price is indicative only; virtual
       // reserves are not actual liquidity, so no-trade safeguards remain active.
-      const launchEventRows = launchMints.length
+      const launchMintsToPersist = launchMints.slice(0, 60);
+      const launchEventRows = launchMintsToPersist.length
         ? await env.DB.prepare(
             `SELECT mint,observed_at,raw_json FROM pumpportal_events
              WHERE mint IN (${launchMints.map(() => "?").join(",")})
-               AND lower(event_type) LIKE '%create%'
+               AND (lower(event_type) LIKE '%create%' OR lower(event_type) LIKE '%migration%')
              ORDER BY observed_at DESC`,
-          ).bind(...launchMints).all<any>()
+          ).bind(...launchMintsToPersist).all<any>()
         : { results: [] as any[] };
       const fallbackSeen = new Set<string>();
       for (const row of launchEventRows.results || []) {
@@ -316,7 +364,56 @@ async function runMarketScan(env: Env) {
         try { envelope = JSON.parse(String(row.raw_json || "{}")); } catch { envelope = {}; }
         const event = envelope?.raw || envelope;
         const estimate = derivePumpPortalMarketEstimate(event || {}, solUsdPrice);
-        if (estimate.marketCapSol == null || estimate.priceSol == null) continue;
+        // Materialize this launch candidate only when the bounded scanner takes
+        // it from the unprocessed PumpPortal queue. The raw event remains in
+        // pumpportal_events even when no safe market estimate is available.
+        await env.DB.prepare(
+          `INSERT INTO tokens (mint,name,symbol,first_seen_at,source,metadata_json,launchpad)
+           VALUES (?,?,?,?,?,?,?)
+           ON CONFLICT(mint) DO UPDATE SET
+             name=COALESCE(tokens.name,excluded.name),
+             symbol=COALESCE(tokens.symbol,excluded.symbol),
+             launchpad=COALESCE(tokens.launchpad,excluded.launchpad),
+             metadata_json=CASE WHEN tokens.metadata_json IS NULL OR tokens.metadata_json='{}' THEN excluded.metadata_json ELSE tokens.metadata_json END
+           WHERE (tokens.name IS NULL AND excluded.name IS NOT NULL)
+              OR (tokens.symbol IS NULL AND excluded.symbol IS NOT NULL)
+              OR (tokens.launchpad IS NULL AND excluded.launchpad IS NOT NULL)
+              OR tokens.metadata_json IS NULL OR tokens.metadata_json='{}'`,
+        ).bind(
+          mint,
+          typeof event?.name === "string" ? event.name.slice(0, 160) : null,
+          typeof event?.symbol === "string" ? event.symbol.slice(0, 40) : null,
+          row.observed_at,
+          "pumpportal",
+          String(row.raw_json || "{}"),
+          "pumpfun",
+        ).run();
+        if (estimate.marketCapSol == null || estimate.priceSol == null) {
+          // Keep the launch visible even when the provider has not supplied
+          // enough reserve data to calculate a market estimate. Missing is not
+          // a zero valuation and must not make the token disappear.
+          await recordDiscoveryEvidence(
+            env.DB,
+            mint,
+            "pumpportal",
+            typeof event?.signature === "string" ? event.signature : mint,
+            "bonding_curve_launch_observation",
+            "weak",
+            {
+              marketDataSource: "pumpportal_bonding_curve",
+              marketCapStatus: "missing",
+              priceStatus: "missing",
+              launchEventObservedAt: row.observed_at,
+              missingFields: [
+                ...(estimate.marketCapSol == null ? ["marketCapSol"] : []),
+                ...(estimate.priceSol == null ? ["priceSol"] : []),
+              ],
+            },
+            row.observed_at,
+          );
+          errors.push(`PumpPortal candidate ${mint} was retained, but no valid bonding-curve price estimate was available.`);
+          continue;
+        }
         const payload = {
           marketDataSource: "pumpportal_bonding_curve",
           source: "pumpportal_bonding_curve",
@@ -415,8 +512,8 @@ async function runMarketScan(env: Env) {
         ).run();
         await env.DB.prepare(
           `INSERT OR IGNORE INTO token_snapshots
-             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,fdv_usd,momentum_score,txns_5m_json,raw_json)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+             (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_5m_usd,volume_1h_usd,market_cap_usd,market_cap_sol,fdv_usd,momentum_score,txns_5m_json,raw_json)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         ).bind(
           `snap:${mint}:${pair.pairAddress || "unknown"}:${observed}`,
           mint,
@@ -427,10 +524,18 @@ async function runMarketScan(env: Env) {
           num(pair.volume?.m5),
           num(pair.volume?.h1),
           num(pair.marketCap),
+          num(pair.marketCap) != null && solUsdPrice != null && solUsdPrice > 0 ? num(pair.marketCap)! / solUsdPrice : null,
           num(pair.fdv),
           momentum,
           JSON.stringify(pair.txns?.m5 || {}),
-          JSON.stringify({ ...pair, marketDataSource: "dexscreener_pair" }),
+          JSON.stringify({
+            ...pair,
+            marketDataSource: marketProvider === "geckoterminal" ? "geckoterminal_pool" : "dexscreener_pair",
+            discoveryRank: pair.discoveryRank,
+            marketCapStatus: num(pair.marketCap) == null ? "missing" : "observed",
+            marketCapUsd: num(pair.marketCap),
+            marketCapSol: num(pair.marketCap) != null && solUsdPrice != null && solUsdPrice > 0 ? num(pair.marketCap)! / solUsdPrice : null,
+          }),
         ).run();
         await EvidenceLedger.record(env.DB, {
           entityType: "token",
@@ -449,6 +554,9 @@ async function runMarketScan(env: Env) {
             volume5mUsd: num(pair.volume?.m5),
             volume1hUsd: num(pair.volume?.h1),
             marketCapUsd: num(pair.marketCap),
+            marketCapSol: num(pair.marketCap) != null && solUsdPrice != null && solUsdPrice > 0 ? num(pair.marketCap)! / solUsdPrice : null,
+            marketCapStatus: num(pair.marketCap) == null ? "missing" : "observed",
+            discoveryRank: pair.discoveryRank,
             fdvUsd: num(pair.fdv),
             priceChange: pair.priceChange || null,
             transactions: pair.txns || null,
@@ -923,6 +1031,15 @@ async function runMarketScan(env: Env) {
       }
     }
 
+    let narrativeResearchSummary: unknown = null;
+    try {
+      // A bounded hourly refresh researches newly discovered candidates against
+      // public web/social sources. It is isolated from market ingestion failures.
+      narrativeResearchSummary = await researchTokenNarratives(env, 5);
+    } catch (error) {
+      errors.push(`Narrative research: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
     let outcomeSummary: unknown = null;
     let opportunitySummary: unknown = null;
     try {
@@ -942,9 +1059,18 @@ async function runMarketScan(env: Env) {
       errors.push(`Opportunity scan: ${String(error)}`);
     }
 
+    errors.push(...rpcClient.getErrors().filter(message => !errors.includes(message)));
+    if (candidates.length > 0 && saved === 0 && errors.length === 0) {
+      errors.push("Candidates were discovered, but no token snapshots or market observations could be persisted. Check provider pair coverage and database writes.");
+    }
     const status = errors.length ? (saved > 0 ? "partial" : "error") : "success";
+    const scanMessage = status === "success"
+      ? `Scan completed: discovered ${candidates.length} candidate(s) and saved ${saved} token observation(s).`
+      : status === "partial"
+        ? `Scan partially completed: saved ${saved} observation(s), but one or more data sources or enrichment steps failed.`
+        : `Scan failed: ${errors[0] || "No usable token candidates or market observations were returned."}`;
     const finishedAt = now();
-    const details = JSON.stringify({ candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary });
+    const details = JSON.stringify({ candidateCount: candidates.length, saved, errors, scanMessage, narrativeResearchSummary, outcomeSummary, opportunitySummary });
     if (runId != null) {
       await env.DB.prepare("UPDATE scanner_runs SET status=?,finished_at=?,details_json=? WHERE id=?")
         .bind(status, finishedAt, details, runId).run();
@@ -954,7 +1080,7 @@ async function runMarketScan(env: Env) {
       ).bind("market-discovery-solana", status, started, finishedAt, details).run();
     }
 
-    return { status, candidateCount: candidates.length, saved, errors, outcomeSummary, opportunitySummary };
+    return { status, candidateCount: candidates.length, saved, errors, message: scanMessage, narrativeResearchSummary, outcomeSummary, opportunitySummary };
   } catch (err) {
     errors.push(String(err));
     const finishedAt = now();
@@ -1471,7 +1597,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     ) {
       return json({ error: "Unauthorized Telegram webhook" }, 401);
     }
-  } else if (path === "/api/scan" || path === "/api/social/scan" || path === "/api/breakouts/scan" || path === "/api/research/features/reconstruct") {
+  } else if (path === "/api/scan" || path === "/api/social/scan" || path === "/api/breakouts/scan" || path === "/api/research/features/reconstruct" || path === "/api/discovery/narrative-research") {
     if (!authenticateInternalRequest(request, env) && !authenticateAdminRequest(request, env)) {
       return json({ error: "Unauthorized: Internal or admin authorization required for scanner triggers" }, 401);
     }
@@ -1636,6 +1762,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           (SELECT COALESCE(ts.price_usd,json_extract(ts.raw_json,'$.priceUsd')) FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS price_usd,
           (SELECT json_extract(ts.raw_json,'$.priceSol') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS price_sol,
           (SELECT ts.liquidity_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS liquidity_usd,
+          (SELECT ts.volume_5m_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS volume_5m_usd,
+          (SELECT ts.volume_1h_usd FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1) AS volume_1h_usd,
+          (SELECT json_extract(ts.raw_json,'$.discoveryRank.score') FROM token_snapshots ts WHERE ts.mint=dc.mint AND json_extract(ts.raw_json,'$.discoveryRank.score') IS NOT NULL ORDER BY ts.observed_at DESC LIMIT 1) AS market_rank_score,
+          (SELECT json_extract(ts.raw_json,'$.discoveryRank.coverage') FROM token_snapshots ts WHERE ts.mint=dc.mint AND json_extract(ts.raw_json,'$.discoveryRank.coverage') IS NOT NULL ORDER BY ts.observed_at DESC LIMIT 1) AS market_rank_coverage,
           COALESCE(
             (SELECT ts.market_cap_usd FROM token_snapshots ts WHERE ts.mint=dc.mint AND ts.market_cap_usd IS NOT NULL AND julianday(ts.observed_at)>=julianday('now','-30 minutes') ORDER BY ts.observed_at DESC LIMIT 1),
             (SELECT json_extract(ts.raw_json,'$.marketCapUsd') FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
@@ -1647,7 +1777,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             json_extract(t.metadata_json,'$.raw.marketCapSol')
           ) AS market_cap_sol,
           COALESCE(
-            (SELECT COALESCE(json_extract(ts.raw_json,'$.marketDataSource'),json_extract(ts.raw_json,'$.source')) FROM token_snapshots ts WHERE ts.mint=dc.mint ORDER BY ts.observed_at DESC LIMIT 1),
+            (SELECT COALESCE(json_extract(ts.raw_json,'$.marketDataSource'),json_extract(ts.raw_json,'$.source')) FROM token_snapshots ts WHERE ts.mint=dc.mint
+              AND (ts.market_cap_usd IS NOT NULL OR ts.market_cap_sol IS NOT NULL OR json_extract(ts.raw_json,'$.marketCapUsd') IS NOT NULL OR json_extract(ts.raw_json,'$.marketCapSol') IS NOT NULL)
+              ORDER BY ts.observed_at DESC LIMIT 1),
             CASE WHEN json_extract(t.metadata_json,'$.raw.marketCapSol') IS NOT NULL THEN 'pumpportal_bonding_curve' END,
             'market_pair_observation'
           ) AS market_cap_source,
@@ -1656,7 +1788,24 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             ORDER BY ts.observed_at DESC LIMIT 1) AS market_cap_observed_at,
           (SELECT risk_score FROM risk_assessments ra WHERE ra.mint=dc.mint ORDER BY assessed_at DESC LIMIT 1) AS risk_score
          FROM discovery_candidates dc JOIN tokens t ON t.mint=dc.mint
+         WHERE dc.last_discovered_at >= ?
          ORDER BY dc.discovery_score DESC,dc.last_discovered_at DESC LIMIT ?`
+      ).bind(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), limit).all<any>();
+      return json(rows.results || []);
+    }
+
+    if (path === "/api/discovery/narrative-research" && method === "POST") {
+      return json(await researchTokenNarratives(env, 8));
+    }
+
+    if (path === "/api/discovery/narrative-assessments" && method === "GET") {
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 60));
+      const rows = await env.DB.prepare(
+        `SELECT na.mint,t.name,t.symbol,na.assessed_at,na.fresh_until,na.viral_potential_score,
+          na.thesis,na.catalysts_json,na.risks_json,na.evidence_json,na.source_count,na.mention_count,
+          na.momentum_label,na.confidence,na.model_provider,na.model_name,na.status,na.coverage_json
+         FROM token_narrative_assessments na JOIN tokens t ON t.mint=na.mint
+         ORDER BY na.viral_potential_score DESC,na.assessed_at DESC LIMIT ?`
       ).bind(limit).all<any>();
       return json(rows.results || []);
     }
@@ -1817,11 +1966,42 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     // 8. Trigger Scans
     if (path === "/api/scan" && method === "POST") {
       const market = await runMarketScan(env);
+      if (market.status === "skipped") return json(market);
+
       const advanced = await runMultiSourceDiscovery(env).catch(error => ({ error: String(error) }));
       const poolDiscovery = await runDirectPoolDiscovery(env).catch(error => ({ error: String(error) }));
       const marketHistory = await collectPoolOhlcv(env).catch(error => ({ error: String(error) }));
+      const scanErrors = [...(market.errors || [])];
+      const collectStepErrors = (step: any, label: string) => {
+        if (step?.error) scanErrors.push(`${label}: ${String(step.error)}`);
+        if (Array.isArray(step?.errors)) {
+          for (const item of step.errors) scanErrors.push(`${label}: ${typeof item === "string" ? item : JSON.stringify(item)}`);
+        }
+      };
+      collectStepErrors(advanced, "Advanced discovery");
+      collectStepErrors(poolDiscovery, "Direct pool discovery");
+      collectStepErrors(marketHistory, "Market history");
+      const advancedResult = advanced as Record<string, unknown>;
+      const poolDiscoveryResult = poolDiscovery as Record<string, unknown>;
+      const marketHistoryResult = marketHistory as Record<string, unknown>;
+      const extraWork = Number(advancedResult.evidence_written || 0) +
+        Number(poolDiscoveryResult.eventsInserted || 0) + Number(marketHistoryResult.candlesInserted || 0);
+      const status = scanErrors.length
+        ? ((Number(market.saved || 0) > 0 || extraWork > 0) ? "partial" : "error")
+        : market.status;
+      const message = scanErrors.length
+        ? `Manual scan ${status}: ${Number(market.saved || 0) + extraWork} observation(s) saved; ${scanErrors.length} issue(s) reported.`
+        : market.message || `Manual scan completed: ${Number(market.saved || 0)} token observation(s) saved.`;
       await PerformanceService.recordActivity(env.DB, "default", "market_scan");
-      return json({ ...market, advancedDiscovery: advanced, directPoolDiscovery: poolDiscovery, marketHistory });
+      return json({
+        ...market,
+        status,
+        errors: scanErrors,
+        message,
+        advancedDiscovery: advanced,
+        directPoolDiscovery: poolDiscovery,
+        marketHistory,
+      });
     }
 
     if (path === "/api/social/scan" && method === "POST") {
@@ -1851,6 +2031,23 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const query = url.searchParams.get("q") || "";
       const limit = Math.max(1, Math.min(10, Number(url.searchParams.get("limit")) || 5));
       return json(await KnowledgeBaseService.search(env.DB, query, limit));
+    }
+
+    if (path === "/api/ai/model-status" && method === "POST") {
+      if (!authenticateAdminRequest(request, env)) {
+        return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      }
+      return json(await AiDecisionEngine.probe(env));
+    }
+
+    if (path === "/api/ai/decision" && method === "POST") {
+      if (!authenticateAdminRequest(request, env)) {
+        return json({ error: "Unauthorized: Admin authorization required" }, 401);
+      }
+      const body = await parseJson<{ mint?: string }>(request);
+      const mint = String(body.mint || "").trim();
+      if (!mint) throw new ApiError("Token mint is required", 400);
+      return json(await AiDecisionEngine.assess(env, mint));
     }
 
     if (path === "/api/ai/analyst" && method === "POST") {
@@ -2205,7 +2402,11 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       const inputMint = url.searchParams.get("inputMint") || "So11111111111111111111111111111111111111112"; // SOL
       const outputMint = url.searchParams.get("outputMint");
       const amount = url.searchParams.get("amount"); // in lamports
-      const slippageBps = Math.min(Number(url.searchParams.get("slippageBps")) || 50, 100);
+      const requestedSlippage = Number(url.searchParams.get("slippageBps") ?? 50);
+      if (!Number.isInteger(requestedSlippage) || requestedSlippage < 1 || requestedSlippage > 100) {
+        throw new ApiError("Live quote slippage must be between 1 and 100 basis points", 400);
+      }
+      const slippageBps = requestedSlippage;
 
       if (!outputMint || !amount) {
         throw new ApiError("outputMint and amount parameters are required");
@@ -2222,7 +2423,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     if (path === "/api/wallet/spl" && method === "GET") {
       const wallet = url.searchParams.get("wallet");
-      if (!wallet) throw new ApiError("wallet address required");
+      if (!wallet || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) throw new ApiError("Valid wallet address required", 400);
       return json(await LiveSwapService.getWalletSplBalances(env, wallet));
     }
 
@@ -2264,6 +2465,21 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return json(await LiveSwapService.buildSwapTransaction(quoteResponse, userPublicKey, prioritizationFeeLamports));
     }
 
+    if (path === "/api/swap/simulate" && method === "POST") {
+      if (env.LIVE_TRADING_ENABLED !== "true") {
+        throw new ApiError("Live trading is disabled; transaction simulation is unavailable until separately authorised.", 403);
+      }
+      const body: any = await parseJson(request);
+      if (typeof body.swapTransaction !== "string") {
+        throw new ApiError("Serialized swapTransaction is required", 400);
+      }
+      const simulation = await LiveSwapService.simulateSwapTransaction(env, body.swapTransaction);
+      if (!simulation.ok) {
+        return json({ ...simulation, error: "Solana simulation rejected this transaction; it must not be signed." }, 422);
+      }
+      return json(simulation);
+    }
+
     if (path === "/api/swap/track" && method === "POST") {
       if (env.LIVE_TRADING_ENABLED !== "true") {
         throw new ApiError("Live trading is disabled; transactions cannot be recorded as live", 403);
@@ -2283,7 +2499,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     }
 
     if (path === "/api/swap/history" && method === "GET") {
-      const wallet = url.searchParams.get("wallet") || undefined;
+      const wallet = url.searchParams.get("wallet") || "";
+      if (!wallet) throw new ApiError("wallet address is required to retrieve wallet-specific transaction history", 400);
       return json(await LiveSwapService.getTransactionHistory(env.DB, wallet));
     }
 
@@ -2318,6 +2535,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         let marketCapUsd: number | null = null;
         let currentObservedAt: string | null = null;
         let totalPnlUsd = 0;
+        let tokenImageUrl: string | null = null;
+        let sourcePositionId: string | null = null;
+        let sourceTradeIds: string[] = [];
+        let sourceLedgerDigest: string | null = null;
 
         // Verify authenticity against D1 records - never trust client metrics
         if (tradeType === "PAPER") {
@@ -2330,12 +2551,26 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             throw new ApiError("Paper position is not in a reportable state", 409);
           }
           const [buyTrade, sellTradesResult] = await Promise.all([
-            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='buy' ORDER BY executed_at ASC LIMIT 1").bind(body.positionId).first<any>(),
-            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='sell' ORDER BY executed_at ASC").bind(body.positionId).all<any>(),
+            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='buy' ORDER BY executed_at ASC,id ASC LIMIT 1").bind(body.positionId).first<any>(),
+            env.DB.prepare("SELECT * FROM paper_trades WHERE position_id=? AND side='sell' ORDER BY executed_at ASC,id ASC").bind(body.positionId).all<any>(),
           ]);
           const sellTrades = sellTradesResult.results || [];
           if (!buyTrade) throw new ApiError("The paper trade ledger is incomplete; no PnL card was generated", 409);
           mint = pos.mint;
+          sourcePositionId = String(pos.id);
+          const ledgerTrades = normalizePaperPnlLedger([buyTrade, ...sellTrades]);
+          sourceTradeIds = ledgerTrades.map(trade => trade.id);
+          sourceLedgerDigest = await digestPaperPnlLedger(sourcePositionId, ledgerTrades);
+          const positionAfterLedger = await env.DB.prepare(
+            "SELECT status,quantity,entry_value_usd,realized_pnl_usd FROM paper_positions WHERE id=?"
+          ).bind(sourcePositionId).first<any>();
+          if (!positionAfterLedger ||
+              positionAfterLedger.status !== pos.status ||
+              Number(positionAfterLedger.quantity) !== Number(pos.quantity) ||
+              Number(positionAfterLedger.entry_value_usd) !== Number(pos.entry_value_usd) ||
+              Number(positionAfterLedger.realized_pnl_usd || 0) !== Number(pos.realized_pnl_usd || 0)) {
+            throw new ApiError("The paper position changed while its share card was being generated. Refresh and try again.", 409);
+          }
           const soldQuantity = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.quantity) || 0), 0);
           const grossProceeds = sellTrades.reduce((sum: number, trade: any) => sum + (Number(trade.notional_usd) || 0), 0);
           const originalQuantity = Number(buyTrade.quantity) || (Number(pos.quantity) || 0) + soldQuantity;
@@ -2347,7 +2582,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
           if (pos.status === "open") {
             const snapshot = await env.DB.prepare(
-              "SELECT price_usd, market_cap_usd, observed_at FROM token_snapshots WHERE mint=? ORDER BY observed_at DESC LIMIT 1"
+              "SELECT price_usd, market_cap_usd, observed_at, raw_json FROM token_snapshots WHERE mint=? ORDER BY observed_at DESC LIMIT 1"
             ).bind(mint).first<any>();
             const maxAgeMinutes = Math.max(1, Math.min(60, Number((env as any).PAPER_MAX_PRICE_AGE_MINUTES) || 15));
             const snapshotPrice = Number(snapshot?.price_usd) || 0;
@@ -2364,6 +2599,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             currentValueUsd = quantity * snapshotPrice;
             marketCapUsd = Number(snapshot.market_cap_usd) > 0 ? Number(snapshot.market_cap_usd) : null;
             currentObservedAt = snapshot.observed_at || null;
+            try {
+              const raw = JSON.parse(String(snapshot.raw_json || "{}"));
+              const candidates = [raw?.info?.imageUrl, raw?.info?.image_url, raw?.baseToken?.logoURI, raw?.baseToken?.imageUrl];
+              tokenImageUrl = candidates.find((value: unknown) => {
+                if (typeof value !== "string" || value.length > 2048) return false;
+                try { const parsed = new URL(value); return parsed.protocol === "https:" && !parsed.username && !parsed.password; } catch { return false; }
+              }) || null;
+            } catch { tokenImageUrl = null; }
             unrealizedPnl = currentValueUsd - remainingCostBasis;
             realizedPnl = Number(pos.realized_pnl_usd) || 0;
             totalPnlUsd = realizedPnl + unrealizedPnl;
@@ -2373,6 +2616,22 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             durationSeconds = openedAt ? Math.max(0, Math.floor((Date.now() - Date.parse(openedAt)) / 1000)) : 0;
           } else {
             if (!sellTrades.length) throw new ApiError("The closed paper trade ledger has no recorded sell; no PnL card was generated", 409);
+            const exitAt = pos.closed_at || sellTrades[sellTrades.length - 1]?.executed_at || null;
+            const exitSnapshot = exitAt
+              ? await env.DB.prepare(
+                  "SELECT market_cap_usd,raw_json,observed_at FROM token_snapshots WHERE mint=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 1"
+                ).bind(mint, exitAt).first<any>()
+              : null;
+            marketCapUsd = Number(exitSnapshot?.market_cap_usd) > 0 ? Number(exitSnapshot.market_cap_usd) : null;
+            try {
+              const raw = JSON.parse(String(exitSnapshot?.raw_json || "{}"));
+              const metadata = JSON.parse(String((await env.DB.prepare("SELECT metadata_json FROM tokens WHERE mint=?").bind(mint).first<any>())?.metadata_json || "{}"));
+              const candidates = [metadata.image, metadata.imageUrl, metadata.image_url, metadata.logoURI, metadata.logo_uri, raw?.info?.imageUrl, raw?.info?.image_url, raw?.baseToken?.logoURI, raw?.baseToken?.imageUrl];
+              tokenImageUrl = candidates.find((value: unknown) => {
+                if (typeof value !== "string" || value.length > 2048) return false;
+                try { const parsed = new URL(value); return parsed.protocol === "https:" && !parsed.username && !parsed.password; } catch { return false; }
+              }) || null;
+            } catch { tokenImageUrl = null; }
             quantity = soldQuantity;
             if (quantity <= 0) throw new ApiError("The closed paper trade has no verified sold quantity.", 409);
             realizedPnl = Number(pos.realized_pnl_usd) || 0;
@@ -2384,64 +2643,27 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           }
           roiPct = invested > 0 ? (totalPnlUsd / invested) * 100 : 0;
         } else if (tradeType === "LIVE") {
-          if (!txSignature) {
-            throw new ApiError("Confirmed transaction signature required for live PnL card", 400);
-          }
-          const liveTx = await env.DB.prepare("SELECT * FROM live_transactions WHERE signature = ?").bind(txSignature).first<any>();
-          if (!liveTx) {
-            throw new ApiError("Verified on-chain transaction record not found", 404);
-          }
-          if (liveTx.status !== "confirmed") {
-            throw new ApiError("Cannot generate realized live PnL card for unconfirmed transaction", 400);
-          }
-          mint = liveTx.output_mint;
-          invested = Number(liveTx.input_amount) || 0;
-          quantity = Number(liveTx.output_amount) || 0;
-          buyPrice = invested > 0 && quantity > 0 ? invested / quantity : 0;
-
-          // A buy is not a realized PnL event. Match a later, confirmed sell
-          // from the same wallet, swapping this exact token back to the original quote mint.
-          const exitTx = await env.DB.prepare(
-            `SELECT * FROM live_transactions
-             WHERE wallet_address = ? AND input_mint = ? AND output_mint = ?
-               AND status = 'confirmed' AND submitted_at > ?
-             ORDER BY submitted_at ASC LIMIT 1`
-          ).bind(liveTx.wallet_address, liveTx.output_mint, liveTx.input_mint, liveTx.submitted_at).first<any>();
-
-          if (!exitTx) {
-            throw new ApiError("No matching confirmed sell transaction is recorded for this live buy yet. A buy alone has no realized PnL.", 409);
-          }
-
-          const boughtQuantity = Number(liveTx.output_amount) || 0;
-          const soldQuantity = Number(exitTx.input_amount) || 0;
-          const proceeds = Number(exitTx.output_amount) || 0;
-          if (boughtQuantity <= 0 || soldQuantity <= 0 || proceeds <= 0 || soldQuantity > boughtQuantity * 1.0001) {
-            throw new ApiError("Live swap amounts do not form a valid single-buy/sell pair; refusing to generate an unverified PnL card.", 409);
-          }
-
-          // Attribute cost basis proportionally for a partial exit. Stored amounts must
-          // be normalized UI amounts (not raw token base units) by the swap tracker.
-          const matchedQuantity = soldQuantity;
-          invested = (Number(liveTx.input_amount) || 0) * (matchedQuantity / boughtQuantity);
-          quantity = matchedQuantity;
-          buyPrice = invested / matchedQuantity;
-          sellPrice = proceeds / matchedQuantity;
-          realizedPnl = proceeds - invested;
-          roiPct = invested > 0 ? (realizedPnl / invested) * 100 : 0;
-          txSignature = liveTx.signature;
-          exitTxSignature = exitTx.signature;
-          openedAt = liveTx.confirmed_at || liveTx.submitted_at || null;
-          closedAt = exitTx.confirmed_at || exitTx.submitted_at || null;
-          durationSeconds = openedAt && closedAt ? Math.max(0, Math.floor((Date.parse(closedAt) - Date.parse(openedAt)) / 1000)) : 0;
-          totalPnlUsd = realizedPnl;
-          positionStatus = "closed";
+          throw new ApiError(
+            "Live PnL cards are paused until actual on-chain token fills, network fees, and historical USD conversion are reconciled. Confirmed wallet history remains available.",
+            409,
+          );
         }
 
         const tokenMeta = mint
-          ? await env.DB.prepare("SELECT symbol,name FROM tokens WHERE mint=?").bind(mint).first<any>()
+          ? await env.DB.prepare("SELECT symbol,name,metadata_json FROM tokens WHERE mint=?").bind(mint).first<any>()
           : null;
         symbol = String(tokenMeta?.symbol || symbol || "").toUpperCase();
         name = String(tokenMeta?.name || name || symbol);
+        if (!tokenImageUrl && tokenMeta?.metadata_json) {
+          try {
+            const metadata = JSON.parse(String(tokenMeta.metadata_json));
+            const candidates = [metadata.image, metadata.imageUrl, metadata.image_url, metadata.logoURI, metadata.logo_uri];
+            tokenImageUrl = candidates.find((value: unknown) => {
+              if (typeof value !== "string" || value.length > 2048) return false;
+              try { const parsed = new URL(value); return parsed.protocol === "https:" && !parsed.username && !parsed.password; } catch { return false; }
+            }) || null;
+          } catch { tokenImageUrl = null; }
+        }
 
         const isPublic = body.isPublic === 1 || body.isPublic === true ? 1 : 0;
         const details = {
@@ -2449,6 +2671,8 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           buyPriceUsd: buyPrice, sellPriceUsd: sellPrice, quantity,
           exitTxSignature, positionStatus, currentPriceUsd, currentValueUsd, marketCapUsd,
           currentObservedAt, realizedPnlUsd: realizedPnl, unrealizedPnlUsd: unrealizedPnl, totalPnlUsd,
+          imageUrl: tokenImageUrl,
+          sourcePositionId, sourceTradeIds, sourceLedgerDigest,
           source: tradeType === "PAPER" ? "paper_trade_ledger" : "confirmed_wallet_transaction_pair",
         };
 
@@ -2486,6 +2710,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           mint,
           symbol,
           name,
+          imageUrl: tokenImageUrl,
           buyPriceUsd: buyPrice,
           sellPriceUsd: sellPrice,
           investedUsd: invested,
@@ -2546,10 +2771,39 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         throw new ApiError("PnL Card is private and restricted to the authorized owner", 403);
       }
 
+      const details = card.details_json ? JSON.parse(card.details_json) : null;
+      let verification: any = { status: "unverified", reason: "This card has no independently checkable source ledger." };
+      if (card.card_type === "trade" && card.trade_type === "PAPER" && details?.sourcePositionId && details?.sourceLedgerDigest) {
+        const ledgerResult = await env.DB.prepare(
+          "SELECT id,side,executed_at,simulated_price_usd,quantity,notional_usd,fees_usd,slippage_bps FROM paper_trades WHERE position_id=? ORDER BY executed_at ASC,id ASC"
+        ).bind(details.sourcePositionId).all<any>();
+        const checked = await verifyPaperPnlLedger(
+          String(details.sourcePositionId),
+          ledgerResult.results || [],
+          String(details.sourceLedgerDigest),
+          Array.isArray(details.sourceTradeIds) ? details.sourceTradeIds : [],
+        );
+        verification = {
+          status: checked.status,
+          source: "paper_trade_ledger",
+          sourcePositionId: details.sourcePositionId,
+          tradeCount: checked.trades.length,
+          ledgerDigest: checked.digest,
+          verifiedAt: now(),
+          reason: checked.status === "verified" ? undefined : "The saved card digest no longer matches the source trade ledger.",
+          ledger: checked.trades.map(trade => ({
+            id: trade.id, side: trade.side, executedAt: trade.executed_at,
+            priceUsd: trade.simulated_price_usd, quantity: trade.quantity,
+            notionalUsd: trade.notional_usd, feesUsd: trade.fees_usd,
+          })),
+        };
+      }
+
       return json({
         ...card,
         portfolioSummary: card.portfolio_summary_json ? JSON.parse(card.portfolio_summary_json) : null,
-        details: card.details_json ? JSON.parse(card.details_json) : null,
+        details,
+        verification,
       });
     }
 

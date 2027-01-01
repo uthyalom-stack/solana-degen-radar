@@ -28,20 +28,30 @@ export class PumpFunDiscovery {
   }
 
   static async getRecentPumpPortalLaunches(db: D1Database, limit = 50): Promise<string[]> {
-    try {
-      const rows = await db
-        .prepare(
-          `SELECT mint FROM pumpportal_events
-           WHERE julianday(observed_at) >= julianday('now','-7 days')
-           GROUP BY mint ORDER BY MAX(observed_at) DESC LIMIT ?`
-        )
-        .bind(limit)
-        .all<{ mint: string }>();
+    // observed_at is stored as an ISO-8601 UTC string. Comparing it directly
+    // keeps the existing observed_at index usable; wrapping it in julianday()
+    // forced a full scan of the high-volume PumpPortal event table.
+    const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const eventLimit = Math.max(200, Math.min(2_000, limit * 20));
+    const rows = await db
+      .prepare(
+        `SELECT e.mint FROM pumpportal_events e
+         WHERE e.observed_at >= ?
+           AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.mint=e.mint)
+         ORDER BY e.observed_at DESC LIMIT ?`
+      )
+      .bind(cutoff, eventLimit)
+      .all<{ mint: string }>();
 
-      return (rows.results || []).map(r => r.mint);
-    } catch {
-      return [];
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const row of rows.results || []) {
+      if (!row.mint || seen.has(row.mint)) continue;
+      seen.add(row.mint);
+      unique.push(row.mint);
+      if (unique.length >= limit) break;
     }
+    return unique;
   }
 
   static async checkPumpPortalHealth(env: Env): Promise<ProviderHealth> {

@@ -8,7 +8,7 @@
     "deploy": "wrangler d1 migrations apply solana-degen-radar --remote && wrangler deploy",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/worker.test.mjs test/integration.test.mjs test/foundation.integration.test.mjs",
+    "test": "node --test test/worker.test.mjs test/integration.test.mjs test/foundation.integration.test.mjs test/paper-trading.integration.test.mjs",
     "prebuild": "cd ../../packages/shared && npm run build",
     "predev": "cd ../../packages/shared && npm run build",
     "pretypecheck": "cd ../../packages/shared && npm run build",

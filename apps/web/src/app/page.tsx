@@ -8,6 +8,8 @@ import StreaksWorkspace from "../components/streaks-workspace";
 import PnlWorkspace from "../components/pnl-workspace";
 import XDiscoveryWorkspace from "../components/x-discovery-workspace";
 import { WalletOperationGuard } from "../lib/wallet-operation-guard";
+import { getInjectedSolanaWallets, getSolanaAddress, removeWalletListener } from "../lib/solana-wallet-provider";
+import { decimalToBaseUnits } from "../lib/token-amount";
 
 function safeJsonStringArray(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
@@ -95,8 +97,11 @@ type Position = {
   entry_value_usd: number;
   entry_price_usd: number;
   current_price_usd?: number;
-  unrealized_pnl_usd?: number;
-  unrealized_pnl_pct?: number;
+  price_status?: "fresh" | "stale" | "unknown";
+  current_value_usd?: number | null;
+  unrealized_pnl_usd?: number | null;
+  unrealized_pnl_pct?: number | null;
+  total_pnl_usd?: number | null;
   realized_pnl_usd?: number;
 };
 
@@ -106,7 +111,9 @@ type Portfolio = {
   cash_balance: number;
   starting_balance: number;
   total_equity_usd: number;
+  equity_status?: "complete" | "partial";
   unrealized_pnl_usd: number;
+  data_quality?: { stalePricePositions: number; unknownPricePositions: number; maxPriceAgeMinutes: number };
   realized_pnl_usd: number;
   win_rate_pct: number;
   total_trades: number;
@@ -270,7 +277,8 @@ const marketCapAge = (value?: string) => {
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp)) return "age unavailable";
   const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60_000));
-  return minutes < 1 ? "just updated" : `${minutes}m ago`;
+  const age = minutes < 1 ? "just updated" : minutes < 60 ? `${minutes}m ago` : `${Math.floor(minutes / 60)}h ago`;
+  return minutes > 30 ? `STALE · ${age}` : age;
 };
 
 const usd = (n?: number | null) => {
@@ -400,6 +408,7 @@ export default function Home() {
   const [backtestRuns, setBacktestRuns] = useState<BacktestRun[]>([]);
   const [discoveryCandidates, setDiscoveryCandidates] = useState<any[]>([]);
   const [discoverySources, setDiscoverySources] = useState<any[]>([]);
+  const [narrativeAssessments, setNarrativeAssessments] = useState<any[]>([]);
   const [emergingNarratives, setEmergingNarratives] = useState<any[]>([]);
 
   // Filtering & Search
@@ -455,11 +464,17 @@ export default function Home() {
   const [resetAmount, setResetAmount] = useState("100");
   const [paperSessions, setPaperSessions] = useState<any[]>([]);
   const [activeSession, setActiveSession] = useState("default");
+  const activeSessionRef = useRef(activeSession);
+  activeSessionRef.current = activeSession;
+  const portfolioGenerationRef = useRef(0);
+  const paperOrderLockRef = useRef(false);
+  const paperOrderKeysRef = useRef(new Map<string, string>());
   const [newSessionName, setNewSessionName] = useState("");
   const [showResetModal, setShowResetModal] = useState(false);
 
   // Live Phantom & Jupiter Swap State
   const [phantomAddress, setPhantomAddress] = useState<string | null>(null);
+  const [walletProviderName, setWalletProviderName] = useState<string | null>(null);
   const [solBalance, setSolBalance] = useState<number | null>(null);
   const [splBalances, setSplBalances] = useState<SplTokenBalance[]>([]);
   const [walletBalancesBusy, setWalletBalancesBusy] = useState(false);
@@ -504,6 +519,7 @@ export default function Home() {
 
   const refresh = useCallback(async () => {
     if (refreshInFlightRef.current) return;
+    const sessionAtStart = activeSession;
     refreshInFlightRef.current = true;
     try {
       // Confirm the API itself before loading optional dashboard resources. A
@@ -512,7 +528,7 @@ export default function Home() {
       if (!health?.ok) throw new Error("Radar API health check returned an unhealthy response");
       setApiConnected(true);
       const shouldRefreshProviderHealth = Date.now() - providerHealthRefreshAtRef.current >= 5 * 60_000;
-      const [o, t, a, n, p, f, pr, bks, bts, dc, ds, en, performanceData, opportunityData, creatorsData, sessionsData] = await Promise.all([
+      const [o, t, a, n, p, f, pr, bks, bts, dc, ds, en, narrativeResearch, performanceData, opportunityData, creatorsData, sessionsData] = await Promise.all([
         apiRequest<Overview>("/api/status").catch(() => null),
         apiRequest<Token[]>("/api/tokens").catch(() => []),
         apiRequest<Alert[]>("/api/alerts").catch(() => []),
@@ -527,16 +543,18 @@ export default function Home() {
         apiRequest<any[]>("/api/discovery/candidates").catch(() => []),
         apiRequest<any[]>("/api/discovery/sources").catch(() => []),
         apiRequest<any[]>("/api/discovery/narratives").catch(() => []),
+        apiRequest<any[]>("/api/discovery/narrative-assessments").catch(() => []),
         apiRequest<any>("/api/performance").catch(() => null),
         apiRequest<OpportunityRecord[]>("/api/opportunities?limit=25").catch(() => []),
         apiRequest<any[]>("/api/creators?limit=25").catch(() => []),
         apiRequest<any[]>("/api/paper/sessions").catch(() => []),
       ]);
+      if (sessionAtStart !== activeSessionRef.current) return;
       if (o) setOverview(o);
       setTokens(t);
       setAlerts(a);
       setNarratives(n);
-      if (p) setPortfolio(p);
+      setPortfolio(p);
       setSocialEvents(f);
       if (pr) {
         setProvidersHealth(pr);
@@ -548,6 +566,7 @@ export default function Home() {
       setDiscoveryCandidates(dc);
       setDiscoverySources(ds);
       setEmergingNarratives(en);
+      setNarrativeAssessments(narrativeResearch);
       if (performanceData) setStreakSummary(performanceData);
       setOpportunities(opportunityData);
       setCreatorDirectory(creatorsData);
@@ -559,6 +578,25 @@ export default function Home() {
     } finally {
       refreshInFlightRef.current = false;
     }
+  }, [activeSession]);
+
+  useEffect(() => {
+    const generation = ++portfolioGenerationRef.current;
+    setPortfolio(null);
+    void apiRequest<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(activeSession)}`)
+      .then(result => {
+        if (generation === portfolioGenerationRef.current && activeSessionRef.current === activeSession) {
+          setPortfolio(result);
+        }
+      })
+      .catch(cause => {
+        if (generation === portfolioGenerationRef.current && activeSessionRef.current === activeSession) {
+          setError(cause instanceof Error ? cause.message : "Could not load the selected paper session.");
+        }
+      });
+    return () => {
+      if (generation === portfolioGenerationRef.current) portfolioGenerationRef.current += 1;
+    };
   }, [activeSession]);
 
   useEffect(() => {
@@ -593,190 +631,129 @@ export default function Home() {
     return () => clearInterval(timer);
   }, [refresh]);
 
-  // Connect Phantom Wallet
-  async function connectPhantom() {
-    const provider = (window as any).phantom?.solana || (window as any).solana;
-    if (!provider || !provider.isPhantom) {
-      window.open("https://phantom.app/", "_blank");
-      setError("Phantom wallet extension not detected. Please install Phantom from phantom.app");
-      return;
-    }
-
+  // Connect one explicitly selected injected wallet. The wallet itself controls account selection.
+  async function connectWallet(walletId = "phantom") {
+    const selected = getInjectedSolanaWallets().find(wallet => wallet.id === walletId);
+    if (!selected) { setError("That wallet is not available in this browser session. Open Radar inside the wallet app browser and try again."); return; }
+    const { provider, name } = selected;
     const generation = walletGuardRef.current!.invalidate();
     try {
-      const resp = await provider.connect();
+      const response: any = await provider.connect();
       if (generation !== walletGuardRef.current!.generation) return;
-
-      const previousProvider = walletProviderRef.current;
-      const previousHandler = walletAccountHandlerRef.current;
+      const address = getSolanaAddress(response?.publicKey || provider.publicKey);
+      if (!address) throw new Error("The wallet did not return a valid Solana account.");
+      const previousProvider = walletProviderRef.current, previousHandler = walletAccountHandlerRef.current;
       if (previousProvider && previousHandler) {
-        previousProvider.removeListener?.("accountChanged", previousHandler);
-        previousProvider.off?.("accountChanged", previousHandler);
+        removeWalletListener(previousProvider, "accountChanged", previousHandler);
+        removeWalletListener(previousProvider, "disconnect", previousHandler);
       }
-
-      const addr = resp.publicKey.toString();
-      walletProviderRef.current = provider;
+      walletProviderRef.current = provider; setWalletProviderName(name);
       const accountChanged = (publicKey: any) => {
         const nextGeneration = walletGuardRef.current!.invalidate();
-        setLiveQuote(null);
-        setTxSignature(null);
-        setTxStatus(null);
-        setSplBalances([]);
-        setSolBalance(null);
-        setWalletBalancesNotice("");
-        if (publicKey) {
-          const nextAddress = publicKey.toString();
-          setPhantomAddress(nextAddress);
-          void fetchWalletBalances(nextAddress, nextGeneration);
-        } else {
-          const activeProvider = walletProviderRef.current;
-          if (activeProvider) {
-            activeProvider.removeListener?.("accountChanged", accountChanged);
-            activeProvider.off?.("accountChanged", accountChanged);
+        setLiveQuote(null); setTxSignature(null); setTxStatus(null);
+        setSplBalances([]); setSolBalance(null); setWalletBalancesBusy(false); setWalletBalancesNotice("");
+        const nextAddress = getSolanaAddress(publicKey);
+        if (!nextAddress) {
+          const active = walletProviderRef.current;
+          if (active) {
+            removeWalletListener(active, "accountChanged", accountChanged);
+            removeWalletListener(active, "disconnect", accountChanged);
           }
-          walletProviderRef.current = null;
-          walletAccountHandlerRef.current = null;
-          setPhantomAddress(null);
-          setSolBalance(null);
-          setWalletBalancesBusy(false);
+          walletProviderRef.current = null; walletAccountHandlerRef.current = null;
+          setPhantomAddress(null); setWalletProviderName(null);
+          setMessage("Wallet disconnected or account access revoked."); return;
         }
+        setPhantomAddress(nextAddress);
+        void fetchWalletBalances(nextAddress, nextGeneration);
       };
       walletAccountHandlerRef.current = accountChanged;
-      provider.on("accountChanged", accountChanged);
-
-      setLiveQuote(null);
-      setTxSignature(null);
-      setTxStatus(null);
-      setPhantomAddress(addr);
-      await fetchWalletBalances(addr, generation);
+      provider.on?.("accountChanged", accountChanged); provider.on?.("disconnect", accountChanged);
+      setLiveQuote(null); setTxSignature(null); setTxStatus(null); setSplBalances([]); setSolBalance(null);
+      setPhantomAddress(address);
+      await fetchWalletBalances(address, generation);
       if (generation === walletGuardRef.current!.generation) {
-        setMessage(`Connected Phantom: ${addr.slice(0, 4)}...${addr.slice(-4)}`);
+        setMessage("Connected " + name + ": " + address.slice(0, 4) + "..." + address.slice(-4));
       }
-    } catch (e) {
-      if (generation === walletGuardRef.current!.generation) {
-        setError(e instanceof Error ? e.message : "Failed to connect Phantom wallet");
-      }
+    } catch (cause) {
+      if (generation === walletGuardRef.current!.generation) setError(cause instanceof Error ? cause.message : "Wallet connection failed");
     }
   }
+  async function connectPhantom() { await connectWallet("phantom"); }
 
   async function fetchWalletBalances(addr: string, generation = walletGuardRef.current!.generation) {
-    setWalletBalancesBusy(true);
-    setWalletBalancesNotice("");
+    const activeProvider = walletProviderRef.current;
+    if (!addr || !activeProvider || getSolanaAddress(activeProvider.publicKey) !== addr) return;
+    setWalletBalancesBusy(true); setWalletBalancesNotice("");
     const rpcUrl = customRpcUrl || "https://solana-rpc.publicnode.com";
     const rpc = async (method: string, params: unknown[]) => {
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      });
-      if (!response.ok) throw new Error(`Balance RPC failed (${response.status})`);
+      const response = await fetch(rpcUrl, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+      if (!response.ok) throw new Error("Balance RPC failed (" + response.status + ")");
       const payload: any = await response.json();
       if (payload?.error) throw new Error(payload.error.message || "Balance RPC returned an error");
       return payload?.result;
     };
-
-    const tokenPrograms = [
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-      "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
-    ];
+    const tokenPrograms = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"];
     try {
       const [solResult, legacyResult, token2022Result] = await Promise.allSettled([
         rpc("getBalance", [addr, { commitment: "confirmed" }]),
         rpc("getTokenAccountsByOwner", [addr, { programId: tokenPrograms[0] }, { encoding: "jsonParsed", commitment: "confirmed" }]),
         rpc("getTokenAccountsByOwner", [addr, { programId: tokenPrograms[1] }, { encoding: "jsonParsed", commitment: "confirmed" }]),
       ]);
-      if (generation !== walletGuardRef.current!.generation) return;
-
-      if (solResult.status === "fulfilled" && solResult.value?.value != null) {
-        setSolBalance(Number(solResult.value.value) / 1_000_000_000);
-      } else {
-        setSolBalance(null);
-      }
-
-      const successfulTokenReads = [legacyResult, token2022Result].filter(result => result.status === "fulfilled");
+      if (generation !== walletGuardRef.current!.generation || walletProviderRef.current !== activeProvider ||
+          getSolanaAddress(activeProvider.publicKey) !== addr) return;
+      setSolBalance(solResult.status === "fulfilled" && solResult.value?.value != null ? Number(solResult.value.value) / 1_000_000_000 : null);
+      const successful = [legacyResult, token2022Result].filter(result => result.status === "fulfilled");
       const balances = new Map<string, { raw: string; decimals: number; tokenAccounts: number }>();
-      for (const result of successfulTokenReads) {
+      for (const result of successful) {
         if (result.status !== "fulfilled") continue;
         for (const account of result.value?.value || []) {
-          const info = account?.account?.data?.parsed?.info;
-          const tokenAmount = info?.tokenAmount;
-          if (!info?.mint || tokenAmount?.amount == null) continue;
-          try {
-            const raw = String(tokenAmount.amount);
-            const decimals = Number(tokenAmount.decimals);
-            if (!/^\d+$/.test(raw) || /^0+$/.test(raw) || !Number.isInteger(decimals) || decimals < 0 || decimals > 30) continue;
-            const existing = balances.get(info.mint);
-            balances.set(info.mint, {
-              raw: addRawTokenAmounts(existing?.raw || "0", raw),
-              decimals,
-              tokenAccounts: (existing?.tokenAccounts || 0) + 1,
-            });
-          } catch {}
+          const info = account?.account?.data?.parsed?.info, amount = info?.tokenAmount;
+          if (!info?.mint || amount?.amount == null) continue;
+          const raw = String(amount.amount), decimals = Number(amount.decimals);
+          if (!/^\d+$/.test(raw) || /^0+$/.test(raw) || !Number.isInteger(decimals) || decimals < 0 || decimals > 30) continue;
+          const existing = balances.get(info.mint);
+          balances.set(info.mint, { raw: addRawTokenAmounts(existing?.raw || "0", raw), decimals, tokenAccounts: (existing?.tokenAccounts || 0) + 1 });
         }
       }
-
-      setSplBalances(Array.from(balances.entries())
-        .map(([mint, value]) => ({
-          mint,
-          rawAmount: value.raw.toString(),
-          decimals: value.decimals,
-          tokenAccounts: value.tokenAccounts,
-        }))
-        .sort((a, b) => {
-          const comparison = compareRawTokenAmounts(a.rawAmount, b.rawAmount);
-          return comparison === 0 ? a.mint.localeCompare(b.mint) : comparison > 0 ? -1 : 1;
-        }));
-
-      if (successfulTokenReads.length === 0) {
-        setWalletBalancesNotice("SPL balances could not be read from this RPC endpoint.");
-      } else if (successfulTokenReads.length === 1) {
-        setWalletBalancesNotice("Partial SPL balance response: one token program could not be read.");
-      } else if (solResult.status === "rejected") {
-        setWalletBalancesNotice("SPL balances loaded, but the SOL balance request failed.");
-      }
-    } catch (error) {
-      if (generation === walletGuardRef.current!.generation) {
-        setWalletBalancesNotice(error instanceof Error ? error.message : "Unable to refresh wallet balances.");
-      }
+      setSplBalances(Array.from(balances.entries()).map(([mint, value]) => ({
+        mint, rawAmount: value.raw, decimals: value.decimals, tokenAccounts: value.tokenAccounts,
+      })).sort((a, b) => {
+        const comparison = compareRawTokenAmounts(a.rawAmount, b.rawAmount);
+        return comparison === 0 ? a.mint.localeCompare(b.mint) : comparison > 0 ? -1 : 1;
+      }));
+      if (successful.length === 0) setWalletBalancesNotice("SPL balances could not be read from this RPC endpoint.");
+      else if (successful.length === 1) setWalletBalancesNotice("Partial SPL response: one token program could not be read.");
+      else if (solResult.status === "rejected") setWalletBalancesNotice("SPL balances loaded, but the SOL balance request failed.");
+    } catch (cause) {
+      if (generation === walletGuardRef.current!.generation && walletProviderRef.current === activeProvider &&
+          getSolanaAddress(activeProvider.publicKey) === addr) setWalletBalancesNotice(cause instanceof Error ? cause.message : "Unable to refresh wallet balances.");
     } finally {
-      if (generation === walletGuardRef.current!.generation) setWalletBalancesBusy(false);
+      if (generation === walletGuardRef.current!.generation && walletProviderRef.current === activeProvider &&
+          getSolanaAddress(activeProvider.publicKey) === addr) setWalletBalancesBusy(false);
     }
   }
 
   function disconnectPhantom() {
     walletGuardRef.current!.invalidate();
-    const provider = walletProviderRef.current || (window as any).phantom?.solana || (window as any).solana;
-    const handler = walletAccountHandlerRef.current;
+    const provider = walletProviderRef.current, handler = walletAccountHandlerRef.current;
     if (provider && handler) {
-      provider.removeListener?.("accountChanged", handler);
-      provider.off?.("accountChanged", handler);
+      removeWalletListener(provider, "accountChanged", handler); removeWalletListener(provider, "disconnect", handler);
     }
-    walletProviderRef.current = null;
-    walletAccountHandlerRef.current = null;
-    try {
-      if (provider) void provider.disconnect();
-    } catch {}
-    setPhantomAddress(null);
-    setSolBalance(null);
-    setSplBalances([]);
-    setWalletBalancesNotice("");
-    setWalletBalancesBusy(false);
-    setLiveQuote(null);
-    setTxSignature(null);
-    setTxStatus(null);
-    setMessage("Phantom wallet disconnected");
+    walletProviderRef.current = null; walletAccountHandlerRef.current = null;
+    try { void provider?.disconnect?.(); } catch {}
+    setPhantomAddress(null); setWalletProviderName(null); setSolBalance(null); setSplBalances([]);
+    setWalletBalancesNotice(""); setWalletBalancesBusy(false); setLiveQuote(null); setTxSignature(null); setTxStatus(null);
+    setMessage("Wallet disconnected");
   }
 
   useEffect(() => () => {
     walletGuardRef.current!.invalidate();
-    const provider = walletProviderRef.current;
-    const handler = walletAccountHandlerRef.current;
+    const provider = walletProviderRef.current, handler = walletAccountHandlerRef.current;
     if (provider && handler) {
-      provider.removeListener?.("accountChanged", handler);
-      provider.off?.("accountChanged", handler);
+      removeWalletListener(provider, "accountChanged", handler); removeWalletListener(provider, "disconnect", handler);
     }
-    walletProviderRef.current = null;
-    walletAccountHandlerRef.current = null;
+    walletProviderRef.current = null; walletAccountHandlerRef.current = null;
   }, []);
 
   async function action(label: string, fn: () => Promise<unknown>) {
@@ -831,7 +808,30 @@ export default function Home() {
     const r: any = await action("Market discovery scan finished", () =>
       apiRequest("/api/scan", { method: "POST", body: "{}" })
     );
-    if (r?.saved != null) setMessage(`Market scan complete: ${r.saved} token snapshots saved`);
+    if (!r) return;
+    if (r.status === "error") {
+      const detail = Array.isArray(r.errors) ? r.errors.filter(Boolean).join("; ") : "";
+      setError(r.message || detail || "Market scan failed without a provider response.");
+      setMessage("");
+      return;
+    }
+    if (r.status === "skipped") {
+      setMessage(r.reason || "Market scan skipped because another scan is still running.");
+      return;
+    }
+    const summary = r.message || `Market scan ${r.status || "finished"}: ${Number(r.saved) || 0} token snapshots saved.`;
+    const providerErrors = Array.isArray(r.errors) ? r.errors.filter(Boolean) : [];
+    setMessage(providerErrors.length ? `${summary} Issues: ${providerErrors.join("; ")}` : summary);
+  }
+
+  async function researchNarratives() {
+    const result: any = await action("Public narrative research finished", () =>
+      apiRequest("/api/discovery/narrative-research", { method: "POST", body: "{}" })
+    );
+    if (!result) return;
+    const rows = await apiRequest<any[]>("/api/discovery/narrative-assessments").catch(() => []);
+    setNarrativeAssessments(rows);
+    setMessage("Narrative research finished: " + (result.researched || 0) + " candidate(s), " + (result.aiAssessed || 0) + " AI-assessed, " + (result.heuristicFallbacks || 0) + " evidence-only fallback(s).");
   }
 
   async function scanSocials() {
@@ -850,22 +850,54 @@ export default function Home() {
     if (Array.isArray(r)) setMessage(`Breakout scan complete: ${r.length} active breakout signals detected`);
   }
 
+  async function runPaperOrder(path: "/api/paper/buy" | "/api/paper/sell", label: string, body: Record<string, unknown>) {
+    if (paperOrderLockRef.current) return;
+    paperOrderLockRef.current = true;
+    const payload = JSON.stringify(body);
+    const identity = `${path}:${payload}`;
+    let key = paperOrderKeysRef.current.get(identity);
+    if (!key) {
+      key = crypto.randomUUID();
+      paperOrderKeysRef.current.set(identity, key);
+    }
+    try {
+      const result = await action(label, () =>
+        apiRequest(path, {
+          method: "POST",
+          headers: { "x-idempotency-key": key! },
+          body: payload,
+        })
+      );
+      if (result) {
+        paperOrderKeysRef.current.delete(identity);
+        try {
+          const refreshed = await apiRequest<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(activeSession)}`);
+          if (activeSessionRef.current === activeSession) setPortfolio(refreshed);
+        } catch {
+          setError("Paper order executed, but the portfolio refresh failed. Use Refresh to reload the ledger.");
+        }
+      }
+      return result;
+    } finally {
+      paperOrderLockRef.current = false;
+    }
+  }
+
   async function paperBuy() {
-    await action("Paper buy order executed", () =>
-      apiRequest("/api/paper/buy", {
-        method: "POST",
-        body: JSON.stringify({ mint: buyMint.trim(), usd: Number(buyUsd), slippageBps: slippageToleranceBps, sessionId: activeSession }),
-      })
-    );
+    const amount = Number(buyUsd);
+    if (!Number.isFinite(amount) || amount < 0.01) {
+      setError("Enter a valid paper buy amount of at least $0.01.");
+      return;
+    }
+    await runPaperOrder("/api/paper/buy", "Paper buy order executed", {
+      mint: buyMint.trim(), usd: amount, slippageBps: slippageToleranceBps, sessionId: activeSession,
+    });
   }
 
   async function paperSell(positionId: string, portion = 1) {
-    await action(portion < 1 ? `Paper partial exit (${Math.round(portion * 100)}%) executed` : "Paper sell order executed", () =>
-      apiRequest("/api/paper/sell", {
-        method: "POST",
-        body: JSON.stringify({ positionId, slippageBps: slippageToleranceBps, portion, sessionId: activeSession }),
-      })
-    );
+    await runPaperOrder("/api/paper/sell", portion < 1 ? `Paper partial exit (${Math.round(portion * 100)}%) executed` : "Paper sell order executed", {
+      positionId, slippageBps: slippageToleranceBps, portion, sessionId: activeSession,
+    });
   }
 
   async function createPaperSession() {
@@ -1013,23 +1045,26 @@ export default function Home() {
   }
 
   // Get Jupiter Swap Quote
-  async function fetchJupiterQuote(tokenMint: string, amount: number, direction: "buy" | "sell" = liveSwapDirection) {
+  async function fetchJupiterQuote(tokenMint: string, amount: string | number, direction: "buy" | "sell" = liveSwapDirection) {
     setQuoteBusy(true);
     setLiveQuote(null);
     setError("");
     try {
-      if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter a positive swap amount.");
+      const amountText = String(amount).trim();
+      if (!Number.isFinite(Number(amountText)) || Number(amountText) <= 0) throw new Error("Enter a positive swap amount.");
       const tokenInfo = await apiRequest<{ decimals: number }>(`/api/tokens/${encodeURIComponent(tokenMint)}/decimals`);
       const inputMint = direction === "buy" ? "So11111111111111111111111111111111111111112" : tokenMint;
       const outputMint = direction === "buy" ? tokenMint : "So11111111111111111111111111111111111111112";
       const inputDecimals = direction === "buy" ? 9 : tokenInfo.decimals;
       const outputDecimals = direction === "buy" ? tokenInfo.decimals : 9;
-      const baseUnits = Math.floor(amount * (10 ** inputDecimals));
-      if (!Number.isSafeInteger(baseUnits) || baseUnits <= 0) throw new Error("Swap amount is outside the supported range.");
+      const baseUnits = decimalToBaseUnits(amountText, inputDecimals);
       const quote = await apiRequest<any>(
         `/api/swap/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${baseUnits}&slippageBps=${slippageToleranceBps}`
       );
-      setLiveQuote({ ...quote, inputMint, outputMint, inputDecimals, outputDecimals, decimals: outputDecimals, direction });
+      setLiveQuote({
+        ...quote, inputMint, outputMint, inputDecimals, outputDecimals, decimals: outputDecimals, direction,
+        request: { tokenMint, amount: amountText, slippageBps: slippageToleranceBps },
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to fetch Jupiter swap quote");
       setLiveQuote(null);
@@ -1046,6 +1081,15 @@ export default function Home() {
     const operationGeneration = signerOperation.generation;
     const quote = liveQuote;
     const inputAmount = Number(liveSwapAmount);
+    if (
+      quote.request?.tokenMint !== liveSwapMint.trim() ||
+      quote.request?.amount !== String(liveSwapAmount).trim() ||
+      quote.request?.slippageBps !== slippageToleranceBps
+    ) {
+      setLiveQuote(null);
+      setError("The quote no longer matches the current token, amount or slippage. Request a fresh quote before signing.");
+      return;
+    }
     const operationSlippageBps = slippageToleranceBps;
     const provider = walletProviderRef.current || (window as any).phantom?.solana || (window as any).solana;
     if (!provider || !provider.publicKey || provider.publicKey.toString() !== signerAddress) {
@@ -1057,9 +1101,20 @@ export default function Home() {
     if (!walletGuardRef.current!.beginSigning()) return;
     setSwapExecuting(true);
     setError("");
-    setMessage("Preparing swap transaction...");
+    setMessage("Building and simulating the unsigned swap transaction...");
+    let broadcastSignature: string | null = null;
     try {
-      const { swapTransaction } = await apiRequest<{ swapTransaction: string }>(
+      const {
+        swapTransaction,
+        lastValidBlockHeight,
+        prioritizationFeeLamports,
+        computeUnitLimit,
+      } = await apiRequest<{
+        swapTransaction: string;
+        lastValidBlockHeight: number;
+        prioritizationFeeLamports: number | null;
+        computeUnitLimit: number | null;
+      }>(
         "/api/swap/transaction",
         {
           method: "POST",
@@ -1071,6 +1126,11 @@ export default function Home() {
         }
       );
 
+      const simulation = await apiRequest<{ ok: boolean; unitsConsumed: number | null }>(
+        "/api/swap/simulate",
+        { method: "POST", body: JSON.stringify({ swapTransaction }) }
+      );
+      if (!simulation.ok) throw new Error("Solana simulation failed; transaction was not sent to the wallet.");
       const swapTransactionBuf = Uint8Array.from(atob(swapTransaction), c => c.charCodeAt(0));
       const transaction = VersionedTransaction.deserialize(swapTransactionBuf);
 
@@ -1082,8 +1142,9 @@ export default function Home() {
         throw new Error("Phantom account changed before signing. The transaction was not submitted; request a fresh quote.");
       }
 
-      setMessage("Please approve the swap transaction in your Phantom wallet...");
+      setMessage(`Preflight passed · ${simulation.unitsConsumed ?? "—"} compute units · priority fee ${prioritizationFeeLamports == null ? "provider estimate unavailable" : `${prioritizationFeeLamports.toLocaleString()} lamports`} · compute limit ${computeUnitLimit ?? "provider default"}. Review and approve in ${walletProviderName || "your wallet"}.`);
       const { signature } = await provider.signAndSendTransaction(transaction);
+      broadcastSignature = signature;
 
       if (operationGeneration === walletGuardRef.current!.generation) {
         setTxSignature(signature);
@@ -1109,9 +1170,13 @@ export default function Home() {
           slippageBps: operationSlippageBps,
           priceImpactPct: quote.priceImpactPct,
           routePlan: quote.routePlan,
+          lastValidBlockHeight,
+          priorityFeeLamports: prioritizationFeeLamports,
         }),
+        headers: { "x-idempotency-key": `live-swap-track-${signature}` },
       });
 
+      let confirmationResolved = false;
       for (let i = 0; i < 20; i++) {
         await new Promise(r => setTimeout(r, 2000));
         const statusRes = await apiRequest<any>(`/api/swap/status/${signature}`);
@@ -1119,26 +1184,65 @@ export default function Home() {
           if (operationGeneration === walletGuardRef.current!.generation) {
             setTxStatus("confirmed");
             setMessage(`Swap confirmed on-chain. View on Solscan: https://solscan.io/tx/${signature}`);
+            confirmationResolved = true;
             await fetchWalletBalances(signerAddress, operationGeneration);
           }
           break;
         }
-        if (statusRes.status === "failed") {
+        if (statusRes.status === "failed" || statusRes.status === "expired") {
           if (operationGeneration === walletGuardRef.current!.generation) {
-            setTxStatus("failed");
-            setError(`Swap transaction failed on-chain: ${JSON.stringify(statusRes.err)}`);
+            setTxStatus(statusRes.status);
+            setError(statusRes.status === "expired"
+              ? "Transaction blockhash expired before confirmation. Check the wallet and chain before retrying."
+              : `Swap transaction failed on-chain: ${JSON.stringify(statusRes.err)}`);
+            confirmationResolved = true;
           }
           break;
         }
       }
+      if (operationGeneration === walletGuardRef.current!.generation && !confirmationResolved) {
+        setTxStatus("confirming");
+        setMessage(`Transaction ${signature.slice(0, 8)}… is still awaiting confirmation. Check status before retrying.`);
+      }
     } catch (e) {
       if (operationGeneration === walletGuardRef.current!.generation) {
-        setError(e instanceof Error ? e.message : "Swap transaction failed");
-        setTxStatus("failed");
+        const detail = e instanceof Error ? e.message : "Swap transaction failed";
+        if (broadcastSignature) {
+          setTxStatus("confirming");
+          setError(`Transaction was broadcast (${broadcastSignature}) but status tracking needs a retry: ${detail}`);
+        } else if (/reject|cancel/i.test(detail)) {
+          setTxStatus("cancelled");
+          setError("Wallet approval was cancelled. No transaction was submitted.");
+        } else {
+          setTxStatus("not_submitted");
+          setError(detail);
+        }
       }
     } finally {
       walletGuardRef.current!.endSigning();
       setSwapExecuting(false);
+    }
+  }
+
+  async function refreshSwapStatus() {
+    if (!txSignature) return;
+    const generation = walletGuardRef.current!.generation;
+    try {
+      const status = await apiRequest<any>(`/api/swap/status/${txSignature}`);
+      if (generation !== walletGuardRef.current!.generation) return;
+      setTxStatus(status.status);
+      if (status.status === "confirmed" && phantomAddress) {
+        setMessage("Transaction is confirmed on Solana. Wallet balances refreshed.");
+        await fetchWalletBalances(phantomAddress, generation);
+      } else if (status.status === "failed") {
+        setError(`On-chain transaction failure: ${JSON.stringify(status.err || {})}`);
+      } else if (status.status === "expired") {
+        setError("The transaction blockhash expired before confirmation. Check the wallet before attempting another swap.");
+      } else {
+        setMessage("Transaction is still awaiting confirmation. Do not resubmit it while its status is pending.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not refresh transaction status");
     }
   }
 
@@ -1345,7 +1449,7 @@ export default function Home() {
       title: "Execution Terminals",
       items: [
         { id: "paper", label: "Paper Simulation", icon: "🧪" },
-        { id: "live_swap", label: "Phantom Live Swaps", icon: "⚡" },
+        { id: "live_swap", label: "Wallet & Live Swaps", icon: "⚡" },
         { id: "portfolio", label: "Trade Analytics", icon: "💼" },
         { id: "pnl", label: "PnL Cards", icon: "🧾" },
         { id: "performance", label: "Performance & Risk", icon: "🏆" },
@@ -1465,17 +1569,17 @@ export default function Home() {
               <span className="pill">BANKROLL: {usd(cash)}</span>
             ) : phantomAddress ? (
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span className="pill live">
-                  {solBalance != null ? `${solBalance.toFixed(3)} SOL` : "Phantom"} · {phantomAddress.slice(0, 4)}...{phantomAddress.slice(-4)}
-                </span>
-                <button className="button outline" style={{ padding: "4px 8px", fontSize: 11 }} onClick={disconnectPhantom}>
-                  Disconnect
-                </button>
+                <span className="pill live">{walletProviderName || "Wallet"} · {solBalance != null ? solBalance.toFixed(3) + " SOL" : "Balance pending"} · {phantomAddress.slice(0, 4)}...{phantomAddress.slice(-4)}</span>
+                {getInjectedSolanaWallets().filter(wallet => wallet.name !== walletProviderName).map(wallet => (
+                  <button key={wallet.id} className="button outline" style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => void connectWallet(wallet.id)}>Switch to {wallet.name}</button>
+                ))}
+                <button className="button outline" style={{ padding: "4px 8px", fontSize: 11 }} onClick={disconnectPhantom}>Disconnect</button>
               </div>
             ) : (
-              <button className="button warning" style={{ padding: "6px 12px", fontSize: 12 }} onClick={connectPhantom}>
-                Connect Phantom
-              </button>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {getInjectedSolanaWallets().map(wallet => <button key={wallet.id} className="button warning" style={{ padding: "6px 12px", fontSize: 12 }} onClick={() => void connectWallet(wallet.id)}>Connect {wallet.name}</button>)}
+                {getInjectedSolanaWallets().length === 0 && <span className="muted tiny">Open Radar in your Solana wallet browser to connect.</span>}
+              </div>
             )}
 
             <button
@@ -1595,23 +1699,54 @@ export default function Home() {
             </div>
             <div className="table-wrap discovery-table-wrap">
               <table>
-                <thead><tr><th>Token</th><th>Discovery score</th><th>Sources</th><th>Market Cap</th><th>Liquidity</th><th>Risk</th><th>Last observed</th></tr></thead>
+                <thead><tr><th>Token</th><th>Evidence score</th><th>Market rank</th><th>Sources</th><th>Market Cap</th><th>Price</th><th>Liquidity</th><th>Volume 5m / 1h</th><th>Risk</th><th>Last discovered</th></tr></thead>
                 <tbody>
                   {discoveryCandidates.map(candidate => (
                     <tr key={candidate.mint}>
                       <td><strong>{candidate.symbol || "UNKNOWN"}</strong><div className="muted small">{candidate.name || candidate.mint}</div><div className="muted tiny">{candidate.mint}</div></td>
                       <td>{candidate.discovery_score ?? 0}</td>
+                      <td>{candidate.market_rank_score == null ? "Not scored" : `${Number(candidate.market_rank_score).toFixed(1)}/100`}<div className="muted tiny">{candidate.market_rank_coverage == null ? "No market evidence" : `${candidate.market_rank_coverage}% coverage`}</div></td>
                       <td>{candidate.source_count ?? 0}<div className="muted tiny">{safeJsonStringArray(candidate.source_summary_json).join(" · ")}</div></td>
                       <td title={candidate.market_cap_source || "Market-cap source unavailable"}>
-                        {candidate.market_cap_usd != null ? money(candidate.market_cap_usd) : candidate.market_cap_sol != null ? `${Number(candidate.market_cap_sol).toFixed(2)} SOL` : "—"}
-                        {candidate.market_cap_observed_at && <div className="muted tiny">{marketCapAge(candidate.market_cap_observed_at)}</div>}
+                        {candidate.market_cap_usd != null ? <strong>{money(candidate.market_cap_usd)}</strong> : candidate.market_cap_sol != null ? <strong>{Number(candidate.market_cap_sol).toFixed(3)} SOL</strong> : "Missing"}
+                        {candidate.market_cap_usd != null && candidate.market_cap_sol != null && <div className="muted tiny">{Number(candidate.market_cap_sol).toFixed(3)} SOL</div>}
+                        <div className="muted tiny">{candidate.market_cap_observed_at ? marketCapAge(candidate.market_cap_observed_at) : "freshness unavailable"}</div>
+                        <div className="muted tiny">{candidate.market_cap_source || "source unavailable"}</div>
                       </td>
-                      <td>{candidate.liquidity_usd == null ? "—" : money(candidate.liquidity_usd)}</td>
+                      <td>{candidate.price_usd == null ? "Missing" : money(candidate.price_usd)}{candidate.price_sol != null && <div className="muted tiny">{Number(candidate.price_sol).toPrecision(5)} SOL</div>}</td>
+                      <td>{candidate.liquidity_usd == null ? "Missing" : money(candidate.liquidity_usd)}</td>
+                      <td>{candidate.volume_5m_usd == null ? "Missing" : money(candidate.volume_5m_usd)} / {candidate.volume_1h_usd == null ? "Missing" : money(candidate.volume_1h_usd)}</td>
                       <td>{candidate.risk_score == null ? "UNKNOWN" : String(candidate.risk_score) + "/100"}</td>
                       <td>{candidate.last_discovered_at ? new Date(candidate.last_discovered_at).toLocaleString() : "—"}</td>
                     </tr>
                   ))}
-                  {!discoveryCandidates.length && <tr><td colSpan={7} className="muted">No evidence-backed candidates yet. Run a market scan and check that the Worker migration is applied.</td></tr>}
+                  {!discoveryCandidates.length && <tr><td colSpan={10} className="muted">No evidence-backed candidates yet. Run a market scan and check that the Worker migration is applied.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <div className="discovery-view-intro"><div><span className="workspace-kicker">NARRATIVE INTELLIGENCE</span><h3>Could this meme catch on?</h3><p className="muted small">Public web and social research checks cultural hooks, attention, community pickup and counter-evidence. Scores are qualitative signals, not probabilities.</p></div><button className="filter-pill" onClick={researchNarratives} disabled={busy}>Research new candidates</button></div>
+            <div className="table-wrap discovery-table-wrap">
+              <table>
+                <thead><tr><th>Token</th><th>Viral potential</th><th>Momentum</th><th>Research thesis</th><th>Evidence</th><th>Risks / caveats</th><th>Last researched</th></tr></thead>
+                <tbody>
+                  {narrativeAssessments.map(item => {
+                    let evidence: any[] = [];
+                    let catalysts: string[] = [];
+                    let risks: string[] = [];
+                    try { evidence = JSON.parse(item.evidence_json || "[]"); } catch { evidence = []; }
+                    try { catalysts = JSON.parse(item.catalysts_json || "[]"); } catch { catalysts = []; }
+                    try { risks = JSON.parse(item.risks_json || "[]"); } catch { risks = []; }
+                    return <tr key={item.mint}>
+                      <td><strong>{item.symbol || "UNKNOWN"}</strong><div className="muted tiny">{item.name || item.mint}</div></td>
+                      <td><strong>{item.viral_potential_score == null ? "Unknown" : String(item.viral_potential_score) + "/100"}</strong><div className="muted tiny">{String(item.status || "unavailable").replaceAll("_"," ")} · {item.confidence || "low"} confidence</div></td>
+                      <td>{String(item.momentum_label || "insufficient data").replaceAll("_"," ")}</td>
+                      <td>{item.thesis || "No research summary available."}<div className="muted tiny">{catalysts.slice(0,2).join(" · ")}</div></td>
+                      <td>{item.mention_count || 0} matching items · {item.source_count || 0} source types<div className="muted tiny">{evidence.slice(0,3).map((source:any) => source.url ? <a key={source.url} href={source.url} target="_blank" rel="noreferrer">{source.source}</a> : source.source).reduce((prev:any, curr:any) => prev ? <>{prev} · {curr}</> : curr, null)}</div></td>
+                      <td>{risks.slice(0,3).join(" · ") || "No specific caution found; coverage may be incomplete."}</td>
+                      <td>{item.assessed_at ? new Date(item.assessed_at).toLocaleString() : "—"}<div className="muted tiny">{item.fresh_until && Date.parse(item.fresh_until) > Date.now() ? "Fresh" : "Refresh due"}</div></td>
+                    </tr>;
+                  })}
+                  {!narrativeAssessments.length && <tr><td colSpan={7} className="muted">Narrative research has not run yet. A bounded web research pass runs during market discovery; use Research new candidates to trigger it manually.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -2408,11 +2543,16 @@ export default function Home() {
             <div className="portfolio-stats">
               <div>
                 <span className="muted small">Total Virtual Equity</span>
-                <strong>{usd(portfolio?.total_equity_usd)}</strong>
+                <strong>{usd(portfolio?.total_equity_usd)}{portfolio?.equity_status === "partial" && <span className="muted tiny"> · partial</span>}</strong>
+                {portfolio?.equity_status === "partial" && <div className="muted tiny">{portfolio.data_quality?.stalePricePositions || 0} stale · {portfolio.data_quality?.unknownPricePositions || 0} missing price(s); excluded from valuation.</div>}
               </div>
               <div>
                 <span className="muted small">Available Cash</span>
                 <strong>{usd(portfolio?.cash_balance)}</strong>
+              </div>
+              <div>
+                <span className="muted small">Unrealized P&L</span>
+                <strong>{portfolio?.equity_status === "partial" ? "Incomplete — stale prices" : usd(portfolio?.unrealized_pnl_usd)}</strong>
               </div>
               <div>
                 <span className="muted small">Realized P&L / Win Rate</span>
@@ -2452,12 +2592,12 @@ export default function Home() {
                 <div>
                   <strong>{p.symbol || p.mint.slice(0, 8)}</strong>
                   <div className="muted small">
-                    {p.quantity.toFixed(4)} tokens · Entry: {usd(p.entry_value_usd)} · Current: {money(p.quantity * (p.current_price_usd || p.entry_price_usd))}
+                    {p.quantity.toFixed(6)} tokens · Remaining cost: {usd(p.entry_value_usd)} · Current: {p.price_status === "fresh" && p.current_price_usd != null ? money(p.quantity * p.current_price_usd) : p.price_status === "stale" ? "Unavailable · stale price" : "Unavailable · no price"}
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                  <span style={{ fontWeight: 700, color: (p.unrealized_pnl_usd || 0) >= 0 ? "#86efac" : "#fca5a5" }}>
-                    {usd(p.unrealized_pnl_usd)} ({(p.unrealized_pnl_pct || 0) > 0 ? "+" : ""}{p.unrealized_pnl_pct || 0}%)
+                  <span style={{ fontWeight: 700, color: p.unrealized_pnl_usd == null ? "var(--muted)" : p.unrealized_pnl_usd >= 0 ? "#86efac" : "#fca5a5" }}>
+                    {p.price_status === "fresh" && p.unrealized_pnl_usd != null ? `${usd(p.unrealized_pnl_usd)} (${(p.unrealized_pnl_pct || 0) > 0 ? "+" : ""}${p.unrealized_pnl_pct || 0}%)` : "— · price unavailable"}
                   </span>
                   <button className="button outline" style={{ padding: "5px 10px", fontSize: 11 }} disabled={busy} onClick={() => paperSell(p.id, 0.25)}>
                     Sell 25%
@@ -2474,30 +2614,31 @@ export default function Home() {
           </div>
         )}
 
-        {/* SECTION 9: DIRECT IN-DASHBOARD PHANTOM / JUPITER LIVE SWAPS */}
+        {/* SECTION 9: WALLET CONNECTION / JUPITER SWAP WORKSPACE */}
         {tab === "live_swap" && (
           <div>
-            <h3>Direct In-Dashboard Phantom & Jupiter Live Swaps</h3>
+            <h3>Wallet connection & Jupiter swap workspace</h3>
             <p className="muted small">
-              Non-custodial trading powered by Jupiter v6 Aggregator. Transactions are constructed and signed directly via your Phantom wallet.
+              Connect a supported Solana wallet to inspect its balances. Wallet keys remain in the wallet; no seed phrase or private key is requested. Live swaps remain disabled until separately authorised.
             </p>
 
             {!phantomAddress ? (
               <div className="empty" style={{ background: "#0e1622", borderRadius: 12, padding: 30 }}>
-                <h3>Connect Phantom Wallet to Enable Live Non-Custodial Trading</h3>
+                <h3>Connect a Solana wallet</h3>
                 <p className="muted small" style={{ maxWidth: 460, margin: "10px auto 20px" }}>
-                  Transactions are signed securely and non-custodially directly in your Phantom extension. Degen Radar never touches private keys.
+                  Choose a wallet available in this browser session. The wallet controls the selected account; Radar never requests recovery phrases or private keys.
                 </p>
-                <button className="button warning" onClick={connectPhantom}>
-                  Connect Phantom Wallet
-                </button>
+                <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
+                  {getInjectedSolanaWallets().map(wallet => <button key={wallet.id} className="button warning" onClick={() => void connectWallet(wallet.id)}>Connect {wallet.name}</button>)}
+                  {getInjectedSolanaWallets().length === 0 && <span className="muted tiny">Open this page inside Phantom, Solflare or Backpack to connect.</span>}
+                </div>
               </div>
             ) : (
               <div>
                 <div className="card" style={{ marginBottom: 14, padding: 14 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
                     <strong>Wallet balances</strong>
-                    <button className="button outline" style={{ padding: "5px 10px", fontSize: 11 }} disabled={walletBalancesBusy} onClick={() => void fetchWalletBalances(phantomAddress)}>
+                    <button className="button outline" style={{ padding: "5px 10px", fontSize: 11 }} disabled={walletBalancesBusy} onClick={() => phantomAddress && void fetchWalletBalances(phantomAddress)}>
                       {walletBalancesBusy ? "Refreshing…" : "Refresh"}
                     </button>
                   </div>
@@ -2525,7 +2666,7 @@ export default function Home() {
                     <input
                       placeholder="Paste Solana token mint address..."
                       value={liveSwapMint}
-                      onChange={e => setLiveSwapMint(e.target.value)}
+                      onChange={e => { setLiveSwapMint(e.target.value); setLiveQuote(null); }}
                     />
                   </label>
                   <div style={{display:"flex",gap:8,marginBottom:12}}>
@@ -2539,13 +2680,13 @@ export default function Home() {
                       step="any"
                       min="0.000000001"
                       value={liveSwapAmount}
-                      onChange={e => setLiveSwapAmount(e.target.value)}
+                      onChange={e => { setLiveSwapAmount(e.target.value); setLiveQuote(null); }}
                     />
                   </label>
                   <button
                     className="button primary"
                     disabled={quoteBusy || !liveSwapMint.trim()}
-                    onClick={() => fetchJupiterQuote(liveSwapMint.trim(), Number(liveSwapAmount), liveSwapDirection)}
+                    onClick={() => fetchJupiterQuote(liveSwapMint.trim(), liveSwapAmount, liveSwapDirection)}
                   >
                     {quoteBusy ? "Quoting…" : `Get Live ${liveSwapDirection === "buy" ? "Buy" : "Sell"} Quote`}
                   </button>
@@ -2578,7 +2719,7 @@ export default function Home() {
                         disabled={swapExecuting}
                         onClick={executeDirectSwap}
                       >
-                        {swapExecuting ? "Signing & Confirming on Solana..." : "⚡ Approve & Execute Swap in Phantom"}
+                        {swapExecuting ? "Signing & Confirming on Solana..." : `⚡ Approve & Execute Swap in ${walletProviderName || "your wallet"}`}
                       </button>
                     </div>
 
@@ -2597,6 +2738,9 @@ export default function Home() {
                           >
                             View Transaction on Solscan ↗
                           </a>
+                          <button className="button outline" style={{marginLeft:10,padding:"5px 9px",fontSize:11}} onClick={() => void refreshSwapStatus()}>
+                            Check status
+                          </button>
                         </div>
                       </div>
                     )}
@@ -3054,7 +3198,7 @@ export default function Home() {
               </label>
 
               <div className="notice info" style={{ marginTop: 14 }}>
-                <strong>Trading Principles:</strong> Simulation Mode is always the default. In Live Mode, all transactions are reviewed and signed client-side via Phantom. Your private keys never touch this app.
+                <strong>Trading Principles:</strong> Simulation Mode is always the default. Wallet connection is non-custodial. Any future transaction must be reviewed and signed by the selected wallet; private keys never enter this app. Live trading is currently disabled.
               </div>
             </div>
           </div>

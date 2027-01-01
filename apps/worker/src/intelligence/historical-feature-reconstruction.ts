@@ -54,7 +54,7 @@ export class HistoricalFeatureReconstructionService {
        WHERE s.id = (
          SELECT p.id FROM token_snapshots p
          WHERE p.mint=s.mint AND p.observed_at=s.observed_at
-         ORDER BY COALESCE(p.liquidity_usd,0) DESC, COALESCE(p.pair_address,''), p.id
+         ORDER BY p.liquidity_usd DESC, p.pair_address, p.id
          LIMIT 1
        )
        AND NOT EXISTS (

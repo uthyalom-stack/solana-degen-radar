@@ -88,20 +88,43 @@ function domainOf(url: string): string | null {
 export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, unknown>> {
   const db = env.DB;
   const summary: Record<string, number | string> = {};
+  // Read only the newest market snapshots. The former tokens-first query
+  // sorted the entire tokens table by COALESCE(snapshot time, first-seen time),
+  // which caused millions of D1 row reads for a 30-token result.
   const tokens = await db.prepare(
     `SELECT t.mint,t.name,t.symbol,t.source,t.launchpad,t.creator_address,t.metadata_json,t.decimals,
        s.price_usd,s.liquidity_usd,s.volume_5m_usd,s.volume_1h_usd,s.observed_at
-     FROM tokens t LEFT JOIN token_snapshots s ON s.id = (
-       SELECT s2.id FROM token_snapshots s2 WHERE s2.mint=t.mint ORDER BY s2.observed_at DESC LIMIT 1
-     )
-     ORDER BY COALESCE(s.observed_at,t.first_seen_at) DESC LIMIT 30`
+     FROM token_snapshots s
+     JOIN tokens t ON t.mint=s.mint
+     ORDER BY s.observed_at DESC LIMIT 500`
   ).all<any>();
-  const rows = tokens.results || [];
+  const rows: any[] = [];
+  const seenMints = new Set<string>();
+  for (const row of tokens.results || []) {
+    const mint = String(row.mint || "");
+    if (!mint || seenMints.has(mint)) continue;
+    seenMints.add(mint);
+    rows.push(row);
+    if (rows.length >= 30) break;
+  }
   let evidenceCount = 0;
   let routeChecks = 0;
 
+  // Load one bounded, index-ordered social window for the whole pass. Querying
+  // the same 1,000-row window separately for every token alias multiplied D1
+  // reads by the number of tokens and aliases.
+  const recentSocialEvents = await db.prepare(
+    "SELECT source,source_id,observed_at,url,text_content,metrics_json FROM social_events ORDER BY observed_at DESC LIMIT 1000",
+  ).all<any>();
+  const socialWindow = recentSocialEvents.results || [];
+
   // (1) Raw RPC discovery is performed by SolanaRpcClient and inserted before this pass.
-  summary.raw_rpc_candidates = await db.prepare("SELECT COUNT(*) AS n FROM tokens WHERE source='solana_rpc'").first<any>().then(x => Number(x?.n || 0));
+  const rawRpcCandidates = await db.prepare(
+    "SELECT mint FROM tokens WHERE source='solana_rpc' ORDER BY first_seen_at DESC LIMIT 500",
+  ).all<{ mint: string }>();
+  const rawRpcCandidateCount = rawRpcCandidates.results?.length || 0;
+  summary.raw_rpc_candidates = rawRpcCandidateCount;
+  summary.raw_rpc_candidates_capped = rawRpcCandidateCount === 500 ? "500+" : "exact";
 
   // (2) Wallet relationships: retain graph evidence; a shared funder or co-buy is not proof of common ownership.
   for (const token of rows) {
@@ -146,10 +169,12 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
   for (const token of rows) {
     const terms = [asText(token.symbol), asText(token.name)].filter(x => x.length >= 4).slice(0, 2);
     for (const term of terms) {
-      const mentions = await db.prepare(
-        "SELECT source,source_id,observed_at,url,text_content,metrics_json FROM social_events WHERE lower(text_content) LIKE ? ORDER BY observed_at DESC LIMIT 8"
-      ).bind(`%${term.toLowerCase()}%`).all<any>();
-      for (const mention of mentions.results || []) {
+      // Match against the one bounded recent window already loaded above.
+      // A leading-wildcard LIKE cannot use a normal text index.
+      const mentions = socialWindow
+        .filter(mention => String(mention.text_content || "").toLowerCase().includes(term.toLowerCase()))
+        .slice(0, 8);
+      for (const mention of mentions) {
         await recordDiscoveryEvidence(db, token.mint, "social_narrative", `${mention.source}:${mention.source_id}`,
           "token_alias_mention", "weak", { matchedTerm: term, source: mention.source, url: mention.url, text: String(mention.text_content || "").slice(0, 500), metrics: mention.metrics_json }, mention.observed_at);
         evidenceCount++;
@@ -162,36 +187,44 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
     const events = await db.prepare(
       "SELECT event_type,observed_at,raw_json FROM pumpportal_events WHERE mint=? ORDER BY observed_at DESC LIMIT 10"
     ).bind(token.mint).all<any>();
-    for (const event of events.results || []) {
+    for (const [eventIndex, event] of (events.results || []).entries()) {
+      // Use a stable row ID so repeated scheduled passes do not append the same
+      // PumpPortal event to launchpad_observations again.
+      const launchpadEventId = `launchpad:${token.mint}:${event.event_type}:${event.observed_at}`;
       await db.prepare(
         `INSERT OR IGNORE INTO launchpad_observations (id,mint,launchpad,event_type,observed_at,evidence_json)
          VALUES (?,?,?,?,?,?)`
-      ).bind(makeId(), token.mint, token.launchpad || "pumpfun", event.event_type, event.observed_at, event.raw_json || "{}").run();
-      await recordDiscoveryEvidence(db, token.mint, "launchpad", `pumpportal:${event.event_type}:${event.observed_at}`,
-        "launchpad_event", "confirmed", { launchpad: token.launchpad || "pumpfun", eventType: event.event_type, raw: event.raw_json }, event.observed_at);
-      await EvidenceLedger.record(db, {
-        entityType: "token",
-        entityId: token.mint,
-        evidenceFamily: "launchpad",
-        evidenceType: "pumpportal_launch_event",
-        provider: "pumpportal",
-        sourceRecordId: `pumpportal:${token.mint}:${event.event_type}:${event.observed_at}`,
-        sourceEventAt: null,
-        observedAt: isoNow(),
-        payload: {
-          launchpad: token.launchpad || "pumpfun",
-          eventType: event.event_type,
-          providerObservedAt: event.observed_at,
-          raw: event.raw_json || "{}",
-          timestampCaveat: "The stored timestamp is when this worker observed the PumpPortal event; no independent provider event timestamp was parsed here.",
-        },
-        schemaVersion: "1",
-        parserVersion: "pumpportal-event-v1",
-        qualityStatus: "observed",
-        confidenceClass: "strong",
-        confidenceReason: "A persisted PumpPortal event is linked to this mint; launchpad event data does not establish future tradability or project legitimacy.",
-        idempotencyKey: `pumpportal:${token.mint}:${event.event_type}:${event.observed_at}`,
-      });
+      ).bind(launchpadEventId, token.mint, token.launchpad || "pumpfun", event.event_type, event.observed_at, event.raw_json || "{}").run();
+      // pumpportal_events and launchpad_observations retain the full event history.
+      // Discovery evidence and the canonical ledger keep the latest event per
+      // token; the raw event table remains the source for older launch events.
+      if (eventIndex === 0) {
+        await recordDiscoveryEvidence(db, token.mint, "launchpad", `pumpportal:${event.event_type}:${event.observed_at}`,
+          "launchpad_event", "confirmed", { launchpad: token.launchpad || "pumpfun", eventType: event.event_type, raw: event.raw_json }, event.observed_at);
+        await EvidenceLedger.record(db, {
+          entityType: "token",
+          entityId: token.mint,
+          evidenceFamily: "launchpad",
+          evidenceType: "pumpportal_launch_event",
+          provider: "pumpportal",
+          sourceRecordId: `pumpportal:${token.mint}:${event.event_type}:${event.observed_at}`,
+          sourceEventAt: null,
+          observedAt: isoNow(),
+          payload: {
+            launchpad: token.launchpad || "pumpfun",
+            eventType: event.event_type,
+            providerObservedAt: event.observed_at,
+            raw: event.raw_json || "{}",
+            timestampCaveat: "The stored timestamp is when this worker observed the PumpPortal event; no independent provider event timestamp was parsed here.",
+          },
+          schemaVersion: "1",
+          parserVersion: "pumpportal-event-v1",
+          qualityStatus: "observed",
+          confidenceClass: "strong",
+          confidenceReason: "A persisted PumpPortal event is linked to this mint; launchpad event data does not establish future tradability or project legitimacy.",
+          idempotencyKey: `pumpportal:${token.mint}:${event.event_type}:${event.observed_at}`,
+        });
+      }
       evidenceCount++;
     }
     if (token.launchpad) {
@@ -443,9 +476,10 @@ export async function runMultiSourceDiscovery(env: Env): Promise<Record<string, 
 
   // (4b) Narrative-before-token: extract recurring hashtags/cashtags from public social observations
   // even when no token mint currently matches the term.
+  const socialCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   const socialRows = await db.prepare(
-    "SELECT source,source_id,observed_at,text_content,metrics_json,url FROM social_events WHERE julianday(observed_at)>=julianday('now','-24 hours') ORDER BY observed_at DESC LIMIT 1000"
-  ).all<any>();
+    "SELECT source,source_id,observed_at,text_content,metrics_json,url FROM social_events WHERE observed_at>=? ORDER BY observed_at DESC LIMIT 1000"
+  ).bind(socialCutoff).all<any>();
   const emerging = new Map<string,{display:string;type:string;count:number;sources:Set<string>;engagement:number;evidence:any[]}>();
   for (const post of socialRows.results || []) {
     const body = String(post.text_content || "");

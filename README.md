@@ -141,6 +141,15 @@ A complete Solana meme-coin discovery, social viral intelligence, on-chain token
   - `0021_ai_usage_daily.sql`: daily Workers AI request accounting.
   - `0022_market_cap_sol_and_pnl_details.sql`: SOL-denominated market-cap and detailed P&L fields.
   - `0023_operational_errors.sql`: bounded API and scheduled-job error reporting (30-day retention).
+  - `0024_scanner_query_efficiency.sql`: indexes for bounded recent-token, pool, snapshot and scanner-reservation queries.
+
+### Scanner and market-data behavior
+- Manual scans (POST /api/scan) and scheduled market-discovery runs share the same scanner and atomic run reservation; a concurrent request is returned as skipped rather than creating a duplicate run.
+- Scan responses distinguish success, partial, error and skipped, include a human-readable message, and retain DEX Screener, PumpPortal and Solana RPC provider failures.
+- PumpPortal's Durable Object persists raw new-token and migration events. The scanner materializes token rows and bonding-curve snapshots only for bounded launch candidates; unprocessed launches remain discoverable from the raw event table.
+- PumpPortal event IDs and token-snapshot IDs are deterministic, while database uniqueness constraints prevent duplicate token and snapshot records.
+- Multi-source discovery reads a bounded recent snapshot window and one shared recent social-event window. OHLCV collection prioritizes the cursor queue and checks only a bounded recent snapshot window for new pools.
+- DEX Screener 403/429 responses open a provider cooldown and are reported in scan diagnostics; Solana RPC uses configured primary/fallback endpoints and reports failures when no endpoint returns usable data.
 
 ### Operational error reporting
 - Unexpected API failures are persisted with a request ID, route, error name/message and bounded stack trace; client responses return HTTP 500 with the request ID rather than exposing internal exception text.
