@@ -868,7 +868,11 @@ export default function Home() {
           body: payload,
         })
       );
-      if (result) paperOrderKeysRef.current.delete(identity);
+      if (result) {
+        paperOrderKeysRef.current.delete(identity);
+        const refreshed = await apiRequest<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(activeSession)}`);
+        if (activeSessionRef.current === activeSession) setPortfolio(refreshed);
+      }
       return result;
     } finally {
       paperOrderLockRef.current = false;
