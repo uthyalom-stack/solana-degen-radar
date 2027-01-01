@@ -606,7 +606,7 @@ export default function Home() {
     const { provider, name } = selected;
     const generation = walletGuardRef.current!.invalidate();
     try {
-      const response = await provider.connect();
+      const response: any = await provider.connect();
       if (generation !== walletGuardRef.current!.generation) return;
       const address = getSolanaAddress(response?.publicKey || provider.publicKey);
       if (!address) throw new Error("The wallet did not return a valid Solana account.");
