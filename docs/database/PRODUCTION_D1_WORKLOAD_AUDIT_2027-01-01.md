@@ -340,3 +340,17 @@ The production `pool_ohlcv_candles` table is empty at export time. Thus the OHLC
 The `wallet_funding_edges`, `wallet_token_transfer_observations` and `wallet_native_transfer_observations` tables are also empty at export time. The schema exists, but this particular production dataset does not yet contain persisted wallet funding/transfer graph observations in those tables. The `wallets` table does contain 79 rows and `creator_launch_outcomes` contains 8.
 
 Data-only exports for `tokens` and `pumpportal_events` both exceeded the extraction service's content-size limit. Their exact row counts and per-table export byte sizes remain unavailable through the current extraction path. D1 Insights recorded 43,108 PumpPortal raw-event INSERT executions across Dec 30, Dec 31 and Jan 1 through 19:00 UTC (11,948 + 18,794 + 12,366). Those are executions, not a certified distinct-row count; the query-level rows-written units were exactly four per execution in the same windows, consistent with each successful event insert touching the table row and its three indexes. This strongly suggests a similar number of inserted events, but the exact count must still come from the table dump or a post-reset count query.
+
+
+## 17. Cloudflare Worker observability cross-check
+
+Cloudflare Workers Observability was queried for 2026-12-30 00:00 UTC through 2027-01-01 19:00 UTC.
+
+The account returned only **73 persisted telemetry events** in the `cloudflare-workers` dataset:
+- `solana-degen-radar-dashboard`: 68 events on Dec 30.
+- `verane`: 3 events on Dec 30 and 2 on Jan 1.
+- `solana-degen-radar` (the API/scanner Worker): **no events returned** in this time window.
+
+The discovered service values and trigger values likewise contain dashboard fetch routes but no API Worker scheduled-trigger events. This means Cloudflare Observability cannot currently reconcile the API Worker cron delivery/execution gaps from the available persisted telemetry. It does not prove that the API Worker had zero invocations; it proves that this Observability dataset has no matching persisted API Worker events for the requested window.
+
+The current source `wrangler.toml` specifies observability enabled with a 0.1 sampling rate, but the latest deployed Worker version predates the main-branch commit containing the newer operational-observability work. The actual live Worker telemetry configuration and logging coverage therefore need verification after a compatible deployment. Do not use the dashboard's 73-event count as a proxy for scanner cron invocations.
