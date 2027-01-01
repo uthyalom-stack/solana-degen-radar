@@ -63,7 +63,7 @@ const env = { PAPER_STARTING_BALANCE: "1000", PAPER_FEE_BPS: "10", PAPER_MAX_PRI
 
 test("Paper trading buy, repeated partial sells and full close reconcile balances, fees and PnL", async () => {
   const db = createDatabase();
-  await seedToken(db);
+  await seedToken(db, 0.5, new Date(Date.now() - 10_000).toISOString());
   await PaperTradingEngine.createSession(db, env, "phase7-test", 1000, "Phase 7 test");
 
   const buy = await PaperTradingEngine.buy(db, env, MINT, 100, 50, "phase7-test");
@@ -78,13 +78,13 @@ test("Paper trading buy, repeated partial sells and full close reconcile balance
   assert.equal(portfolio.positions[0].quantity, buy.quantity);
 
   await db.prepare("INSERT INTO token_snapshots (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_1h_usd,raw_json) VALUES (?,?,?,?,?,?,?,?)")
-    .bind("snapshot-up", MINT, "test-pair", new Date(Date.now()-1_000).toISOString(), 0.75, 100_000, 60_000, "{}").run();
+    .bind("snapshot-up", MINT, "test-pair", new Date(Date.now()-5_000).toISOString(), 0.75, 100_000, 60_000, "{}").run();
   const first = await PaperTradingEngine.sell(db, env, buy.positionId, 50, "phase7-test", 0.25);
   assert.ok(first.realizedPnlUsd > 0);
   assert.ok(first.remainingQuantity > 0);
 
   await db.prepare("INSERT INTO token_snapshots (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_1h_usd,raw_json) VALUES (?,?,?,?,?,?,?,?)")
-    .bind("snapshot-up-2", MINT, "test-pair", new Date(Date.now()-500).toISOString(), 0.6, 100_000, 60_000, "{}").run();
+    .bind("snapshot-up-2", MINT, "test-pair", new Date(Date.now()-1_000).toISOString(), 0.6, 100_000, 60_000, "{}").run();
   const second = await PaperTradingEngine.sell(db, env, buy.positionId, 50, "phase7-test", 0.5);
   assert.ok(second.remainingQuantity > 0);
   const final = await PaperTradingEngine.sell(db, env, buy.positionId, 50, "phase7-test", 1);
