@@ -144,8 +144,10 @@ export interface PaperPosition {
   exit_price_usd?: number | null;
   realized_pnl_usd?: number | null;
   current_price_usd?: number | null;
-  unrealized_pnl_usd?: number;
-  unrealized_pnl_pct?: number;
+  current_value_usd?: number | null;
+  unrealized_pnl_usd?: number | null;
+  unrealized_pnl_pct?: number | null;
+  total_pnl_usd?: number | null;
   price_updated_at?: string;
   price_status?: "fresh" | "stale" | "unknown";
   is_stale_price?: boolean;
@@ -174,6 +176,7 @@ export interface PaperPortfolio {
   starting_balance: number;
   cash_balance: number;
   total_equity_usd: number;
+  equity_status?: "complete" | "partial";
   unrealized_pnl_usd: number;
   realized_pnl_usd: number;
   win_rate_pct: number;
