@@ -138,7 +138,7 @@ export class LiveSwapService {
     if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(inputMint) || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(outputMint)) {
       throw new Error("Valid input and output Solana mint addresses are required");
     }
-    if (!/^\\d{1,20}$/.test(amountLamports) || BigInt(amountLamports) <= 0n) {
+    if (!/^\d{1,20}$/.test(amountLamports) || BigInt(amountLamports) <= 0n) {
       throw new Error("Quote amount must be a positive integer string in base units");
     }
     if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 100) {
@@ -180,8 +180,8 @@ export class LiveSwapService {
     if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(userPublicKey) ||
         !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(quoteResponse.inputMint || "")) ||
         !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(quoteResponse.outputMint || "")) ||
-        !/^\\d{1,20}$/.test(String(quoteResponse.inAmount || "")) ||
-        !/^\\d{1,20}$/.test(String(quoteResponse.outAmount || "")) ||
+        !/^\d{1,20}$/.test(String(quoteResponse.inAmount || "")) ||
+        !/^\d{1,20}$/.test(String(quoteResponse.outAmount || "")) ||
         BigInt(String(quoteResponse.inAmount)) <= 0n || BigInt(String(quoteResponse.outAmount)) <= 0n ||
         !Number.isInteger(Number(quoteResponse.slippageBps)) || Number(quoteResponse.slippageBps) < 1 ||
         Number(quoteResponse.slippageBps) > 100) {
