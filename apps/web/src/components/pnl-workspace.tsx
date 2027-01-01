@@ -8,7 +8,7 @@ type PaperPosition = {
   id: string; mint: string; symbol?: string; name?: string; status: "open" | "closed";
   quantity: number; entry_price_usd: number; entry_value_usd: number; fees_usd?: number;
   opened_at?: string; closed_at?: string; exit_price_usd?: number; realized_pnl_usd?: number;
-  current_price_usd?: number; unrealized_pnl_usd?: number; unrealized_pnl_pct?: number;
+  current_price_usd?: number; current_value_usd?: number | null; unrealized_pnl_usd?: number | null; unrealized_pnl_pct?: number | null;
   price_status?: "fresh" | "stale" | "unknown"; price_updated_at?: string;
 };
 type PaperTrade = { position_id: string; side: "buy" | "sell"; notional_usd: number; quantity: number; executed_at: string };
@@ -199,11 +199,12 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
   }
 
   const selectedPaperBuy = selectedPaper ? paperTrades.find(trade => trade.position_id === selectedPaper.id && trade.side === "buy") : undefined;
-  const paperInvested = Number(selectedPaperBuy?.notional_usd || selectedPaper?.entry_value_usd || 0);
+  const paperInvested = Number(selectedPaperBuy?.notional_usd || 0);
   const paperRealizedPnl = Number(selectedPaper?.realized_pnl_usd || 0);
-  const paperUnrealizedPnl = Number(selectedPaper?.unrealized_pnl_usd || 0);
-  const paperPnl = paperRealizedPnl + paperUnrealizedPnl;
-  const paperRoi = paperInvested > 0 ? paperPnl / paperInvested * 100 : 0;
+  const paperMarkAvailable = selectedPaper?.status === "closed" || selectedPaper?.price_status === "fresh";
+  const paperUnrealizedPnl = selectedPaper?.status === "closed" ? 0 : selectedPaper?.unrealized_pnl_usd ?? null;
+  const paperPnl = paperMarkAvailable && paperUnrealizedPnl != null ? paperRealizedPnl + paperUnrealizedPnl : null;
+  const paperRoi = paperInvested > 0 && paperPnl != null ? paperPnl / paperInvested * 100 : null;
   const generatedPositionStatus = generated?.positionStatus || generated?.details?.positionStatus || "closed";
   const generatedTotalPnl = generated
     ? Number(generated.totalPnlUsd ?? (Number(generated.realizedPnlUsd || 0) + Number(generated.unrealizedPnlUsd || 0)))
@@ -230,18 +231,20 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
           <select id="pnl-trade-select" value={selectedId} onChange={event => {setSelectedId(event.target.value);setGenerated(null);}} style={{display:"block",width:"100%",marginTop:8,padding:12,borderRadius:10,background:"var(--panel, #111827)",color:"inherit",border:"1px solid var(--border, #334155)"}}>
             <option value=""> {positions.length ? "Choose a paper position" : "No paper positions yet"} </option>
             {positions.map(position => {
-              const total = Number(position.realized_pnl_usd || 0) + Number(position.unrealized_pnl_usd || 0);
-              return <option key={position.id} value={position.id}>{position.symbol || position.mint.slice(0,8)} · {position.status.toUpperCase()} · {new Date(position.opened_at || position.closed_at || "").toLocaleString()} · {money(total)}</option>;
+              const total = position.status === "closed" || position.price_status === "fresh"
+                ? Number(position.realized_pnl_usd || 0) + Number(position.unrealized_pnl_usd || 0)
+                : null;
+              return <option key={position.id} value={position.id}>{position.symbol || position.mint.slice(0,8)} · {position.status.toUpperCase()} · {new Date(position.opened_at || position.closed_at || "").toLocaleString()} · {total == null ? "PnL unavailable" : money(total)}</option>;
             })}
           </select>
           {selectedPaper && <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:12,marginTop:16}}>
             <div><div className="muted tiny">TOKEN</div><strong>{selectedPaper.symbol || selectedPaper.mint.slice(0,8)}</strong><div className="muted tiny">{selectedPaper.mint.slice(0,18)}…</div></div>
             <div><div className="muted tiny">STATUS</div><strong>{selectedPaper.status.toUpperCase()}</strong></div>
-            <div><div className="muted tiny">INITIAL INVESTED</div><strong>{money(paperInvested)}</strong></div>
+            <div><div className="muted tiny">INITIAL INVESTED</div><strong>{paperInvested > 0 ? money(paperInvested) : "Ledger unavailable"}</strong></div>
             <div><div className="muted tiny">REALIZED PNL</div><strong style={{color:paperRealizedPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperRealizedPnl >= 0 ? "+" : ""}{money(paperRealizedPnl)}</strong></div>
-            {selectedPaper.status === "open" && <div><div className="muted tiny">UNREALIZED PNL</div><strong style={{color:paperUnrealizedPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperUnrealizedPnl >= 0 ? "+" : ""}{money(paperUnrealizedPnl)}</strong></div>}
-            <div><div className="muted tiny">TOTAL PNL</div><strong style={{color:paperPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperPnl >= 0 ? "+" : ""}{money(paperPnl)}</strong></div>
-            <div><div className="muted tiny">ROI</div><strong style={{color:paperRoi >= 0 ? "#4ade80" : "#f87171"}}>{paperRoi >= 0 ? "+" : ""}{paperRoi.toFixed(2)}%</strong></div>
+            {selectedPaper.status === "open" && <div><div className="muted tiny">UNREALIZED PNL</div><strong style={{color:paperUnrealizedPnl == null ? "var(--muted)" : paperUnrealizedPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperUnrealizedPnl == null ? "Unavailable · stale / missing price" : `${paperUnrealizedPnl >= 0 ? "+" : ""}${money(paperUnrealizedPnl)}`}</strong></div>}
+            <div><div className="muted tiny">TOTAL PNL</div><strong style={{color:paperPnl == null ? "var(--muted)" : paperPnl >= 0 ? "#4ade80" : "#f87171"}}>{paperPnl == null ? "Unavailable" : `${paperPnl >= 0 ? "+" : ""}${money(paperPnl)}`}</strong></div>
+            <div><div className="muted tiny">ROI</div><strong style={{color:paperRoi == null ? "var(--muted)" : paperRoi >= 0 ? "#4ade80" : "#f87171"}}>{paperRoi == null ? "Unavailable" : `${paperRoi >= 0 ? "+" : ""}${paperRoi.toFixed(2)}%`}</strong></div>
             {selectedPaper.status === "open" && <div><div className="muted tiny">CURRENT PRICE</div><strong>{price(selectedPaper.current_price_usd)}</strong><div className="muted tiny">Price: {selectedPaper.price_status || "unknown"}</div></div>}
           </div>}
           <div style={{marginTop:18}}><h3>Paper positions ({positions.length})</h3>
@@ -249,9 +252,11 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
               <div className="table-wrap"><table><thead><tr><th>Token</th><th>Status</th><th>Entry / Exit</th><th>Initial Invested</th><th>Total PnL</th><th>Action</th></tr></thead><tbody>
                 {positions.map(position => {
                   const buy = paperTrades.find(trade => trade.position_id === position.id && trade.side === "buy");
-                  const invested = Number(buy?.notional_usd || position.entry_value_usd || 0);
-                  const total = Number(position.realized_pnl_usd || 0) + Number(position.unrealized_pnl_usd || 0);
-                  return <tr key={position.id}><td><strong>{position.symbol || position.mint.slice(0,8)}</strong><div className="muted tiny">{position.mint.slice(0,14)}…</div></td><td>{position.status.toUpperCase()}</td><td>{position.status === "open" ? (position.opened_at ? new Date(position.opened_at).toLocaleString() : "—") : (position.closed_at ? new Date(position.closed_at).toLocaleString() : "—")}</td><td>{money(invested)}</td><td style={{color:total >= 0 ? "#4ade80" : "#f87171"}}>{total >= 0 ? "+" : ""}{money(total)}</td><td><button className="button outline" style={{padding:"6px 10px",fontSize:11}} onClick={() => {setSelectedId(position.id);setGenerated(null);window.scrollTo({top:0,behavior:"smooth"});}}>Select position</button></td></tr>;
+                  const invested = Number(buy?.notional_usd || 0);
+                  const total = position.status === "closed" || position.price_status === "fresh"
+                    ? Number(position.realized_pnl_usd || 0) + Number(position.unrealized_pnl_usd || 0)
+                    : null;
+                  return <tr key={position.id}><td><strong>{position.symbol || position.mint.slice(0,8)}</strong><div className="muted tiny">{position.mint.slice(0,14)}…</div></td><td>{position.status.toUpperCase()}</td><td>{position.status === "open" ? (position.opened_at ? new Date(position.opened_at).toLocaleString() : "—") : (position.closed_at ? new Date(position.closed_at).toLocaleString() : "—")}</td><td>{invested > 0 ? money(invested) : "—"}</td><td style={{color:total == null ? "var(--muted)" : total >= 0 ? "#4ade80" : "#f87171"}}>{total == null ? "Unavailable · stale price" : `${total >= 0 ? "+" : ""}${money(total)}`}</td><td><button className="button outline" style={{padding:"6px 10px",fontSize:11}} onClick={() => {setSelectedId(position.id);setGenerated(null);window.scrollTo({top:0,behavior:"smooth"});}}>Select position</button></td></tr>;
                 })}
               </tbody></table></div>}
           </div>
