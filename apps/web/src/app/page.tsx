@@ -870,8 +870,12 @@ export default function Home() {
       );
       if (result) {
         paperOrderKeysRef.current.delete(identity);
-        const refreshed = await apiRequest<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(activeSession)}`);
-        if (activeSessionRef.current === activeSession) setPortfolio(refreshed);
+        try {
+          const refreshed = await apiRequest<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(activeSession)}`);
+          if (activeSessionRef.current === activeSession) setPortfolio(refreshed);
+        } catch {
+          setError("Paper order executed, but the portfolio refresh failed. Use Refresh to reload the ledger.");
+        }
       }
       return result;
     } finally {
