@@ -1,0 +1,238 @@
+# Database Migration Map — Phases 1–9
+
+**Status:** Audit / proposed target architecture only. No Supabase or Turso database has been provisioned. No production schema or data has been moved.  
+**Repository snapshot audited:** `bd0a98e79eb85c928a230ff1bc379e308cfef542` on `phase-2/scanner-market-data-engine`; PR #32 remains open against `main`.  
+**Current production database:** Cloudflare D1, database `solana-degen-radar`.
+
+## Executive decision
+
+A Supabase + Turso split is technically feasible, but **Turso Free is not automatically sufficient**. Its current Free allowance is 500 million rows read/month, 10 million rows written/month and 5 GB storage. At a hypothetical 60 million reads/day, that is 1.8 billion/month, 3.6 times the Free read allowance. The application's D1 counters cannot be translated one-for-one into Turso counters; the same query must be benchmarked using Turso's accounting.
+
+The proposed ownership boundary is:
+
+- **Supabase = authoritative transactional/core store:** token identity, user/session state, paper and live trade ledgers, AI decisions, canonical evidence references, outcome labels, settings and operational control state.
+- **Turso = high-volume observation store:** market snapshots, raw stream events, OHLCV, social and on-chain observations, historical wallet/holder activity, discovery evidence and scanner cursors that advance those streams.
+- **Cloudflare KV/Durable Objects = ephemeral edge controls:** rate-limit counters and connection/session coordination. Cloudflare Workers remain the application runtime. R2 is a candidate for bulky raw evidence payloads and off-site exports.
+
+This boundary intentionally avoids cross-database foreign keys. The canonical identifiers are token mint, wallet address, event ID, pool address, and immutable evidence ID.
+
+## Production usage evidence
+
+Cloudflare D1 Insights was queried read-only for database `solana-degen-radar`.
+
+| UTC window | Rows read | Rows written | Queries |
+|---|---:|---:|---:|
+| 2026-12-30 | 6,208,624 | 234,820 | 109,040 |
+| 2026-12-31 | 12,600,801 | 235,186 | 89,166 |
+| Two active days combined | 18,809,425 | 470,006 | 198,206 |
+
+The Dec 31 workload, if repeated for 30 days, would be approximately **378 million D1 rows-read units and 7.06 million D1 rows-written units/month**. This is a simple workload extrapolation, not a forecast and not a Turso-equivalent count. The 60m/day scenario in the project discussion would be 1.8b/month and would exceed Turso Free if its own counter reached that level.
+
+Top Dec 31 D1 read-query shapes:
+
+| Query shape | Executions | D1 rows read |
+|---|---:|---:|
+| Token list with correlated latest-snapshot lookup | 469 | 9,253,534 |
+| Pool selection using tokens-first correlated snapshot/cursor lookups | 308 | 5,780,549 |
+| Full count of `tokens WHERE source='solana_rpc'` | 155 | 1,657,990 |
+| PumpPortal 7-day mint aggregation | 52 | 1,228,968 |
+| Point-in-time snapshot candidate selection | 233 | 947,882 |
+
+The first two are the dominant confirmed read hotspots. The pool-selection query is present on `main` in `apps/worker/src/discovery/market-history.ts`; the Phase 2 PR replaces it with a small cursor queue and a bounded recent-snapshot window. PR #32 also describes bounded PumpPortal aggregation, shared social-event windows, and capped raw-RPC candidate selection. Those changes are on the development branch, not production `main`.
+
+High write activity on Dec 31 included approximately 18,794 PumpPortal event insert attempts, 18,496 token upsert attempts, 5,893 canonical evidence insert attempts, 2,783 discovery-evidence insert attempts, 760 point-in-time feature snapshot inserts and 456 token snapshot upserts. D1's `rows_written` metric includes storage/index work and must not be treated as a literal count of distinct application records.
+
+Cloudflare reported a current D1 file size of **178,221,056 bytes (~170 MiB)** and 76 tables in its database metadata. The D1 Studio row-count/table-inventory query was blocked by the exhausted Free daily row-read allowance. Therefore per-table row counts and per-table byte sizes are not yet verified. The file size is a current snapshot, not a measured growth rate.
+
+## Table-by-table target placement
+
+There are 78 application tables created across the inspected migrations. The table placement below is a target proposal; it does not imply that a migration has happened.
+
+| Table | Migration / phase | Target | Role and consistency note |
+|---|---|---|---|
+| `social_events` | 0001 / P1 | **Turso** | Raw public social posts and metrics; append-only observation history. |
+| `narratives` | 0001 / P1 | **Supabase** | Canonical narrative definitions and current status. |
+| `narrative_signals` | 0001 / P1 | **Turso** | Time-series mention and engagement aggregates. |
+| `tokens` | 0001 / P1 | **Supabase** | Canonical token identity and curated metadata; mint is the stable cross-store key. |
+| `token_snapshots` | 0001 / P1 | **Turso** | High-volume price/liquidity/volume observations; queried in bounded batches by mint. |
+| `token_narratives` | 0001 / P1 | **Supabase** | Current token-to-narrative association used by decision/UI. |
+| `risk_assessments` | 0001, 0010 / P1,P4 | **Supabase** | Versioned risk outputs; retain with token identity and assessment history. |
+| `wallet_observations` | 0001 / P1 | **Turso** | Raw wallet observations; no cross-database FK to canonical wallets. |
+| `alerts` | 0001 / P1 | **Supabase** | Alert fingerprint and delivery state must update atomically. |
+| `paper_portfolios` | 0001,0002,0003 / P1,P6-7 | **Supabase** | Cash balance and operation idempotency are part of the paper ledger. |
+| `paper_positions` | 0001,0002,0005 / P1,P6-7 | **Supabase** | Position quantity, cost basis, close state and session linkage. |
+| `paper_trades` | 0001,0002,0005,0010 / P1,P6-7 | **Supabase** | Immutable trade ledger; must commit with cash and position mutations. |
+| `scanner_runs` | 0001,0024 / P1,P2 | **Supabase** | Atomic scanner reservation and operational run state. |
+| `pumpportal_events` | 0001 / P1 | **Turso** | High-volume raw launch/migration stream; durable ingestion queue. |
+| `provider_statuses` | 0003 / P1 | **Supabase** | Small current provider-health/control-plane state. |
+| `creators` | 0004 / P1,P4 | **Supabase** | Canonical creator profile and derived reputation summary. |
+| `creator_tokens` | 0004 / P1,P4 | **Supabase** | Creator-to-token relationship; keep with creator and token core records. |
+| `wallets` | 0004 / P1,P4 | **Supabase** | Canonical wallet directory and reputation summary. |
+| `wallet_relationships` | 0004 / P1,P4 | **Supabase** | Derived relationship graph used by decisions; keep summary with wallet profiles. |
+| `wallet_activities` | 0004 / P1,P4 | **Turso** | High-volume per-wallet activity history; mint/address keys only. |
+| `holder_snapshots` | 0004 / P1,P4 | **Turso** | Historical holder concentration and top-holder observations. |
+| `breakout_signals` | 0004 / P1,P3 | **Turso** | Time-stamped market signal stream; retain history separately from current assessment. |
+| `paper_sessions` | 0004,0005 / P1,P6-7 | **Supabase** | Session cash and lifecycle are transactionally coupled to paper trades. |
+| `live_transactions` | 0004,0027 / P1,P6-7 | **Supabase** | Submitted/confirming/confirmed/failed/expired state and fee reconciliation. |
+| `backtest_runs` | 0004 / P1,P6-7 | **Supabase** | User-created backtest run configuration and result summary. |
+| `backtest_trades` | 0004 / P1,P6-7 | **Supabase** | Child records must remain consistent with backtest run. |
+| `idempotency_keys` | 0005 / P1,P6-7 | **Supabase** | Persisted API replay responses; keep near protected transactional operations. |
+| `idempotency_reservations` | 0006 / P1,P6-7 | **Supabase** | Pending/completed/failed request reservation; must serialize duplicate trade requests. |
+| `rate_limits` | 0006 / P1 | **Cloudflare KV/DO** | Ephemeral counters with TTL; avoid spending relational DB reads/writes on request throttling. |
+| `pnl_cards` | 0006,0022 / P1,P8 | **Supabase** | Public card source IDs and verification digest must match source ledger. |
+| `survival_predictions` | 0006 / P1,P3 | **Turso** | Time-series model outputs and feature observations; retain by horizon/retention. |
+| `discovery_candidates` | 0007 / P2 | **Turso** | Scanner candidate queue and ranking cache; rebuildable from observations. |
+| `discovery_evidence` | 0007 / P2-P4 | **Turso** | Source-specific discovery observations; canonical decision evidence is separately persisted in Supabase. |
+| `discovery_source_status` | 0007 / P2 | **Supabase** | Small current source status used by scanner diagnostics. |
+| `liquidity_observations` | 0007 / P2-P3 | **Turso** | Time-series liquidity/volume/buy-sell observations. |
+| `bridge_flow_observations` | 0007 / P2-P4 | **Turso** | Raw cross-chain flow observations. |
+| `launchpad_observations` | 0007 / P2-P3 | **Turso** | Launchpad event history; stable mint/event keys. |
+| `bundle_observations` | 0007 / P2-P4 | **Turso** | Bundle/tip/wallet evidence observations. |
+| `route_observations` | 0007 / P2,P6-7 | **Turso** | Historical quote/route availability and price impact. |
+| `token_media_fingerprints` | 0007 / P2-P3 | **Turso** | Media URL/perceptual-hash observations. |
+| `developer_signals` | 0007 / P2-P4 | **Turso** | Source-attributed developer/domain signals. |
+| `program_activity_cursors` | 0007 / P2 | **Turso** | Cursor must commit with the on-chain observation stream it advances. |
+| `emerging_narratives` | 0007 / P2-P3 | **Turso** | Emerging-term frequency/velocity observations. |
+| `performance_activity` | 0008 / P6-7 | **Supabase** | Session-level user activity and streak ledger. |
+| `trade_journal_entries` | 0008 / P6-7 | **Supabase** | User-authored trade thesis, notes and lessons. |
+| `portfolio_risk_settings` | 0008 / P6-7 | **Supabase** | Risk settings read and enforced alongside paper portfolio operations. |
+| `portfolio_risk_events` | 0008 / P6-7 | **Supabase** | Auditable user/session risk events. |
+| `strategy_templates` | 0008 / P6-7 | **Supabase** | User strategy configuration and versionable settings. |
+| `x_mint_mentions` | 0009 / P2-P3 | **Turso** | High-volume post/token mention history. |
+| `x_social_accounts` | 0009 / P2-P4 | **Supabase** | Canonical social account profile/reputation summary. |
+| `x_engagement_snapshots` | 0009 / P2-P3 | **Turso** | Engagement time series per post. |
+| `x_search_schedule` | 0009 / P2 | **Turso** | Search cooldown cursor should live with the X ingestion schedule state. |
+| `address_labels` | 0010 / P4 | **Supabase** | Operator-reviewed canonical address labels and confidence. |
+| `wallet_funding_edges` | 0010 / P4 | **Turso** | Raw funding-transfer graph edges; large append-only chain observation history. |
+| `creator_launch_outcomes` | 0010 / P4 | **Supabase** | Derived creator/token outcome summary used in assessments. |
+| `opportunity_assessments` | 0010 / P3-P4 | **Supabase** | Immutable/versioned opportunity decisions and evidence hash. |
+| `outcome_labels` | 0010,0013 / P3-P4 | **Supabase** | Latest outcome projection used for model evaluation. |
+| `provider_health_history` | 0010 / P2 | **Supabase** | Bounded operational provider-health history. |
+| `evidence_events` | 0012 / P3-P4 | **Supabase** | Canonical immutable evidence ledger; compact metadata/hash in Postgres, bulky payloads externalised to R2. |
+| `assessment_evidence` | 0012 / P4 | **Supabase** | Must commit with assessment and canonical evidence IDs; no cross-database FK. |
+| `point_in_time_feature_snapshots` | 0012 / P3-P4 | **Supabase** | Immutable feature set and cutoff used to reproduce a decision. |
+| `outcome_cohort_tokens` | 0013 / P3-P4 | **Supabase** | Durable outcome-research cohort state. |
+| `outcome_cohort_cursors` | 0013 / P3-P4 | **Supabase** | Must advance atomically with completed outcome batches. |
+| `outcome_label_revisions` | 0013 / P3-P4 | **Supabase** | Append-only versioned labels and supersession chain. |
+| `calibration_reports` | 0013 / P4 | **Supabase** | Approval gate and model-calibration audit record. |
+| `pool_creation_events` | 0014 / P2 | **Turso** | On-chain pool-init event history. |
+| `pool_ohlcv_candles` | 0015 / P2 | **Turso** | Largest expected historical time-series table; partition/retention by pool/timeframe. |
+| `wallet_token_transfer_observations` | 0016 / P4 | **Turso** | Raw SPL transfer/net-delta history. |
+| `wallet_native_transfer_observations` | 0016 / P4 | **Turso** | Raw native SOL transfer history. |
+| `knowledge_documents` | 0017 / P4 | **Turso** | Document metadata kept with its chunks to preserve ingestion consistency. |
+| `knowledge_chunks` | 0017 / P4 | **Turso** | Potentially large searchable text corpus; keep document/chunk writes local to one DB. |
+| `pool_ohlcv_backfill_cursors` | 0018 / P2 | **Turso** | Cursor state must commit with candle ingestion progress. |
+| `pool_creation_scan_cursors` | 0019 / P2 | **Turso** | Cursor state must commit with processed program signatures. |
+| `pool_creation_scan_failures` | 0020 / P2 | **Turso** | Retry/dead-letter state for pool scan signatures. |
+| `ai_usage_daily` | 0021 / P4 | **Supabase** | Daily AI budget counter; atomic increment and decision accounting. |
+| `operational_errors` | 0023 / P2 | **Supabase** | Bounded 30-day operational error records; consider log/R2 export for bulky stacks. |
+| `token_narrative_assessments` | 0025 / P3 | **Supabase** | Latest narrative research result and evidence summary. |
+| `ai_decision_assessments` | 0026 / P4 | **Supabase** | Immutable AI decision result; commit with evidence links and feature snapshot. |
+
+**Placement totals:** 44 Supabase, 33 Turso, 1 Cloudflare KV/Durable Objects.
+
+## Transactional consistency boundaries
+
+These groups must remain inside one database transaction on Supabase:
+
+1. **Paper trading:** `paper_sessions`, `paper_portfolios`, `paper_positions`, `paper_trades`, plus the operation/idempotency reservation. A buy/sell must not change cash without its matching trade and position mutation. The current D1 implementation uses `db.batch([...])` for these mutations; the Supabase implementation must use a real Postgres transaction and retain uniqueness/idempotency constraints.
+2. **Live transaction lifecycle:** `live_transactions` status, wallet identity, blockhash expiry, confirmed slot and network-fee fields. Status changes are idempotent. No live transaction is enabled by this migration plan.
+3. **PnL verification:** `pnl_cards` must reference a source position and exact trade IDs/digest from the same Supabase ledger. Public verification recomputes the digest against the ledger; do not move only one side.
+4. **Canonical decision evidence:** `evidence_events`, `assessment_evidence`, `point_in_time_feature_snapshots`, `opportunity_assessments`, `ai_decision_assessments`, and relevant risk/narrative assessments. The immutable assessment must persist its evidence IDs, source cutoff and hashes together.
+5. **Outcome research:** `outcome_cohort_tokens`, `outcome_cohort_cursors`, `outcome_label_revisions`, and the latest `outcome_labels` projection. Cursor advancement and inserted revisions must commit atomically in Supabase.
+6. **Backtests and calibration:** each `backtest_run` and its `backtest_trades`; each calibration report and its approval state.
+
+Market snapshots in Turso are read inputs, not part of a paper-trade transaction. A paper trade should record the exact market snapshot ID, observed timestamp and price used. Enforce freshness immediately before the Supabase transaction; if the market read is unavailable or stale, fail closed rather than substituting zero or an old price.
+
+## Cross-database contracts
+
+- `tokens.mint` in Supabase is the canonical identity. Turso market/observation tables store the mint as a plain key; no foreign key can span the two databases.
+- No direct SQL join can cross Supabase and Turso. The Worker must bulk-fetch a bounded set from each database and join in application memory. Never implement a per-token N+1 query.
+- Each Turso observation has a deterministic ID/idempotency key, provider, source timestamp, observed timestamp and schema/parser version.
+- Canonical AI assessments store a frozen evidence manifest (IDs + hashes + source cutoff) in Supabase. If an observation is later unavailable, the assessment remains auditable.
+- Keep raw/high-volume payloads out of Supabase's 500 MB Free database quota where possible. Store bulky payload bodies in R2 or the observation store and retain compact, hashed evidence metadata and `payload_ref` in Supabase.
+- Token deletion must become a tombstone/retention operation. Moving `token_snapshots` away from `tokens` removes the current same-database `ON DELETE CASCADE` relationship; an accidental core-token delete must not erase market history.
+
+## Storage and usage model
+
+### What is known
+
+- Current D1 file: ~170 MiB.
+- Dec 31 D1 usage: 12.60m reads and 235,186 writes.
+- Simple 30-day continuation of Dec 31: ~378m D1 reads and ~7.06m D1 writes.
+- Turso Free currently advertises 5 GB storage, 500m rows read/month and 10m rows written/month.
+- Supabase Free currently advertises 500 MB database size/project and unlimited API requests, but no automatic database backups.
+
+### What is not yet measurable
+
+The per-table row counts, average payload sizes, index overhead and daily database-size deltas were not available because D1's read quota was exhausted during this audit. The 170 MiB current file size cannot be split accurately by table without a successful read-only table/byte inventory. Do not present a precise monthly GB-growth figure until that inventory exists.
+
+### Preliminary storage-growth drivers
+
+- `pumpportal_events.raw_json`: likely the largest continuous raw-event growth driver; Dec 31 had 18.8k insert attempts.
+- `evidence_events.payload_json`: canonical evidence growth; keep compact and move bulky source payloads to R2.
+- `discovery_evidence.evidence_json`, `social_events`, X mentions/engagement and wallet-transfer observations: append-only history; require retention/roll-up policies.
+- `token_snapshots` and `pool_ohlcv_candles`: time-series growth; define per-mint/pool retention, hourly/daily aggregation and cold export.
+- `knowledge_chunks.content`: corpus growth is user-driven; keep document metadata and chunks together in Turso to avoid split ingestion transactions.
+
+No storage forecast should be approved until we capture baseline row counts and bytes per table, then measure daily deltas for at least 7 representative days.
+
+## Read/write budget and controls
+
+1. Add per-query telemetry in the Worker: query family, database, execution count, elapsed time, rows returned, rows changed, and an application-level estimate of scanned rows where the engine exposes it.
+2. Capture actual Turso monthly usage from its usage API/dashboard after a representative shadow test. D1 and Turso row-read semantics are not assumed equivalent.
+3. Build a workload replay/benchmark from anonymized production query shapes: dashboard token list, latest snapshot lookup, pool selection, PumpPortal queue selection, social lookup, evidence retrieval, wallet history, OHLCV reads and paper-trade flows.
+4. Add hard budgets and alerts at 50%, 70%, 85% and 95% of each provider's monthly allowance. Stop nonessential historical scans/backfills before core market refresh or transaction ledger work is affected.
+5. Add retention/roll-up policies before moving unbounded tables. Do not rely on a 5 GB quota as a substitute for data lifecycle management.
+6. Batch reads by mint/wallet/pool and use bounded time windows. Replace full-table counts with maintained counters or indexed summary tables where exact counts are not needed.
+7. Revisit the 5-minute cron and the actual job execution count. The D1 Insights query counts and scheduled cadence should be compared to explain duplicate/manual/overlapping runs.
+
+## Failure and recovery design
+
+### If Supabase is offline
+
+- Core trading, paper buy/sell, wallet-bound transaction persistence, AI decision persistence and PnL verification fail closed. Do not accept a trade that cannot atomically persist its ledger.
+- Turso ingestion may continue to collect market/social/on-chain observations. Raw PumpPortal events remain queued in Turso.
+- The Worker retries Supabase materialization with deterministic IDs. A crash after the Supabase write but before marking a Turso event processed is safe because replay is idempotent.
+- On recovery, reconcile token identities, decision manifests and any pending materialization queue before resuming market-dependent trading actions.
+
+### If Turso is offline
+
+- Supabase user portfolios, historical trades, live transaction statuses, saved decisions and verification ledger remain readable.
+- Market-dependent actions and new AI assessments that require current observations pause or return explicit unavailable/stale status. Never substitute a stale quote.
+- Scanner ingestion should buffer in a durable queue/stream where possible; otherwise pause upstream consumers and rely on provider replay/cursors. Do not advance a source cursor until the corresponding event batch is durably stored.
+- After recovery, replay from the last committed cursor, deduplicate by deterministic event IDs, and reconcile gaps before marking the market feed healthy.
+
+### Backups and restore
+
+- Supabase Free has no automatic database backups; manual CLI exports and off-site storage are required. Keep scheduled schema+data dumps encrypted in R2 or another independent location and test restore into a fresh project.
+- Turso Free advertises only 1 day of audit-log retention; its Trust Center says WAL deltas are periodically backed up to S3. Do not treat provider-level WAL backup as the application's independent disaster-recovery copy. Export periodic SQLite/libSQL snapshots and store them off-site.
+- Keep Supabase and Turso backup manifests with timestamp, schema version, row counts, hashes and restore-test result. A restore must reconcile cross-store IDs and cursors.
+- Never restore only one database and immediately resume trading. Run a reconciliation gate first: token/mint references, trade ledger digest, assessment evidence hashes, cursor continuity and duplicate event checks.
+
+## Migration sequence (not yet authorised or executed)
+
+1. **Baseline:** when D1 quota resets, export schema and data safely; capture counts and per-table storage estimates; preserve an immutable backup.
+2. **Schema design:** create Supabase Postgres schemas/constraints and Turso SQLite schemas. Replace cross-database FKs with stable IDs and explicit application-level reconciliation.
+3. **Repository layer:** remove direct D1 assumptions from `Env.DB`; create typed Supabase and Turso repositories. Keep query ownership explicit so no hidden fallback sends core writes to the observation store.
+4. **Shadow reads:** mirror a read-only subset to the new stores and compare outputs against D1 without changing user-visible writes.
+5. **Dual-write with outbox:** use a durable outbox/idempotent replay for event ingestion; never depend on distributed two-phase commit across the two databases.
+6. **Backfill:** migrate core records to Supabase and observation history to Turso in bounded cursor batches; verify counts, hashes, foreign-key-equivalent relationships and latest-state projections.
+7. **Cut over one domain at a time:** market observations first, then read paths, then core ledger only after transaction and restore tests pass.
+8. **Rollback:** retain D1 read-only until the new stores pass workload, consistency and recovery gates. Rollback must be a deliberate routing switch, not a reverse dual-write assumption.
+
+## Explicit blockers / decisions before implementation
+
+- D1 table-level inventory and per-table bytes are still blocked by the current exhausted daily quota.
+- Turso usage counters must be benchmarked; D1 read/write counts are not a direct substitute.
+- Supabase Free's 500 MB database cap and lack of automatic backups make payload minimisation and independent backups mandatory.
+- Current app code uses D1's `prepare/bind/first/all/run/batch` interface and SQLite-specific SQL. Turso should require less SQL conversion than Supabase, but it still needs a proper client/repository adapter. Supabase requires PostgreSQL SQL and transaction rewrites; it is not a connection-string swap.
+- No account/project creation, migration, dual-write, schema change or production deployment is included in this audit.
+
+## Official plan/recovery references
+
+- Turso pricing: https://turso.tech/pricing
+- Turso backup FAQ: https://trust.turso.tech/faq
+- Supabase Free backups: https://supabase.com/kb/faqs/platform/free-plan-backups
+- Supabase backup guide: https://supabase.com/docs/guides/platform/backups
+- Supabase pricing: https://supabase.com/pricing
