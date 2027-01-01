@@ -2422,7 +2422,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     if (path === "/api/wallet/spl" && method === "GET") {
       const wallet = url.searchParams.get("wallet");
-      if (!wallet) throw new ApiError("wallet address required");
+      if (!wallet || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) throw new ApiError("Valid wallet address required", 400);
       return json(await LiveSwapService.getWalletSplBalances(env, wallet));
     }
 
@@ -2474,7 +2474,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       }
       const simulation = await LiveSwapService.simulateSwapTransaction(env, body.swapTransaction);
       if (!simulation.ok) {
-        return json({ ...simulation, message: "Solana simulation rejected this transaction; it must not be signed." }, 422);
+        return json({ ...simulation, error: "Solana simulation rejected this transaction; it must not be signed." }, 422);
       }
       return json(simulation);
     }
