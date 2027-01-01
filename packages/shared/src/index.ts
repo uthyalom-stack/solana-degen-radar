@@ -438,6 +438,8 @@ export interface LiveTransactionRecord {
   submittedAt: string;
   confirmedAt?: string;
   routePlan?: unknown;
+  lastValidBlockHeight?: number;
+  priorityFeeLamports?: number;
 }
 
 // ==========================================
