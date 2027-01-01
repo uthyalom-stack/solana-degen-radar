@@ -458,6 +458,8 @@ export default function Home() {
   const [resetAmount, setResetAmount] = useState("100");
   const [paperSessions, setPaperSessions] = useState<any[]>([]);
   const [activeSession, setActiveSession] = useState("default");
+  const paperOrderLockRef = useRef(false);
+  const paperOrderKeysRef = useRef(new Map<string, string>());
   const [newSessionName, setNewSessionName] = useState("");
   const [showResetModal, setShowResetModal] = useState(false);
 
@@ -818,22 +820,46 @@ export default function Home() {
     if (Array.isArray(r)) setMessage(`Breakout scan complete: ${r.length} active breakout signals detected`);
   }
 
+  async function runPaperOrder(path: "/api/paper/buy" | "/api/paper/sell", label: string, body: Record<string, unknown>) {
+    if (paperOrderLockRef.current) return;
+    paperOrderLockRef.current = true;
+    const payload = JSON.stringify(body);
+    const identity = `${path}:${payload}`;
+    let key = paperOrderKeysRef.current.get(identity);
+    if (!key) {
+      key = crypto.randomUUID();
+      paperOrderKeysRef.current.set(identity, key);
+    }
+    try {
+      const result = await action(label, () =>
+        apiRequest(path, {
+          method: "POST",
+          headers: { "x-idempotency-key": key! },
+          body: payload,
+        })
+      );
+      if (result) paperOrderKeysRef.current.delete(identity);
+      return result;
+    } finally {
+      paperOrderLockRef.current = false;
+    }
+  }
+
   async function paperBuy() {
-    await action("Paper buy order executed", () =>
-      apiRequest("/api/paper/buy", {
-        method: "POST",
-        body: JSON.stringify({ mint: buyMint.trim(), usd: Number(buyUsd), slippageBps: slippageToleranceBps, sessionId: activeSession }),
-      })
-    );
+    const amount = Number(buyUsd);
+    if (!Number.isFinite(amount) || amount < 0.01) {
+      setError("Enter a valid paper buy amount of at least $0.01.");
+      return;
+    }
+    await runPaperOrder("/api/paper/buy", "Paper buy order executed", {
+      mint: buyMint.trim(), usd: amount, slippageBps: slippageToleranceBps, sessionId: activeSession,
+    });
   }
 
   async function paperSell(positionId: string, portion = 1) {
-    await action(portion < 1 ? `Paper partial exit (${Math.round(portion * 100)}%) executed` : "Paper sell order executed", () =>
-      apiRequest("/api/paper/sell", {
-        method: "POST",
-        body: JSON.stringify({ positionId, slippageBps: slippageToleranceBps, portion, sessionId: activeSession }),
-      })
-    );
+    await runPaperOrder("/api/paper/sell", portion < 1 ? `Paper partial exit (${Math.round(portion * 100)}%) executed` : "Paper sell order executed", {
+      positionId, slippageBps: slippageToleranceBps, portion, sessionId: activeSession,
+    });
   }
 
   async function createPaperSession() {
@@ -2451,12 +2477,12 @@ export default function Home() {
                 <div>
                   <strong>{p.symbol || p.mint.slice(0, 8)}</strong>
                   <div className="muted small">
-                    {p.quantity.toFixed(4)} tokens · Entry: {usd(p.entry_value_usd)} · Current: {money(p.quantity * (p.current_price_usd || p.entry_price_usd))}
+                    {p.quantity.toFixed(6)} tokens · Remaining cost: {usd(p.entry_value_usd)} · Current: {p.price_status === "fresh" && p.current_price_usd != null ? money(p.quantity * p.current_price_usd) : "Unavailable (stale / missing price)"}
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
                   <span style={{ fontWeight: 700, color: (p.unrealized_pnl_usd || 0) >= 0 ? "#86efac" : "#fca5a5" }}>
-                    {usd(p.unrealized_pnl_usd)} ({(p.unrealized_pnl_pct || 0) > 0 ? "+" : ""}{p.unrealized_pnl_pct || 0}%)
+                    {p.price_status === "fresh" && p.unrealized_pnl_usd != null ? `${usd(p.unrealized_pnl_usd)} (${(p.unrealized_pnl_pct || 0) > 0 ? "+" : ""}${p.unrealized_pnl_pct || 0}%)` : "— · price unavailable"}
                   </span>
                   <button className="button outline" style={{ padding: "5px 10px", fontSize: 11 }} disabled={busy} onClick={() => paperSell(p.id, 0.25)}>
                     Sell 25%
