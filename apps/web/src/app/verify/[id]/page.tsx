@@ -125,7 +125,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: "#4ade80" }} />
             <strong style={{ letterSpacing: "0.05em", color: "#60a5fa" }}>SOLANA DEGEN RADAR</strong>
-            <span style={{ fontSize: 11, background: "#1e293b", padding: "2px 6px", borderRadius: 4 }}>VERIFIED RECORD</span>
+            <span style={{ fontSize: 11, background: "#1e293b", padding: "2px 6px", borderRadius: 4, color: card.verification?.status === "verified" ? "#86efac" : "#fbbf24" }}>{card.verification?.status === "verified" ? "LEDGER VERIFIED" : "VERIFICATION INCOMPLETE"}</span>
           </div>
           <Link href="/" style={{ color: "#8b99ac", textDecoration: "none", fontSize: 12 }}>
             Open Terminal ↗
