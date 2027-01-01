@@ -57,6 +57,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
   const [positions, setPositions] = useState<PaperPosition[]>([]);
   const [paperTrades, setPaperTrades] = useState<PaperTrade[]>([]);
   const [liveTransactions, setLiveTransactions] = useState<LiveTransaction[]>([]);
+  const [loadedWalletAddress, setLoadedWalletAddress] = useState<string | null>(null);
   const [mode, setMode] = useState<"PAPER" | "LIVE">("PAPER");
   const [selectedId, setSelectedId] = useState("");
   const [isPublic, setIsPublic] = useState(false);
@@ -74,6 +75,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
     setPositions([]);
     setPaperTrades([]);
     setLiveTransactions([]);
+    setLoadedWalletAddress(null);
     try {
       const portfolio = await request<Portfolio>(`/api/portfolio?sessionId=${encodeURIComponent(sessionId)}`);
       if (generation !== loadGeneration.current) return;
@@ -87,6 +89,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
         const history = await request<LiveTransaction[]>(`/api/swap/history?wallet=${encodeURIComponent(walletAddress)}`);
         if (generation !== loadGeneration.current) return;
         setLiveTransactions(filterTransactionsForWallet(history, walletAddress));
+        setLoadedWalletAddress(walletAddress);
       } catch (cause) {
         if (generation === loadGeneration.current) setError(cause instanceof Error ? cause.message : "Could not load live wallet transactions.");
       }
@@ -100,7 +103,8 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
     return () => { loadGeneration.current += 1; };
   }, [load]);
 
-  const liveBuys = liveTransactions.filter(tx =>
+  const walletHistoryReady = Boolean(walletAddress && loadedWalletAddress?.toLowerCase() === walletAddress.toLowerCase());
+  const liveBuys = (walletHistoryReady ? liveTransactions : []).filter(tx =>
     tx.status === "confirmed" && tx.inputMint === SOL_MINT && tx.outputMint !== SOL_MINT
   );
   const selectedPaper = positions.find(position => position.id === selectedId) || null;
