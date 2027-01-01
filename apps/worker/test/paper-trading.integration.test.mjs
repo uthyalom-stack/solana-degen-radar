@@ -169,3 +169,37 @@ test("Live transaction records are idempotent, wallet-bound and expire only afte
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test("Confirmed live transactions persist actual network fee and slot metadata", async () => {
+  const db = createDatabase();
+  const signature = "6".repeat(64);
+  const walletAddress = "11111111111111111111111111111111";
+  await LiveSwapService.recordSubmittedTransaction(db, {
+    signature, walletAddress,
+    inputMint: "So11111111111111111111111111111111111111112",
+    outputMint: MINT, inputAmount: 0.2, outputAmount: 500,
+    slippageBps: 40, lastValidBlockHeight: 500, priorityFeeLamports: 15_000,
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === "getSignatureStatuses") {
+      return new Response(JSON.stringify({ result: { value: [{ err: null, slot: 480, confirmations: 1, confirmationStatus: "confirmed" }] } }), { status: 200 });
+    }
+    if (body.method === "getTransaction") {
+      return new Response(JSON.stringify({ result: { slot: 480, meta: { fee: 20_000 } } }), { status: 200 });
+    }
+    throw new Error("Unexpected RPC method " + body.method);
+  };
+  try {
+    const status = await LiveSwapService.checkTransactionStatus(db, { SOLANA_RPC_URL: "https://rpc.example" }, signature);
+    assert.equal(status.status, "confirmed");
+    const [record] = await LiveSwapService.getTransactionHistory(db, walletAddress);
+    assert.equal(record.networkFeeLamports, 20_000);
+    assert.equal(record.priorityFeeLamports, 15_000);
+    assert.equal(record.confirmedSlot, 480);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
