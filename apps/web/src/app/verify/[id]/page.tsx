@@ -4,6 +4,12 @@ import { useEffect, useState, use } from "react";
 import Link from "next/link";
 import { buildPnlCardSvg } from "../../../lib/pnl-card";
 
+function tokenFallbackImageDataUrl(value: string): string {
+  const label = value.slice(0, 2).toUpperCase().replace(/[&<>"]/g, "");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" rx="48" fill="#24364c"/><text x="48" y="58" text-anchor="middle" fill="#fff" font-family="Arial,sans-serif" font-size="32" font-weight="700">${label}</text></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
 interface PnlCard {
   id: string;
   card_type: string;
@@ -135,7 +141,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
         <div style={{ borderRadius: 16, padding: 24, background: "linear-gradient(135deg, #0d1522 0%, #060b13 100%)", border: "1px solid #223249" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
             <div style={{display:"flex",alignItems:"center",gap:12,minWidth:0}}>
-              {card.details?.imageUrl ? <img src={card.details.imageUrl} alt="" width={52} height={52} referrerPolicy="no-referrer" style={{width:52,height:52,objectFit:"cover",borderRadius:"50%",background:"#1e293b",flexShrink:0}} onError={event => { event.currentTarget.style.display="none"; }} /> : <div aria-hidden="true" style={{width:52,height:52,borderRadius:"50%",display:"grid",placeItems:"center",background:"#24364c",fontWeight:800,flexShrink:0}}>{(card.symbol || "T").slice(0,2)}</div>}
+              {card.details?.imageUrl ? <img src={card.details.imageUrl} alt="" width={52} height={52} referrerPolicy="no-referrer" style={{width:52,height:52,objectFit:"cover",borderRadius:"50%",background:"#1e293b",flexShrink:0}} onError={event => { event.currentTarget.onerror = null; event.currentTarget.src = tokenFallbackImageDataUrl(card.symbol || "T"); }} /> : <div aria-hidden="true" style={{width:52,height:52,borderRadius:"50%",display:"grid",placeItems:"center",background:"#24364c",fontWeight:800,flexShrink:0}}>{(card.symbol || "T").slice(0,2)}</div>}
               <div style={{minWidth:0}}>
                 <h2 style={{ margin: 0, fontSize: 22 }}>{card.symbol || card.name || "Portfolio Performance"}</h2>
                 <div style={{ color: "#8b99ac", fontSize: 12, fontFamily: "monospace", marginTop: 4 }}>Record ID: {card.id}</div>
