@@ -1144,6 +1144,7 @@ export default function Home() {
         headers: { "x-idempotency-key": `live-swap-track-${signature}` },
       });
 
+      let confirmationResolved = false;
       for (let i = 0; i < 20; i++) {
         await new Promise(r => setTimeout(r, 2000));
         const statusRes = await apiRequest<any>(`/api/swap/status/${signature}`);
@@ -1151,6 +1152,7 @@ export default function Home() {
           if (operationGeneration === walletGuardRef.current!.generation) {
             setTxStatus("confirmed");
             setMessage(`Swap confirmed on-chain. View on Solscan: https://solscan.io/tx/${signature}`);
+            confirmationResolved = true;
             await fetchWalletBalances(signerAddress, operationGeneration);
           }
           break;
@@ -1161,11 +1163,12 @@ export default function Home() {
             setError(statusRes.status === "expired"
               ? "Transaction blockhash expired before confirmation. Check the wallet and chain before retrying."
               : `Swap transaction failed on-chain: ${JSON.stringify(statusRes.err)}`);
+            confirmationResolved = true;
           }
           break;
         }
       }
-      if (operationGeneration === walletGuardRef.current!.generation && txStatus !== "confirmed" && txStatus !== "failed" && txStatus !== "expired") {
+      if (operationGeneration === walletGuardRef.current!.generation && !confirmationResolved) {
         setTxStatus("confirming");
         setMessage(`Transaction ${signature.slice(0, 8)}… is still awaiting confirmation. Check status before retrying.`);
       }
