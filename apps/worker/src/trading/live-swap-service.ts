@@ -300,10 +300,11 @@ export class LiveSwapService {
       throw new Error("Valid Solana transaction signature required");
     }
     const tracked = await db.prepare(
-      "SELECT status,last_valid_block_height FROM live_transactions WHERE signature=?",
+      "SELECT status,last_valid_block_height,network_fee_lamports FROM live_transactions WHERE signature=?",
     ).bind(signature).first<any>();
     if (!tracked) throw new Error("Transaction is not present in this wallet's tracked history");
-    if (["confirmed", "failed", "expired"].includes(String(tracked.status))) {
+    if (["failed", "expired"].includes(String(tracked.status)) ||
+        (tracked.status === "confirmed" && tracked.network_fee_lamports != null)) {
       return { signature, status: tracked.status as "confirmed" | "failed" | "expired" };
     }
 
