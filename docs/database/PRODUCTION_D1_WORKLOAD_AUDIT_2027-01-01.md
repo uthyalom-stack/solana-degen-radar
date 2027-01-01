@@ -354,3 +354,58 @@ The account returned only **73 persisted telemetry events** in the `cloudflare-w
 The discovered service values and trigger values likewise contain dashboard fetch routes but no API Worker scheduled-trigger events. This means Cloudflare Observability cannot currently reconcile the API Worker cron delivery/execution gaps from the available persisted telemetry. It does not prove that the API Worker had zero invocations; it proves that this Observability dataset has no matching persisted API Worker events for the requested window.
 
 The current source `wrangler.toml` specifies observability enabled with a 0.1 sampling rate, but the latest deployed Worker version predates the main-branch commit containing the newer operational-observability work. The actual live Worker telemetry configuration and logging coverage therefore need verification after a compatible deployment. Do not use the dashboard's 73-event count as a proxy for scanner cron invocations.
+
+
+## 18. Final live metadata and usage refresh — 2027-01-01 18:43 UTC
+
+A fresh read-only Cloudflare API metadata/Insights pass was completed after the prior export analysis. This API route remains available even while D1 SQL queries are blocked by the daily row-read cap.
+
+| Metric | Refreshed value |
+|---|---:|
+| Database file size | 180,817,920 bytes (172.44 MiB) |
+| Previous recorded size in Section 1 | 179,380,224 bytes |
+| Difference between metadata snapshots | +1,437,696 bytes (+1.37 MiB) |
+| Tables reported by Cloudflare | 76 |
+| Jan 1 rows read, 00:00–18:43 UTC | 16,164,057 |
+| Jan 1 rows written, 00:00–18:43 UTC | 149,202 |
+| Jan 1 queries, 00:00–18:43 UTC | 54,319 |
+
+The database-size delta is a point-to-point difference only. It is not a reliable daily or monthly growth rate because the exact interval and all intervening workload are not established.
+
+### Refreshed Jan 1 top query families
+
+The latest D1 Insights query sample returned:
+
+| Query family | Executions | Rows read | Rows returned | Avg duration |
+|---|---:|---:|---:|---:|
+| Token list with correlated latest-snapshot lookup | 260 | 7,780,602 | 3,180 | 166.2 ms |
+| Pool selection with correlated latest-pair/cursor lookups | 234 | 5,065,280 | 219 | 94.6 ms |
+| PumpPortal 7-day distinct-mint aggregation | 52 | 3,283,904 | 5,200 | 37.7 ms |
+| Point-in-time snapshot candidate selection | 344 | 1,741,388 | 1,602 | 9.1 ms |
+| Social text search using lower(text_content) LIKE | 2,083 | 254,385 | 0 | 0.24 ms |
+
+The top four families above account for 17,871,174 sampled rows-read units in this Insights result. This is not a complete reconciliation against the 16,164,057 database aggregate because Insights per-statement samples and aggregate totals have different estimation/aggregation behaviour; do not add or compare these as if they were the same accounting dataset. The ordering and repeated correlated-scan shape are nevertheless clear.
+
+### Latest write samples
+
+| Query family | Executions | D1 rows written |
+|---|---:|---:|
+| PumpPortal raw event inserts | 12,576 | 50,304 |
+| Token insert/upserts | 12,773 | 49,724 |
+| Canonical evidence inserts | 3,298 | 22,855 |
+| Discovery evidence inserts | 1,853 | 8,985 |
+| Discovery candidate insert/upserts | 1,805 | 5,148 |
+| Discovery candidate updates | 1,413 | 2,826 |
+
+These remain query-level D1 write units, not literal unique-record counts.
+
+### Quota retry result
+
+Two read-only SQL count attempts were made against production after refreshing metadata:
+
+- `SELECT COUNT(*) FROM tokens`
+- `SELECT COUNT(*) FROM pumpportal_events`
+
+Both were rejected by Cloudflare with the explicit error that the account exceeded D1's Free-tier daily row-read limit and must wait until midnight UTC or upgrade. No SQL was executed successfully and no production data was changed. Exact counts for these two largest tables therefore remain blocked; do not estimate them from write executions.
+
+The production inventory is complete at the schema/usage/query-shape level, but not at the exact per-table row-count and physical-byte level. The remaining blocker is the provider-enforced D1 SQL quota plus the current extraction service's size limit on the two large export artifacts.
