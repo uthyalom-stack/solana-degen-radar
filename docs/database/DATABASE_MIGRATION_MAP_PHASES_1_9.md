@@ -1,7 +1,7 @@
 # Database Migration Map — Phases 1–9
 
-**Status:** Audit / proposed target architecture only. No Supabase or Turso database has been provisioned. No production schema or data has been moved.  
-**Repository snapshot audited:** `bd0a98e79eb85c928a230ff1bc379e308cfef542` on `phase-2/scanner-market-data-engine`; PR #32 remains open against `main`.  
+**Status:** Audit / proposed target architecture only. No Supabase or Turso database has been provisioned. No production schema or data has been moved.
+**Repository snapshot audited:** `bd0a98e79eb85c928a230ff1bc379e308cfef542` on `phase-2/scanner-market-data-engine`; PR #32 remains open against `main`.
 **Current production database:** Cloudflare D1, database `solana-degen-radar`.
 
 ## Executive decision
