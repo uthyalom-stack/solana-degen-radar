@@ -5,3 +5,5 @@ CREATE INDEX IF NOT EXISTS idx_live_transactions_wallet_submitted
   ON live_transactions(wallet_address, submitted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_live_transactions_status
   ON live_transactions(status, submitted_at DESC);
+ALTER TABLE live_transactions ADD COLUMN network_fee_lamports INTEGER;
+ALTER TABLE live_transactions ADD COLUMN confirmed_slot INTEGER;
