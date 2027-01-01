@@ -200,6 +200,14 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
                 <div style={{ fontWeight: 700 }}>{Number(card.quantity).toLocaleString("en-US", { maximumFractionDigits: 4 })}</div>
               </div>
             )}
+            <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+              <span style={{ color: "#8b99ac", fontSize: 11 }}>Realized P&amp;L</span>
+              <div style={{ fontWeight: 700 }}>{Number(card.realized_pnl_usd || 0) >= 0 ? "+" : "−"}${Math.abs(Number(card.realized_pnl_usd || 0)).toFixed(8)}</div>
+            </div>
+            <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
+              <span style={{ color: "#8b99ac", fontSize: 11 }}>Unrealized P&amp;L</span>
+              <div style={{ fontWeight: 700 }}>{Number(card.unrealized_pnl_usd || 0) >= 0 ? "+" : "−"}${Math.abs(Number(card.unrealized_pnl_usd || 0)).toFixed(8)}</div>
+            </div>
             {card.details?.openedAt && (
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
                 <span style={{ color: "#8b99ac", fontSize: 11 }}>Entry Time</span>
@@ -224,7 +232,7 @@ export default function VerifyPnlPage({ params }: { params: Promise<{ id: string
                 <div style={{ fontWeight: 700 }}>${Number(card.details.currentValueUsd).toFixed(2)}</div>
               </div>
             )}
-            {isOpen && card.details?.marketCapUsd != null && (
+            {card.details?.marketCapUsd != null && (
               <div style={{ background: "rgba(255,255,255,0.02)", padding: 10, borderRadius: 8 }}>
                 <span style={{ color: "#8b99ac", fontSize: 11 }}>Current Market Cap</span>
                 <div style={{ fontWeight: 700 }}>${Number(card.details.marketCapUsd).toLocaleString("en-US", { maximumFractionDigits: 0 })}</div>
