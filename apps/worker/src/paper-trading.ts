@@ -1,6 +1,7 @@
 import type { Env } from "./types.ts";
 import type { PaperPortfolio, PaperPosition, PaperTrade } from "@radar/shared";
 import { normalizeSessionId } from "./lib/session.ts";
+import { calculatePaperBuyExecution, calculatePaperSellExecution } from "./trading/paper-math.ts";
 
 const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
@@ -100,7 +101,7 @@ export class PaperTradingEngine {
     const { normalized, portfolioId, row, session } = await this.ensureSession(db, env, sessionId);
     if (!row) throw new Error("Paper session could not be created");
 
-    const [positionsResult, tradesResult] = await Promise.all([
+    const [positionsResult, tradesResult, tradeCountResult] = await Promise.all([
       db
         .prepare(
           `SELECT p.*, t.symbol, t.name, s.price_usd, s.observed_at as price_observed_at
@@ -120,10 +121,11 @@ export class PaperTradingEngine {
            FROM paper_trades pt
            LEFT JOIN tokens t ON t.mint = pt.mint
            WHERE pt.portfolio_id = ?
-           ORDER BY pt.executed_at DESC LIMIT 100`
+           ORDER BY pt.executed_at DESC LIMIT 500`
         )
         .bind(portfolioId)
         .all<any>(),
+      db.prepare("SELECT COUNT(*) AS total FROM paper_trades WHERE portfolio_id = ?").bind(portfolioId).first<any>(),
     ]);
 
     const positions: PaperPosition[] = [];
@@ -217,7 +219,7 @@ export class PaperTradingEngine {
       unrealized_pnl_usd: Number(unrealizedPnlUsd.toFixed(4)),
       realized_pnl_usd: Number(realizedPnlUsd.toFixed(4)),
       win_rate_pct: winRatePct,
-      total_trades: trades.length,
+      total_trades: Number(tradeCountResult?.total || 0),
       winning_trades: winningTrades,
       losing_trades: losingTrades,
       created_at: row.created_at,
@@ -382,12 +384,17 @@ export class PaperTradingEngine {
     }
     const price = latest.price;
 
-    const feeRate = this.feeRate(env);
-    const feeUsd = usdAmount * feeRate;
-    const estimatedImpactBps = Math.ceil(Math.sqrt(usdAmount / latest.liquidityUsd) * 10_000);
-    const effectiveSlippage = Math.max(10, Math.min(5_000, Math.max(0, slippageBps) + estimatedImpactBps));
-    const simulatedFill = price * (1 + effectiveSlippage / 10000);
-    const quantity = (usdAmount - feeUsd) / simulatedFill;
+    const execution = calculatePaperBuyExecution({
+      notionalUsd: usdAmount,
+      referencePriceUsd: price,
+      liquidityUsd: latest.liquidityUsd,
+      slippageBps,
+      feeBps: this.feeRate(env) * 10_000,
+    });
+    const feeUsd = execution.feeUsd;
+    const effectiveSlippage = execution.slippageBps;
+    const simulatedFill = execution.fillPriceUsd;
+    const quantity = execution.quantity;
 
     const positionId = id();
     const operationId = id();
@@ -467,33 +474,38 @@ export class PaperTradingEngine {
     }
     const price = latest.price;
 
-    // Calculate sell quantity based on portion before estimating price impact.
-    const sellPortion = Math.max(0.01, Math.min(1.0, portion));
-    const sellQuantity = position.quantity * sellPortion;
-    const estimatedImpactBps = Math.ceil(Math.sqrt((sellQuantity * price) / latest.liquidityUsd) * 10_000);
-    const effectiveSlippage = Math.max(10, Math.min(5_000, Math.max(0, slippageBps) + estimatedImpactBps));
-    const simulatedFill = price * (1 - effectiveSlippage / 10000);
-    const remainingQuantity = position.quantity - sellQuantity;
-    const proportionalEntryValue = position.entry_value_usd * sellPortion;
-
-    const grossProceeds = sellQuantity * simulatedFill;
-    const feeUsd = grossProceeds * this.feeRate(env);
-    const netProceeds = grossProceeds - feeUsd;
-    const realizedPnl = netProceeds - proportionalEntryValue;
+    const execution = calculatePaperSellExecution({
+      quantity: Number(position.quantity),
+      entryValueUsd: Number(position.entry_value_usd),
+      referencePriceUsd: price,
+      liquidityUsd: latest.liquidityUsd,
+      slippageBps,
+      feeBps: this.feeRate(env) * 10_000,
+      portion,
+    });
+    const sellQuantity = execution.soldQuantity;
+    const remainingQuantity = execution.remainingQuantity;
+    const proportionalEntryValue = execution.allocatedCostBasisUsd;
+    const grossProceeds = execution.grossProceedsUsd;
+    const feeUsd = execution.feeUsd;
+    const netProceeds = execution.netProceedsUsd;
+    const realizedPnl = execution.realizedPnlUsd;
+    const effectiveSlippage = execution.slippageBps;
+    const simulatedFill = execution.fillPriceUsd;
+    const isFullExit = execution.isFullExit;
 
     const operationId = id();
     const tradeTime = now();
-    const isFullExit = sellPortion >= 0.9999 || remainingQuantity <= 0.000001;
 
     let positionUpdateQuery;
     if (isFullExit) {
       positionUpdateQuery = db.prepare(
-        "UPDATE paper_positions SET status = 'closed', closed_at = ?, exit_price_usd = ?, realized_pnl_usd = COALESCE(realized_pnl_usd, 0) + ?, quantity = 0, close_operation_id = ? WHERE id = ? AND portfolio_id = ? AND status = 'open'"
-      ).bind(tradeTime, simulatedFill, realizedPnl, operationId, positionId, portfolio.id);
+        "UPDATE paper_positions SET status = 'closed', closed_at = ?, exit_price_usd = ?, realized_pnl_usd = COALESCE(realized_pnl_usd, 0) + ?, fees_usd = fees_usd + ?, quantity = 0, entry_value_usd = 0, close_operation_id = ? WHERE id = ? AND portfolio_id = ? AND status = 'open'"
+      ).bind(tradeTime, simulatedFill, realizedPnl, feeUsd, operationId, positionId, portfolio.id);
     } else {
       positionUpdateQuery = db.prepare(
-        "UPDATE paper_positions SET quantity = ?, entry_value_usd = entry_value_usd - ?, fees_usd = MAX(0, fees_usd * ?), realized_pnl_usd = COALESCE(realized_pnl_usd, 0) + ?, close_operation_id = ? WHERE id = ? AND portfolio_id = ? AND status = 'open'"
-      ).bind(remainingQuantity, proportionalEntryValue, 1 - sellPortion, realizedPnl, operationId, positionId, portfolio.id);
+        "UPDATE paper_positions SET quantity = ?, entry_value_usd = MAX(0, entry_value_usd - ?), fees_usd = fees_usd + ?, realized_pnl_usd = COALESCE(realized_pnl_usd, 0) + ?, close_operation_id = ? WHERE id = ? AND portfolio_id = ? AND status = 'open'"
+      ).bind(remainingQuantity, proportionalEntryValue, feeUsd, realizedPnl, operationId, positionId, portfolio.id);
     }
 
     const results = await db.batch([
