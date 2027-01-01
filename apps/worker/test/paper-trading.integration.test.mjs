@@ -77,13 +77,13 @@ test("Paper trading buy, repeated partial sells and full close reconcile balance
   assert.equal(portfolio.positions[0].quantity, buy.quantity);
 
   await db.prepare("INSERT INTO token_snapshots (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_1h_usd,raw_json) VALUES (?,?,?,?,?,?,?,?)")
-    .bind("snapshot-up", MINT, "test-pair", new Date(Date.now()+1).toISOString(), 0.75, 100_000, 60_000, "{}").run();
+    .bind("snapshot-up", MINT, "test-pair", new Date(Date.now()-1_000).toISOString(), 0.75, 100_000, 60_000, "{}").run();
   const first = await PaperTradingEngine.sell(db, env, buy.positionId, 50, "phase7-test", 0.25);
   assert.ok(first.realizedPnlUsd > 0);
   assert.ok(first.remainingQuantity > 0);
 
   await db.prepare("INSERT INTO token_snapshots (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_1h_usd,raw_json) VALUES (?,?,?,?,?,?,?,?)")
-    .bind("snapshot-up-2", MINT, "test-pair", new Date(Date.now()+2).toISOString(), 0.6, 100_000, 60_000, "{}").run();
+    .bind("snapshot-up-2", MINT, "test-pair", new Date(Date.now()-500).toISOString(), 0.6, 100_000, 60_000, "{}").run();
   const second = await PaperTradingEngine.sell(db, env, buy.positionId, 50, "phase7-test", 0.5);
   assert.ok(second.remainingQuantity > 0);
   const final = await PaperTradingEngine.sell(db, env, buy.positionId, 50, "phase7-test", 1);
@@ -108,10 +108,16 @@ test("Paper trading buy, repeated partial sells and full close reconcile balance
 
 test("Paper portfolio marks missing and stale prices unavailable instead of inventing a valuation", async () => {
   const db = createDatabase();
-  await seedToken(db, 0.5, new Date(Date.now() - 60 * 60_000).toISOString());
+  await seedToken(db, 0.5);
   await PaperTradingEngine.createSession(db, env, "stale-test", 1000, "Stale test");
+  const buy = await PaperTradingEngine.buy(db, env, MINT, 100, 50, "stale-test");
+  await db.prepare("UPDATE token_snapshots SET observed_at=?, price_usd=? WHERE mint=?")
+    .bind(new Date(Date.now() - 60 * 60_000).toISOString(), 0.9, MINT).run();
   const portfolio = await PaperTradingEngine.getPortfolio(db, env, "stale-test");
-  assert.equal(portfolio.equity_status, "complete");
-  assert.equal(portfolio.data_quality.stalePricePositions, 0);
-  assert.equal(portfolio.data_quality.unknownPricePositions, 0);
+  assert.equal(portfolio.equity_status, "partial");
+  assert.equal(portfolio.data_quality.stalePricePositions, 1);
+  assert.equal(portfolio.positions[0].price_status, "stale");
+  assert.equal(portfolio.positions[0].current_value_usd, null);
+  assert.equal(portfolio.positions[0].unrealized_pnl_usd, null);
+  assert.equal(portfolio.positions[0].id, buy.positionId);
 });
