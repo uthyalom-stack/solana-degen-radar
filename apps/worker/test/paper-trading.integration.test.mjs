@@ -82,6 +82,9 @@ test("Paper trading buy, repeated partial sells and full close reconcile balance
   const first = await PaperTradingEngine.sell(db, env, buy.positionId, 50, "phase7-test", 0.25);
   assert.ok(first.realizedPnlUsd > 0);
   assert.ok(first.remainingQuantity > 0);
+  const afterPartial = await PaperTradingEngine.getPortfolio(db, env, "phase7-test");
+  assert.equal(afterPartial.positions[0].status, "open");
+  assert.equal(afterPartial.win_rate_pct, 0, "partial exits do not count as completed winning positions");
 
   await db.prepare("INSERT INTO token_snapshots (id,mint,pair_address,observed_at,price_usd,liquidity_usd,volume_1h_usd,raw_json) VALUES (?,?,?,?,?,?,?,?)")
     .bind("snapshot-up-2", MINT, "test-pair", new Date(Date.now()-1_000).toISOString(), 0.6, 100_000, 60_000, "{}").run();
