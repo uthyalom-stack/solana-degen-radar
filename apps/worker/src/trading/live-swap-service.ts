@@ -49,6 +49,7 @@ export class LiveSwapService {
    * Removes silent 6-decimal fallback; throws on error or unknown state.
    */
   static async getMintDecimals(env: Env, mint: string): Promise<number> {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) throw new Error("Valid Solana mint address required");
     if (mint === "So11111111111111111111111111111111111111112") return 9; // SOL has 9 decimals
     const rpcUrl = env.HELIUS_API_KEY
       ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
@@ -79,6 +80,7 @@ export class LiveSwapService {
    * Fetch SPL token balances (both Tokenkeg and Token-2022) for a wallet
    */
   static async getWalletSplBalances(env: Env, walletAddress: string): Promise<Array<{ mint: string; amount: string; decimals: number; uiAmount: number; program: string }>> {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(walletAddress)) throw new Error("Valid Solana wallet address required");
     const rpcUrl = env.HELIUS_API_KEY
       ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
       : (env.SOLANA_RPC_URL || "https://solana-rpc.publicnode.com");
@@ -297,6 +299,9 @@ export class LiveSwapService {
       "SELECT status,last_valid_block_height FROM live_transactions WHERE signature=?",
     ).bind(signature).first<any>();
     if (!tracked) throw new Error("Transaction is not present in this wallet's tracked history");
+    if (["confirmed", "failed", "expired"].includes(String(tracked.status))) {
+      return { signature, status: tracked.status as "confirmed" | "failed" | "expired" };
+    }
 
     const rpcUrl = env.HELIUS_API_KEY
       ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
