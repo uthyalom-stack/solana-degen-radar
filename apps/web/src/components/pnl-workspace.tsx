@@ -53,6 +53,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+function tokenFallbackImageDataUrl(value: string): string {
+  const label = value.slice(0, 2).toUpperCase().replace(/[&<>"]/g, "");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" rx="48" fill="#24364c"/><text x="48" y="58" text-anchor="middle" fill="#fff" font-family="Arial,sans-serif" font-size="32" font-weight="700">${label}</text></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
 async function fetchTokenImageDataUrl(url: string): Promise<string> {
   const parsed = new URL(url);
   if (parsed.protocol !== "https:") throw new Error("Only HTTPS token images are supported");
@@ -313,7 +319,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
       {generated && <div className="panel" style={{marginTop:18,maxWidth:820}}>
         <div className="muted tiny">SOLANA DEGEN RADAR · {generated.cardId}</div>
         <div style={{display:"flex",alignItems:"center",gap:12,margin:"10px 0 4px"}}>
-          {generated.imageUrl ? <img src={generated.imageUrl} alt="" width={48} height={48} style={{width:48,height:48,objectFit:"cover",borderRadius:"50%",background:"#1e293b"}} referrerPolicy="no-referrer" onError={event => { event.currentTarget.style.display="none"; }} /> : <div aria-hidden="true" style={{width:48,height:48,borderRadius:"50%",display:"grid",placeItems:"center",background:"#24364c",fontWeight:800}}>{(generated.symbol || "T").slice(0,2)}</div>}
+          {generated.imageUrl ? <img src={generated.imageUrl} alt="" width={48} height={48} style={{width:48,height:48,objectFit:"cover",borderRadius:"50%",background:"#1e293b"}} referrerPolicy="no-referrer" onError={event => { event.currentTarget.onerror = null; event.currentTarget.src = tokenFallbackImageDataUrl(generated.symbol || "T"); }} /> : <div aria-hidden="true" style={{width:48,height:48,borderRadius:"50%",display:"grid",placeItems:"center",background:"#24364c",fontWeight:800}}>{(generated.symbol || "T").slice(0,2)}</div>}
           <div><h3 style={{margin:"0 0 4px"}}>{generated.symbol || "Trade"} result</h3><div className="muted tiny">{generated.name || generated.mint}</div></div>
         </div>
         <div className="muted tiny">{generatedPositionStatus === "open" ? "OPEN POSITION · TOTAL PNL" : "CLOSED TRADE · REALIZED PNL"}</div>
