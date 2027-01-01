@@ -161,3 +161,22 @@ Canonical evidence records in Supabase should hold stable IDs, hashes, provider/
 The biggest confirmed problem is not simply that D1 counts rows. The application repeatedly scans historical snapshots to reconstruct current state, while simultaneously writing high-volume raw observations. A new provider alone will not fix this. The target architecture must separate **hot current state** from **cold detailed history**, replace repeated correlated scans with indexed projections, and keep transaction-critical ledgers together.
 
 The current evidence is already sufficient to reject a direct move of the existing D1 schema/query patterns to Turso. It is not yet sufficient to approve a final per-table storage allocation or migration. Table-level production inventory and query-to-job attribution remain open audit tasks.
+
+
+## 9. Production-main source verification
+
+A direct source comparison was performed against GitHub `main` (the production branch) and `phase-2/scanner-market-data-engine` (the development branch).
+
+| Area | Production `main` | Development branch | Audit conclusion |
+|---|---|---|---|
+| Dashboard/token list | `apps/worker/src/index.ts` still selects the latest snapshot with a correlated subquery per token, and the latest risk row with another correlated subquery. | Same correlated lookup remains in the current development file. | This hotspot is not yet fixed on either branch; a latest-state projection and bounded batch reads are still required. |
+| Pool OHLCV selection | `apps/worker/src/discovery/market-history.ts` selects from all tokens and uses correlated snapshot/cursor lookups. | Replaced with a cursor-first selection, a bounded 100-row recent-snapshot window and bounded known-pool lookup. | Phase 2 contains a material fix, but production `main` does not. |
+| PumpPortal event ingestion | `apps/worker/src/pumpportal.ts` batches a token upsert and a raw event insert for each incoming message. | Stores the raw event first; token materialization is deferred to a bounded scanner pass. | This directly explains why production Insights records roughly one token upsert for nearly every event insert. The development change removes that repeated hot token write, but is not deployed. |
+| PumpPortal history lookup | Main uses the seven-day event-store aggregation path. | Development adds bounded materialization/queue behaviour in scanner paths. | The historical aggregation still needs a compact current-event projection or bounded cursor queue before cutover. |
+
+Relevant production-main source snapshot:
+- `apps/worker/src/index.ts`: blob `8f65eae323c94c04952a1464e87a5cdc9325d8a1`; correlated latest-snapshot query in the dashboard/token-list path around line 1341 and filtered token path around line 1566.
+- `apps/worker/src/discovery/market-history.ts`: blob `2d3f3eafe6ba1ce19d7712d67430d25a5c33b8d4`; correlated pool-selection query around line 12.
+- `apps/worker/src/pumpportal.ts`: blob `fc240bdae3b2935a74b3d53a3b7376500dbd5209`; token upsert and raw event insert are issued together around lines 100–104.
+
+This comparison removes ambiguity about the quota issue: the expensive production query patterns are present in `main`, and the pool-selector/PumpPortal optimizations are only in the unmerged development branch. The dashboard latest-snapshot lookup is still a gap in both branches.
