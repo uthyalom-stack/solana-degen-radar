@@ -113,7 +113,7 @@ try {
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: /Live Mode/ }).click();
   await page.getByRole("button", { name: /Wallet & Live Swaps/ }).click();
-  await page.getByRole("button", { name: "Connect Phantom" }).click();
+  await page.getByRole("button", { name: "Connect Phantom" }).first().click();
   await page.getByRole("button", { name: "Disconnect" }).waitFor({ timeout: 10_000 });
 
   // Change the account while the first wallet's RPC balance request is still pending.
@@ -126,11 +126,11 @@ try {
   }
 
   await page.getByRole("button", { name: "Disconnect" }).click();
-  await page.getByRole("button", { name: "Connect Phantom" }).waitFor({ timeout: 5_000 });
+  await page.getByRole("button", { name: "Connect Phantom" }).first().waitFor({ timeout: 5_000 });
   const removals = await page.evaluate(() => window.__phantomListenerRemovals());
   if (removals < 1) throw new Error("Phantom accountChanged listener was not removed on disconnect");
 
-  await page.getByRole("button", { name: "Connect Solflare" }).click();
+  await page.getByRole("button", { name: "Connect Solflare" }).first().click();
   await page.getByText(/Solflare · 2\.000 SOL/).waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: "Disconnect" }).click();
 
