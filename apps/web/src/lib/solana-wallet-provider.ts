@@ -20,7 +20,7 @@ export function getInjectedSolanaWallets(scope: any = typeof window === "undefin
     { id: "phantom", name: "Phantom", provider: scope.phantom?.solana },
     { id: "solflare", name: "Solflare", provider: scope.solflare },
     { id: "backpack", name: "Backpack", provider: scope.backpack?.solana || scope.backpack },
-    { id: "generic", name: "Solana wallet", provider: scope.solana },
+    { id: scope.solana?.isPhantom ? "phantom" : scope.solana?.isSolflare ? "solflare" : scope.solana?.isBackpack ? "backpack" : "generic", name: scope.solana?.isPhantom ? "Phantom" : scope.solana?.isSolflare ? "Solflare" : scope.solana?.isBackpack ? "Backpack" : "Solana wallet", provider: scope.solana },
   ];
   const seen = new Set<unknown>();
   return candidates.filter(candidate => {
