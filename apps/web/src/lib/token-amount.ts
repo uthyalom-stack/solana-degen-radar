@@ -14,9 +14,9 @@ export function decimalToBaseUnits(value: string | number, decimals: number): st
   if (fraction.length > decimals) {
     throw new Error(`Amount has more than ${decimals} decimal places for this token`);
   }
-  const scale = 10n ** BigInt(decimals);
-  const fractionalUnits = fraction ? BigInt(fraction.padEnd(decimals, "0")) : 0n;
+  const scale = BigInt(10) ** BigInt(decimals);
+  const fractionalUnits = fraction ? BigInt(fraction.padEnd(decimals, "0")) : BigInt(0);
   const units = BigInt(whole) * scale + fractionalUnits;
-  if (units <= 0n) throw new Error("Amount must be greater than zero");
+  if (units <= BigInt(0)) throw new Error("Amount must be greater than zero");
   return units.toString();
 }
