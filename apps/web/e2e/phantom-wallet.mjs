@@ -53,7 +53,15 @@ try {
       },
     };
     window.phantom = { solana: provider };
-    const solflareProvider = { ...provider, isSolflare: true };
+    const solflareProvider = {
+      isSolflare: true,
+      get publicKey() { return key(address); },
+      connect: async () => ({ publicKey: key(address) }),
+      disconnect: async () => {},
+      on: provider.on,
+      off: provider.off,
+      removeListener: provider.removeListener,
+    };
     window.solflare = solflareProvider;
     window.__changePhantomAccount = next => {
       address = next;
