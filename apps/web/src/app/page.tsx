@@ -1069,9 +1069,20 @@ export default function Home() {
     if (!walletGuardRef.current!.beginSigning()) return;
     setSwapExecuting(true);
     setError("");
-    setMessage("Preparing swap transaction...");
+    setMessage("Building and simulating the unsigned swap transaction...");
+    let broadcastSignature: string | null = null;
     try {
-      const { swapTransaction } = await apiRequest<{ swapTransaction: string }>(
+      const {
+        swapTransaction,
+        lastValidBlockHeight,
+        prioritizationFeeLamports,
+        computeUnitLimit,
+      } = await apiRequest<{
+        swapTransaction: string;
+        lastValidBlockHeight: number;
+        prioritizationFeeLamports: number | null;
+        computeUnitLimit: number | null;
+      }>(
         "/api/swap/transaction",
         {
           method: "POST",
@@ -1083,6 +1094,11 @@ export default function Home() {
         }
       );
 
+      const simulation = await apiRequest<{ ok: boolean; unitsConsumed: number | null }>(
+        "/api/swap/simulate",
+        { method: "POST", body: JSON.stringify({ swapTransaction }) }
+      );
+      if (!simulation.ok) throw new Error("Solana simulation failed; transaction was not sent to the wallet.");
       const swapTransactionBuf = Uint8Array.from(atob(swapTransaction), c => c.charCodeAt(0));
       const transaction = VersionedTransaction.deserialize(swapTransactionBuf);
 
@@ -1094,8 +1110,9 @@ export default function Home() {
         throw new Error("Phantom account changed before signing. The transaction was not submitted; request a fresh quote.");
       }
 
-      setMessage("Please approve the swap transaction in your Phantom wallet...");
+      setMessage(`Preflight passed · ${simulation.unitsConsumed ?? "—"} compute units · priority fee ${prioritizationFeeLamports == null ? "provider estimate unavailable" : `${prioritizationFeeLamports.toLocaleString()} lamports`} · compute limit ${computeUnitLimit ?? "provider default"}. Review and approve in ${walletProviderName || "your wallet"}.`);
       const { signature } = await provider.signAndSendTransaction(transaction);
+      broadcastSignature = signature;
 
       if (operationGeneration === walletGuardRef.current!.generation) {
         setTxSignature(signature);
@@ -1121,7 +1138,10 @@ export default function Home() {
           slippageBps: operationSlippageBps,
           priceImpactPct: quote.priceImpactPct,
           routePlan: quote.routePlan,
+          lastValidBlockHeight,
+          priorityFeeLamports: prioritizationFeeLamports,
         }),
+        headers: { "x-idempotency-key": `live-swap-track-${signature}` },
       });
 
       for (let i = 0; i < 20; i++) {
@@ -1135,18 +1155,33 @@ export default function Home() {
           }
           break;
         }
-        if (statusRes.status === "failed") {
+        if (statusRes.status === "failed" || statusRes.status === "expired") {
           if (operationGeneration === walletGuardRef.current!.generation) {
-            setTxStatus("failed");
-            setError(`Swap transaction failed on-chain: ${JSON.stringify(statusRes.err)}`);
+            setTxStatus(statusRes.status);
+            setError(statusRes.status === "expired"
+              ? "Transaction blockhash expired before confirmation. Check the wallet and chain before retrying."
+              : `Swap transaction failed on-chain: ${JSON.stringify(statusRes.err)}`);
           }
           break;
         }
       }
+      if (operationGeneration === walletGuardRef.current!.generation && txStatus !== "confirmed" && txStatus !== "failed" && txStatus !== "expired") {
+        setTxStatus("confirming");
+        setMessage(`Transaction ${signature.slice(0, 8)}… is still awaiting confirmation. Check status before retrying.`);
+      }
     } catch (e) {
       if (operationGeneration === walletGuardRef.current!.generation) {
-        setError(e instanceof Error ? e.message : "Swap transaction failed");
-        setTxStatus("failed");
+        const detail = e instanceof Error ? e.message : "Swap transaction failed";
+        if (broadcastSignature) {
+          setTxStatus("confirming");
+          setError(`Transaction was broadcast (${broadcastSignature}) but status tracking needs a retry: ${detail}`);
+        } else if (/reject|cancel/i.test(detail)) {
+          setTxStatus("cancelled");
+          setError("Wallet approval was cancelled. No transaction was submitted.");
+        } else {
+          setTxStatus("not_submitted");
+          setError(detail);
+        }
       }
     } finally {
       walletGuardRef.current!.endSigning();
