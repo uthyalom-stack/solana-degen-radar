@@ -2604,6 +2604,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
             "Live PnL cards are paused until actual on-chain token fills, network fees, and historical USD conversion are reconciled. Confirmed wallet history remains available.",
             409,
           );
+        }
 
         const tokenMeta = mint
           ? await env.DB.prepare("SELECT symbol,name FROM tokens WHERE mint=?").bind(mint).first<any>()
