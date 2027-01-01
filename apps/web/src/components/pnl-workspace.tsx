@@ -16,7 +16,7 @@ type Portfolio = { positions?: PaperPosition[]; trades?: PaperTrade[] };
 type LiveTransaction = {
   signature: string; walletAddress: string; inputMint: string; outputMint: string;
   inputAmount: number; outputAmount: number; status: "submitted" | "confirming" | "confirmed" | "failed" | "expired";
-  submittedAt: string; confirmedAt?: string; errorMessage?: string;
+  submittedAt: string; confirmedAt?: string; errorMessage?: string; networkFeeLamports?: number; priorityFeeLamports?: number;
 };
 type GeneratedCard = {
   cardId: string; tradeType: "PAPER" | "LIVE"; symbol?: string; name?: string; mint?: string;
@@ -112,7 +112,10 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
 
   async function generate() {
     if (mode === "PAPER" && !selectedPaper) return;
-    if (mode === "LIVE" && !selectedLive) return;
+    if (mode === "LIVE") {
+      setError("Live PnL cards are not accounting-grade yet. Exact on-chain fills, network fees and historical USD conversion must be reconciled first.");
+      return;
+    }
     setBusy(true); setError(""); setNotice(""); setGenerated(null);
     try {
       const payload = mode === "PAPER"
@@ -263,7 +266,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
         </> : <>
           <div className="muted small">CONNECTED PHANTOM WALLET</div>
           <strong style={{wordBreak:"break-all"}}>{walletAddress || "Connect Phantom in Live Trading to view its transactions."}</strong>
-          {walletAddress && <div className="muted tiny" style={{marginTop:6}}>Only confirmed swaps recorded for this connected wallet are listed. A buy alone is not realized PnL. Current live amounts are based on Jupiter quote amounts; exact on-chain fill, network-fee and rent reconciliation is still required before treating the result as accounting-grade.</div>}
+          {walletAddress && <div className="muted tiny" style={{marginTop:6}}>Only confirmed swaps recorded for this connected wallet are listed. A buy alone is not realized PnL. Live PnL cards remain disabled until actual token fills, network fees, rent changes and historical USD conversion are reconciled.</div>}
           <label htmlFor="pnl-live-select" className="muted small" style={{display:"block",marginTop:16}}>SELECT A CONFIRMED LIVE BUY</label>
           <select id="pnl-live-select" value={selectedId} onChange={event => {setSelectedId(event.target.value);setGenerated(null);}} style={{display:"block",width:"100%",marginTop:8,padding:12,borderRadius:10,background:"var(--panel, #111827)",color:"inherit",border:"1px solid var(--border, #334155)"}}>
             <option value="">{liveBuys.length ? "Choose a confirmed live buy" : "No confirmed live buys recorded for this wallet"}</option>
@@ -272,6 +275,8 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
           {selectedLive && <div className="muted small" style={{marginTop:14,display:"grid",gap:6}}>
             <div>Token mint: <strong>{selectedLive.outputMint}</strong></div>
             <div>Recorded input: <strong>{selectedLive.inputAmount} SOL</strong></div>
+            <div>Confirmed network fee: <strong>{selectedLive.networkFeeLamports == null ? "Not available" : `${selectedLive.networkFeeLamports.toLocaleString()} lamports`}</strong></div>
+            <div>Priority fee estimate: <strong>{selectedLive.priorityFeeLamports == null ? "Not available" : `${selectedLive.priorityFeeLamports.toLocaleString()} lamports`}</strong></div>
             <div>Transaction: <a href={`https://solscan.io/tx/${selectedLive.signature}`} target="_blank" rel="noreferrer">View on Solscan</a></div>
             <div>Generation checks for a matching confirmed sell. If there is no recorded sell, no realized PnL card should be issued.</div>
           </div>}
@@ -286,7 +291,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
         <label style={{display:"flex",alignItems:"center",gap:9,marginTop:18,fontSize:13}}>
           <input type="checkbox" checked={isPublic} onChange={event => { setIsPublic(event.target.checked); setGenerated(null); }} /> Make the generated card publicly verifiable (anyone with the link can view its record)
         </label>
-        <button className="button primary" style={{marginTop:16}} disabled={busy || (mode === "PAPER" ? !selectedPaper : !selectedLive)} onClick={() => void generate()}>{busy ? "Generating…" : "Generate PnL card"}</button>
+        <button className="button primary" style={{marginTop:16}} disabled={busy || (mode === "PAPER" ? !selectedPaper : true)} onClick={() => void generate()}>{busy ? "Generating…" : mode === "PAPER" ? "Generate PnL card" : "Live PnL not verified"}</button>
       </div>
 
       {generated && <div className="panel" style={{marginTop:18,maxWidth:820}}>
