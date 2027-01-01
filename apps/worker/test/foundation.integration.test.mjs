@@ -1869,6 +1869,8 @@ test("PnL API generates verifiable open-position and closed-trade cards from the
   const db = createDatabase();
   const testEnv = { ...env, DB: db, ADMIN_SECRET: "test-admin-secret", DASHBOARD_ORIGIN: "*" };
   await insertToken(db, MINT, { symbol: "PNLTEST", name: "PnL Integration Token" });
+  await db.prepare("UPDATE tokens SET metadata_json=? WHERE mint=?")
+    .bind(JSON.stringify({ image: "https://cdn.example.test/pnl-token.png" }), MINT).run();
   await insertSnapshot(db, MINT, new Date(Date.now() - 5_000).toISOString(), 0.001, 60_000, { marketCap: 25_000 });
   await PaperTradingEngine.createSession(db, testEnv, "pnl-integration-01", 500, "PnL Integration");
 
@@ -1890,6 +1892,7 @@ test("PnL API generates verifiable open-position and closed-trade cards from the
   assert.ok(openCard.currentPriceUsd > 0);
   assert.ok(openCard.currentValueUsd > 0);
   assert.equal(openCard.marketCapUsd, 50_000);
+  assert.equal(openCard.imageUrl, "https://cdn.example.test/pnl-token.png");
   assert.equal(openCard.totalPnlUsd, openCard.realizedPnlUsd + openCard.unrealizedPnlUsd);
   assert.ok(openCard.details.openedAt);
   assert.ok(openCard.details.currentObservedAt);
@@ -1898,6 +1901,25 @@ test("PnL API generates verifiable open-position and closed-trade cards from the
   assert.equal(publicOpenResponse.status, 200);
   const publicOpenCard = await publicOpenResponse.json();
   assert.equal(publicOpenCard.details.positionStatus, "open");
+  assert.equal(publicOpenCard.verification.status, "verified");
+  assert.equal(publicOpenCard.verification.tradeCount, 1);
+
+  const partial = await PaperTradingEngine.sell(db, testEnv, buy.positionId, 50, "pnl-integration-01", 0.25);
+  assert.ok(partial.remainingQuantity > 0);
+  const partialResponse = await worker.fetch(new Request("https://radar.test/api/pnl/generate", {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ cardType: "trade", tradeType: "PAPER", positionId: buy.positionId, isPublic: true }),
+  }), testEnv, requestContext);
+  assert.equal(partialResponse.status, 201);
+  const partialCard = await partialResponse.json();
+  assert.equal(partialCard.positionStatus, "open");
+  assert.ok(partialCard.realizedPnlUsd > 0);
+  assert.ok(partialCard.unrealizedPnlUsd > 0);
+  const publicPartialResponse = await worker.fetch(new Request(`https://radar.test/api/pnl/card/${partialCard.cardId}`), testEnv, requestContext);
+  const publicPartialCard = await publicPartialResponse.json();
+  assert.equal(publicPartialCard.verification.status, "verified");
+  assert.equal(publicPartialCard.verification.tradeCount, 2);
 
   const closed = await PaperTradingEngine.sell(db, testEnv, buy.positionId, 50, "pnl-integration-01", 1);
   assert.equal(closed.remainingQuantity, 0);
@@ -1922,6 +1944,14 @@ test("PnL API generates verifiable open-position and closed-trade cards from the
   const publicClosedCard = await publicClosedResponse.json();
   assert.equal(publicClosedCard.details.positionStatus, "closed");
   assert.equal(publicClosedCard.details.source, "paper_trade_ledger");
+  assert.equal(publicClosedCard.verification.status, "verified");
+  assert.equal(publicClosedCard.verification.tradeCount, 3);
+
+  await db.prepare("UPDATE paper_trades SET quantity=quantity+1 WHERE id=(SELECT id FROM paper_trades WHERE position_id=? AND side='sell' ORDER BY executed_at ASC LIMIT 1)")
+    .bind(buy.positionId).run();
+  const tamperedResponse = await worker.fetch(new Request(`https://radar.test/api/pnl/card/${closedCard.cardId}`), testEnv, requestContext);
+  const tamperedCard = await tamperedResponse.json();
+  assert.equal(tamperedCard.verification.status, "mismatch", "public verification detects changed source ledger values");
 });
 
 
