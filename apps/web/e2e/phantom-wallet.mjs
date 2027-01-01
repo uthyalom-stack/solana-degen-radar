@@ -122,7 +122,7 @@ try {
   if (removals < 1) throw new Error("Phantom accountChanged listener was not removed on disconnect");
 
   await page.getByRole("button", { name: "Connect Solflare" }).click();
-  await page.getByText(/Solflare · 2\\.000 SOL/).waitFor({ timeout: 10_000 });
+  await page.getByText(/Solflare · 2\.000 SOL/).waitFor({ timeout: 10_000 });
   await page.getByRole("button", { name: "Disconnect" }).click();
 
   console.log("PASS: Phantom and Solflare connect, account switching, stale balance rejection and listener cleanup");
