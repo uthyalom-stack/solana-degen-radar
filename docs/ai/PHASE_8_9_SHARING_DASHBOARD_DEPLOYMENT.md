@@ -72,6 +72,6 @@ No paid plan upgrade was made. Production deployment is intentionally deferred u
 - [x] Token image and fallback behavior are implemented.
 - [x] Dashboard navigation and controls statically audited.
 - [x] Search, filters, deterministic sorting, loading/error/empty states and responsive styles audited.
-- [ ] Latest CI and browser regression must pass on the final branch head.
+- [x] Latest CI and browser regression passed on final branch head `97b7f81f68b29ec785b6b67cb338a6dc5767dc6f`.
 - [ ] Production D1 migrations and API deployment: blocked by current D1 quota.
 - [ ] Dashboard production deployment and end-to-end production smoke test: pending API rollout.
