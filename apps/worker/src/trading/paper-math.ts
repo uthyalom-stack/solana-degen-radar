@@ -106,6 +106,7 @@ export function calculatePaperSellExecution(input: {
 export function calculatePositionPnl(input: {
   remainingQuantity: number;
   remainingCostBasisUsd: number;
+  initialCostBasisUsd: number;
   realizedPnlUsd: number;
   currentPriceUsd: number | null;
   priceStatus: "fresh" | "stale" | "unknown";
@@ -122,7 +123,6 @@ export function calculatePositionPnl(input: {
   const currentValueUsd = Math.max(0, input.remainingQuantity) * input.currentPriceUsd;
   const unrealizedPnlUsd = currentValueUsd - Math.max(0, input.remainingCostBasisUsd);
   const totalPnlUsd = input.realizedPnlUsd + unrealizedPnlUsd;
-  const originalCostBasis = input.remainingCostBasisUsd + Math.max(0, input.realizedPnlUsd * 0);
-  const roiPct = originalCostBasis > 0 ? totalPnlUsd / originalCostBasis * 100 : null;
+  const roiPct = input.initialCostBasisUsd > 0 ? totalPnlUsd / input.initialCostBasisUsd * 100 : null;
   return { currentValueUsd, unrealizedPnlUsd, totalPnlUsd, roiPct };
 }
