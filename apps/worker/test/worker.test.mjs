@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PumpFunDiscovery } from "../src/discovery/pumpfun.ts";
 import { calculatePaperMarkToMarket } from "../src/paper-trading.ts";
+import { calculatePaperBuyExecution, calculatePaperSellExecution, calculatePositionPnl } from "../src/trading/paper-math.ts";
 import { parseTokenBalanceChanges } from "../src/discovery/solana-rpc.ts";
 import { SolanaRpcClient } from "../src/discovery/solana-rpc.ts";
 import { parsePoolCreationInstructions } from "../src/discovery/solana-rpc.ts";
@@ -882,4 +883,79 @@ test("discovery ranking keeps arbitrary low market caps eligible and does not tr
   assert.equal(unknown.factors.earlyMarketCap, null);
   assert.equal(unknown.factors.launchFreshness, null);
   assert.equal(unknown.coverage, 0);
+});
+
+
+test("Paper buy execution reconciles token quantity, fees and slippage exactly", () => {
+  const buy = calculatePaperBuyExecution({
+    notionalUsd: 100,
+    referencePriceUsd: 2,
+    liquidityUsd: 1_000_000,
+    slippageBps: 50,
+    feeBps: 10,
+  });
+  assert.equal(buy.feeUsd, 0.1);
+  assert.ok(buy.fillPriceUsd > buy.referencePriceUsd);
+  assert.ok(Math.abs(buy.quantity * buy.fillPriceUsd + buy.feeUsd - buy.notionalUsd) < 1e-10);
+  assert.ok(buy.slippageBps >= 50);
+});
+
+test("Paper partial exits allocate cost basis once and full close sells every remaining token", () => {
+  const initialQuantity = 50;
+  const initialCostBasis = 100;
+  const first = calculatePaperSellExecution({
+    quantity: initialQuantity, entryValueUsd: initialCostBasis,
+    referencePriceUsd: 2.5, liquidityUsd: 1_000_000,
+    slippageBps: 50, feeBps: 10, portion: 0.25,
+  });
+  assert.equal(first.soldQuantity, 12.5);
+  assert.equal(first.remainingQuantity, 37.5);
+  assert.equal(first.allocatedCostBasisUsd, 25);
+  assert.ok(first.netProceedsUsd < first.grossProceedsUsd);
+  assert.equal(first.realizedPnlUsd, first.netProceedsUsd - 25);
+
+  const second = calculatePaperSellExecution({
+    quantity: first.remainingQuantity, entryValueUsd: initialCostBasis - first.allocatedCostBasisUsd,
+    referencePriceUsd: 2.25, liquidityUsd: 1_000_000,
+    slippageBps: 50, feeBps: 10, portion: 0.5,
+  });
+  const final = calculatePaperSellExecution({
+    quantity: second.remainingQuantity,
+    entryValueUsd: initialCostBasis - first.allocatedCostBasisUsd - second.allocatedCostBasisUsd,
+    referencePriceUsd: 2, liquidityUsd: 1_000_000,
+    slippageBps: 50, feeBps: 10, portion: 1,
+  });
+  assert.equal(final.isFullExit, true);
+  assert.equal(final.remainingQuantity, 0);
+  assert.ok(Math.abs(first.soldQuantity + second.soldQuantity + final.soldQuantity - initialQuantity) < 1e-10);
+  assert.ok(Math.abs(first.allocatedCostBasisUsd + second.allocatedCostBasisUsd + final.allocatedCostBasisUsd - initialCostBasis) < 1e-10);
+});
+
+test("Paper sell rejects invalid portions and never silently rounds a partial exit into a full close", () => {
+  const base = { quantity: 10, entryValueUsd: 20, referencePriceUsd: 3, liquidityUsd: 100_000, slippageBps: 50, feeBps: 10 };
+  assert.throws(() => calculatePaperSellExecution({ ...base, portion: 0 }), /Sell portion/);
+  assert.throws(() => calculatePaperSellExecution({ ...base, portion: 1.01 }), /Sell portion/);
+  const partial = calculatePaperSellExecution({ ...base, portion: 0.999 });
+  assert.equal(partial.isFullExit, false);
+  assert.ok(partial.remainingQuantity > 0);
+});
+
+test("Position PnL is reproducible and refuses stale or missing marks", () => {
+  const fresh = calculatePositionPnl({
+    remainingQuantity: 40, remainingCostBasisUsd: 80, initialCostBasisUsd: 100,
+    realizedPnlUsd: 10, currentPriceUsd: 2.5, priceStatus: "fresh",
+  });
+  assert.equal(fresh.currentValueUsd, 100);
+  assert.equal(fresh.unrealizedPnlUsd, 20);
+  assert.equal(fresh.totalPnlUsd, 30);
+  assert.equal(fresh.roiPct, 30);
+  for (const priceStatus of ["stale", "unknown"]) {
+    const unavailable = calculatePositionPnl({
+      remainingQuantity: 40, remainingCostBasisUsd: 80, initialCostBasisUsd: 100,
+      realizedPnlUsd: 10, currentPriceUsd: 2.5, priceStatus,
+    });
+    assert.equal(unavailable.currentValueUsd, null);
+    assert.equal(unavailable.unrealizedPnlUsd, null);
+    assert.equal(unavailable.totalPnlUsd, null);
+  }
 });
