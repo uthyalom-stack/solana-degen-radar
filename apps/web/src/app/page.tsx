@@ -1434,6 +1434,9 @@ export default function Home() {
             ) : phantomAddress ? (
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <span className="pill live">{walletProviderName || "Wallet"} · {solBalance != null ? solBalance.toFixed(3) + " SOL" : "Balance pending"} · {phantomAddress.slice(0, 4)}...{phantomAddress.slice(-4)}</span>
+                {getInjectedSolanaWallets().filter(wallet => wallet.name !== walletProviderName).map(wallet => (
+                  <button key={wallet.id} className="button outline" style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => void connectWallet(wallet.id)}>Switch to {wallet.name}</button>
+                ))}
                 <button className="button outline" style={{ padding: "4px 8px", fontSize: 11 }} onClick={disconnectPhantom}>Disconnect</button>
               </div>
             ) : (
