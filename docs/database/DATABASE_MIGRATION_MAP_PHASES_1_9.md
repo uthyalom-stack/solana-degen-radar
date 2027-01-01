@@ -46,7 +46,7 @@ Cloudflare reported a current D1 file size of **178,221,056 bytes (~170 MiB)** a
 
 ## Table-by-table target placement
 
-There are 78 application tables created across the inspected migrations. The table placement below is a target proposal; it does not imply that a migration has happened.
+The inspected development-branch migrations define 78 application tables. Cloudflare's D1 metadata currently reports 76 tables for production; the live table-inventory query was blocked by the exhausted Free read quota, so the two-table discrepancy and exact production schema version remain unverified. The table placement below maps the full development-branch schema and is a target proposal; it does not imply that a migration has happened.
 
 | Table | Migration / phase | Target | Role and consistency note |
 |---|---|---|---|
@@ -160,7 +160,7 @@ Market snapshots in Turso are read inputs, not part of a paper-trade transaction
 - Current D1 file: ~170 MiB.
 - Dec 31 D1 usage: 12.60m reads and 235,186 writes.
 - Simple 30-day continuation of Dec 31: ~378m D1 reads and ~7.06m D1 writes.
-- Turso Free currently advertises 5 GB storage, 500m rows read/month and 10m rows written/month.
+- Turso Free currently advertises 5 GB storage, 500m rows read/month and 10m rows written/month. Turso is now part of Supabase as a product organisation; separate products do not guarantee separate failure domains.
 - Supabase Free currently advertises 500 MB database size/project and unlimited API requests, but no automatic database backups.
 
 ### What is not yet measurable
@@ -206,7 +206,7 @@ No storage forecast should be approved until we capture baseline row counts and 
 ### Backups and restore
 
 - Supabase Free has no automatic database backups; manual CLI exports and off-site storage are required. Keep scheduled schema+data dumps encrypted in R2 or another independent location and test restore into a fresh project.
-- Turso Free advertises only 1 day of audit-log retention; its Trust Center says WAL deltas are periodically backed up to S3. Do not treat provider-level WAL backup as the application's independent disaster-recovery copy. Export periodic SQLite/libSQL snapshots and store them off-site.
+- Turso Free advertises only 1 day of audit-log retention; its Trust Center says WAL deltas are periodically backed up to S3. Turso is now part of Supabase's product organisation, so do not treat the Supabase/Turso split as two fully independent vendor failure domains. Do not treat provider-level WAL backup as the application's independent disaster-recovery copy. Export periodic SQLite/libSQL snapshots and store them off-site.
 - Keep Supabase and Turso backup manifests with timestamp, schema version, row counts, hashes and restore-test result. A restore must reconcile cross-store IDs and cursors.
 - Never restore only one database and immediately resume trading. Run a reconciliation gate first: token/mint references, trade ledger digest, assessment evidence hashes, cursor continuity and duplicate event checks.
 
