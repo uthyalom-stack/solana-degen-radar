@@ -1192,6 +1192,28 @@ export default function Home() {
     }
   }
 
+  async function refreshSwapStatus() {
+    if (!txSignature) return;
+    const generation = walletGuardRef.current!.generation;
+    try {
+      const status = await apiRequest<any>(`/api/swap/status/${txSignature}`);
+      if (generation !== walletGuardRef.current!.generation) return;
+      setTxStatus(status.status);
+      if (status.status === "confirmed" && phantomAddress) {
+        setMessage("Transaction is confirmed on Solana. Wallet balances refreshed.");
+        await fetchWalletBalances(phantomAddress, generation);
+      } else if (status.status === "failed") {
+        setError(`On-chain transaction failure: ${JSON.stringify(status.err || {})}`);
+      } else if (status.status === "expired") {
+        setError("The transaction blockhash expired before confirmation. Check the wallet before attempting another swap.");
+      } else {
+        setMessage("Transaction is still awaiting confirmation. Do not resubmit it while its status is pending.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not refresh transaction status");
+    }
+  }
+
   // Run Backtest
   async function runBacktest() {
     setBtBusy(true);
@@ -2684,6 +2706,9 @@ export default function Home() {
                           >
                             View Transaction on Solscan ↗
                           </a>
+                          <button className="button outline" style={{marginLeft:10,padding:"5px 9px",fontSize:11}} onClick={() => void refreshSwapStatus()}>
+                            Check status
+                          </button>
                         </div>
                       </div>
                     )}
