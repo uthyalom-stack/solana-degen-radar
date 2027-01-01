@@ -97,6 +97,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
     setSelectedId("");
     setGenerated(null);
     void load();
+    return () => { loadGeneration.current += 1; };
   }, [load]);
 
   const liveBuys = liveTransactions.filter(tx =>
