@@ -96,8 +96,11 @@ type Position = {
   entry_value_usd: number;
   entry_price_usd: number;
   current_price_usd?: number;
-  unrealized_pnl_usd?: number;
-  unrealized_pnl_pct?: number;
+  price_status?: "fresh" | "stale" | "unknown";
+  current_value_usd?: number | null;
+  unrealized_pnl_usd?: number | null;
+  unrealized_pnl_pct?: number | null;
+  total_pnl_usd?: number | null;
   realized_pnl_usd?: number;
 };
 
@@ -107,7 +110,9 @@ type Portfolio = {
   cash_balance: number;
   starting_balance: number;
   total_equity_usd: number;
+  equity_status?: "complete" | "partial";
   unrealized_pnl_usd: number;
+  data_quality?: { stalePricePositions: number; unknownPricePositions: number; maxPriceAgeMinutes: number };
   realized_pnl_usd: number;
   win_rate_pct: number;
   total_trades: number;
@@ -2433,11 +2438,16 @@ export default function Home() {
             <div className="portfolio-stats">
               <div>
                 <span className="muted small">Total Virtual Equity</span>
-                <strong>{usd(portfolio?.total_equity_usd)}</strong>
+                <strong>{usd(portfolio?.total_equity_usd)}{portfolio?.equity_status === "partial" && <span className="muted tiny"> · partial</span>}</strong>
+                {portfolio?.equity_status === "partial" && <div className="muted tiny">{portfolio.data_quality?.stalePricePositions || 0} stale · {portfolio.data_quality?.unknownPricePositions || 0} missing price(s); excluded from valuation.</div>}
               </div>
               <div>
                 <span className="muted small">Available Cash</span>
                 <strong>{usd(portfolio?.cash_balance)}</strong>
+              </div>
+              <div>
+                <span className="muted small">Unrealized P&L</span>
+                <strong>{portfolio?.equity_status === "partial" ? "Incomplete — stale prices" : usd(portfolio?.unrealized_pnl_usd)}</strong>
               </div>
               <div>
                 <span className="muted small">Realized P&L / Win Rate</span>
@@ -2477,11 +2487,11 @@ export default function Home() {
                 <div>
                   <strong>{p.symbol || p.mint.slice(0, 8)}</strong>
                   <div className="muted small">
-                    {p.quantity.toFixed(6)} tokens · Remaining cost: {usd(p.entry_value_usd)} · Current: {p.price_status === "fresh" && p.current_price_usd != null ? money(p.quantity * p.current_price_usd) : "Unavailable (stale / missing price)"}
+                    {p.quantity.toFixed(6)} tokens · Remaining cost: {usd(p.entry_value_usd)} · Current: {p.price_status === "fresh" && p.current_price_usd != null ? money(p.quantity * p.current_price_usd) : p.price_status === "stale" ? "Unavailable · stale price" : "Unavailable · no price"}
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                  <span style={{ fontWeight: 700, color: (p.unrealized_pnl_usd || 0) >= 0 ? "#86efac" : "#fca5a5" }}>
+                  <span style={{ fontWeight: 700, color: p.unrealized_pnl_usd == null ? "var(--muted)" : p.unrealized_pnl_usd >= 0 ? "#86efac" : "#fca5a5" }}>
                     {p.price_status === "fresh" && p.unrealized_pnl_usd != null ? `${usd(p.unrealized_pnl_usd)} (${(p.unrealized_pnl_pct || 0) > 0 ? "+" : ""}${p.unrealized_pnl_pct || 0}%)` : "— · price unavailable"}
                   </span>
                   <button className="button outline" style={{ padding: "5px 10px", fontSize: 11 }} disabled={busy} onClick={() => paperSell(p.id, 0.25)}>
