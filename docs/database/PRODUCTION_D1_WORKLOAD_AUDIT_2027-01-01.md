@@ -259,7 +259,7 @@ Observed run spacing also has large gaps:
 - Market-discovery runs: median interval about 10 minutes; 12 intervals exceeded 15 minutes; maximum gap about 1,165 minutes.
 - Social-intelligence runs: median interval about 5 minutes; 3 intervals exceeded 15 minutes; maximum gap about 1,175 minutes.
 
-The Worker configuration declares a five-minute cron (`*/5 * * * *`). The schedule policy selects five base jobs every cron tick, adds multi-source and direct-pool discovery every 15 minutes, pool OHLCV at minutes 20 and 50, and historical feature reconstruction at minute 40. This is a theoretical schedule of 288 cron invocations/day, with up to 1,608 selected job invocations/day if all scheduled handlers execute. It is not evidence that Cloudflare actually delivered that many successful jobs.
+The Worker configuration declares a five-minute cron (`*/5 * * * *`). The schedule policy selects five base jobs every cron tick, adds multi-source and direct-pool discovery every 15 minutes, pool OHLCV at minutes 20 and 50, and historical feature reconstruction at minute 40. This is a theoretical schedule of 288 cron invocations/day, with up to 1,704 selected job invocations/day if all scheduled handlers execute. It is not evidence that Cloudflare actually delivered that many successful jobs.
 
 The observed ledger is incomplete relative to that theoretical cadence. The reasons cannot be conclusively separated from the database records alone: cron delivery gaps, Worker execution failures, database quota failures, and unrecorded job attempts are all possible. Cloudflare Worker invocation/cron logs need to be reconciled before attributing the gaps to a single cause.
 
