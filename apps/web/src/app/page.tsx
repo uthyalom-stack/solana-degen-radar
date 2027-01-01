@@ -2487,7 +2487,7 @@ export default function Home() {
                 <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
                   {getInjectedSolanaWallets().map(wallet => <button key={wallet.id} className="button warning" onClick={() => void connectWallet(wallet.id)}>Connect {wallet.name}</button>)}
                   {getInjectedSolanaWallets().length === 0 && <span className="muted tiny">Open this page inside Phantom, Solflare or Backpack to connect.</span>}
-                </div>>
+                </div>
             ) : (
               <div>
                 <div className="card" style={{ marginBottom: 14, padding: 14 }}>
