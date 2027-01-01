@@ -201,7 +201,7 @@ export class PaperTradingEngine {
     }));
 
     // Aggregate realized P/L across ALL positions (both closed and open with partial exits)
-    const positionsWithRealized = positions.filter(p => (p.realized_pnl_usd || 0) !== 0);
+    const positionsWithRealized = positions.filter(p => p.status === "closed" && (p.realized_pnl_usd || 0) !== 0);
     const winningTrades = positionsWithRealized.filter(p => (p.realized_pnl_usd || 0) > 0).length;
     const losingTrades = positionsWithRealized.filter(p => (p.realized_pnl_usd || 0) < 0).length;
     const realizedPnlUsd = positions.reduce((acc, curr) => acc + (curr.realized_pnl_usd || 0), 0);
