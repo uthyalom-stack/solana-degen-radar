@@ -2600,58 +2600,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           }
           roiPct = invested > 0 ? (totalPnlUsd / invested) * 100 : 0;
         } else if (tradeType === "LIVE") {
-          if (!txSignature) {
-            throw new ApiError("Confirmed transaction signature required for live PnL card", 400);
-          }
-          const liveTx = await env.DB.prepare("SELECT * FROM live_transactions WHERE signature = ?").bind(txSignature).first<any>();
-          if (!liveTx) {
-            throw new ApiError("Verified on-chain transaction record not found", 404);
-          }
-          if (liveTx.status !== "confirmed") {
-            throw new ApiError("Cannot generate realized live PnL card for unconfirmed transaction", 400);
-          }
-          mint = liveTx.output_mint;
-          invested = Number(liveTx.input_amount) || 0;
-          quantity = Number(liveTx.output_amount) || 0;
-          buyPrice = invested > 0 && quantity > 0 ? invested / quantity : 0;
-
-          // A buy is not a realized PnL event. Match a later, confirmed sell
-          // from the same wallet, swapping this exact token back to the original quote mint.
-          const exitTx = await env.DB.prepare(
-            `SELECT * FROM live_transactions
-             WHERE wallet_address = ? AND input_mint = ? AND output_mint = ?
-               AND status = 'confirmed' AND submitted_at > ?
-             ORDER BY submitted_at ASC LIMIT 1`
-          ).bind(liveTx.wallet_address, liveTx.output_mint, liveTx.input_mint, liveTx.submitted_at).first<any>();
-
-          if (!exitTx) {
-            throw new ApiError("No matching confirmed sell transaction is recorded for this live buy yet. A buy alone has no realized PnL.", 409);
-          }
-
-          const boughtQuantity = Number(liveTx.output_amount) || 0;
-          const soldQuantity = Number(exitTx.input_amount) || 0;
-          const proceeds = Number(exitTx.output_amount) || 0;
-          if (boughtQuantity <= 0 || soldQuantity <= 0 || proceeds <= 0 || soldQuantity > boughtQuantity * 1.0001) {
-            throw new ApiError("Live swap amounts do not form a valid single-buy/sell pair; refusing to generate an unverified PnL card.", 409);
-          }
-
-          // Attribute cost basis proportionally for a partial exit. Stored amounts must
-          // be normalized UI amounts (not raw token base units) by the swap tracker.
-          const matchedQuantity = soldQuantity;
-          invested = (Number(liveTx.input_amount) || 0) * (matchedQuantity / boughtQuantity);
-          quantity = matchedQuantity;
-          buyPrice = invested / matchedQuantity;
-          sellPrice = proceeds / matchedQuantity;
-          realizedPnl = proceeds - invested;
-          roiPct = invested > 0 ? (realizedPnl / invested) * 100 : 0;
-          txSignature = liveTx.signature;
-          exitTxSignature = exitTx.signature;
-          openedAt = liveTx.confirmed_at || liveTx.submitted_at || null;
-          closedAt = exitTx.confirmed_at || exitTx.submitted_at || null;
-          durationSeconds = openedAt && closedAt ? Math.max(0, Math.floor((Date.parse(closedAt) - Date.parse(openedAt)) / 1000)) : 0;
-          totalPnlUsd = realizedPnl;
-          positionStatus = "closed";
-        }
+          throw new ApiError(
+            "Live PnL cards are paused until actual on-chain token fills, network fees, and historical USD conversion are reconciled. Confirmed wallet history remains available.",
+            409,
+          );
 
         const tokenMeta = mint
           ? await env.DB.prepare("SELECT symbol,name FROM tokens WHERE mint=?").bind(mint).first<any>()
