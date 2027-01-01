@@ -174,9 +174,11 @@ export class PaperTradingEngine {
         exit_price_usd: p.exit_price_usd,
         realized_pnl_usd: p.realized_pnl_usd,
         current_price_usd: currentPrice ?? undefined,
-        unrealized_pnl_usd: unrealizedPnl,
-        unrealized_pnl_pct: Number(unrealizedPnlPct.toFixed(2)),
-        price_updated_at: p.price_observed_at || p.opened_at,
+        current_value_usd: priceStatus === "fresh" ? currentValue : null,
+        unrealized_pnl_usd: priceStatus === "fresh" ? unrealizedPnl : null,
+        unrealized_pnl_pct: priceStatus === "fresh" ? Number(unrealizedPnlPct.toFixed(2)) : null,
+        total_pnl_usd: priceStatus === "fresh" ? Number(p.realized_pnl_usd || 0) + unrealizedPnl : null,
+        price_updated_at: p.price_observed_at || undefined,
         price_status: priceStatus,
         is_stale_price: priceStatus !== "fresh",
       });
@@ -228,6 +230,7 @@ export class PaperTradingEngine {
       session: session
         ? { id: normalized, name: session.name, status: session.status, startingBalance: Number(session.starting_balance) }
         : { id: normalized, name: normalized, status: "active", startingBalance: Number(row.starting_balance) },
+      equity_status: stalePricePositions + unknownPricePositions > 0 ? "partial" : "complete",
       data_quality: {
         stalePricePositions,
         unknownPricePositions,
