@@ -238,33 +238,41 @@ export class LiveSwapService {
       slippageBps: number;
       priceImpactPct?: number;
       routePlan?: unknown;
+      lastValidBlockHeight?: number;
+      priorityFeeLamports?: number | null;
     }
   ): Promise<void> {
-    await db
-      .prepare(
-        `INSERT INTO live_transactions (
-           signature, wallet_address, input_mint, output_mint, input_amount, output_amount,
-           slippage_bps, price_impact_pct, status, submitted_at, route_plan_json
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?)`
-      )
-      .bind(
-        tx.signature,
-        tx.walletAddress,
-        tx.inputMint,
-        tx.outputMint,
-        tx.inputAmount,
-        tx.outputAmount,
-        tx.slippageBps,
-        tx.priceImpactPct || 0,
-        new Date().toISOString(),
-        JSON.stringify(tx.routePlan || {})
-      )
-      .run();
+    if (!/^[1-9A-HJ-NP-Za-km-z]{64,100}$/.test(tx.signature) ||
+        !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tx.walletAddress) ||
+        !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tx.inputMint) ||
+        !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tx.outputMint) ||
+        !Number.isFinite(tx.inputAmount) || tx.inputAmount <= 0 ||
+        !Number.isFinite(tx.outputAmount) || tx.outputAmount <= 0 ||
+        !Number.isInteger(tx.slippageBps) || tx.slippageBps < 1 || tx.slippageBps > 100) {
+      throw new Error("Submitted swap record contains invalid wallet, mint, amount, signature or slippage data");
+    }
+    await db.prepare(
+      `INSERT INTO live_transactions (
+         signature, wallet_address, input_mint, output_mint, input_amount, output_amount,
+         slippage_bps, price_impact_pct, status, submitted_at, route_plan_json,
+         last_valid_block_height, priority_fee_lamports
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?)
+       ON CONFLICT(signature) DO NOTHING`,
+    ).bind(
+      tx.signature, tx.walletAddress, tx.inputMint, tx.outputMint, tx.inputAmount, tx.outputAmount,
+      tx.slippageBps, Number.isFinite(tx.priceImpactPct) ? tx.priceImpactPct : 0,
+      new Date().toISOString(), JSON.stringify(tx.routePlan || {}),
+      Number.isSafeInteger(tx.lastValidBlockHeight) ? tx.lastValidBlockHeight : null,
+      Number.isSafeInteger(tx.priorityFeeLamports) ? tx.priorityFeeLamports : null,
+    ).run();
+    const existing = await db.prepare("SELECT wallet_address FROM live_transactions WHERE signature=?")
+      .bind(tx.signature).first<any>();
+    if (!existing || existing.wallet_address !== tx.walletAddress) {
+      throw new Error("Transaction signature is already associated with a different wallet");
+    }
   }
 
-  /**
-   * Check on-chain confirmation status of a submitted transaction via Solana RPC
-   */
+  /** Poll chain status and mark expiry only after the transaction's blockhash validity window closes. */
   static async checkTransactionStatus(
     db: D1Database,
     env: Env,
@@ -275,58 +283,74 @@ export class LiveSwapService {
     confirmations?: number;
     err?: any;
   }> {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{64,100}$/.test(signature)) {
+      throw new Error("Valid Solana transaction signature required");
+    }
+    const tracked = await db.prepare(
+      "SELECT status,last_valid_block_height FROM live_transactions WHERE signature=?",
+    ).bind(signature).first<any>();
+    if (!tracked) throw new Error("Transaction is not present in this wallet's tracked history");
+
     const rpcUrl = env.HELIUS_API_KEY
       ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
       : (env.SOLANA_RPC_URL || "https://solana-rpc.publicnode.com");
-
     try {
       const res = await fetch(rpcUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "getSignatureStatuses",
+          jsonrpc: "2.0", id: 1, method: "getSignatureStatuses",
           params: [[signature], { searchTransactionHistory: true }],
         }),
       });
-
+      if (!res.ok) throw new Error(`Solana status RPC returned HTTP ${res.status}`);
       const data: any = await res.json();
+      if (data?.error) throw new Error("Solana status RPC returned an error");
       const statusObj = data?.result?.value?.[0];
-
-      if (!statusObj) {
-        return { signature, status: "submitted" };
-      }
-
-      if (statusObj.err) {
-        await db
-          .prepare("UPDATE live_transactions SET status = 'failed', error_message = ? WHERE signature = ?")
-          .bind(JSON.stringify(statusObj.err), signature)
-          .run();
+      if (statusObj?.err) {
+        await db.prepare("UPDATE live_transactions SET status='failed',error_message=? WHERE signature=?")
+          .bind(JSON.stringify(statusObj.err), signature).run();
         return { signature, status: "failed", err: statusObj.err };
       }
-
-      if (statusObj.confirmationStatus === "finalized" || statusObj.confirmationStatus === "confirmed") {
-        await db
-          .prepare("UPDATE live_transactions SET status = 'confirmed', confirmed_at = ? WHERE signature = ?")
-          .bind(new Date().toISOString(), signature)
-          .run();
+      if (statusObj?.confirmationStatus === "finalized" || statusObj?.confirmationStatus === "confirmed") {
+        await db.prepare("UPDATE live_transactions SET status='confirmed',confirmed_at=COALESCE(confirmed_at,?) WHERE signature=?")
+          .bind(new Date().toISOString(), signature).run();
         return { signature, status: "confirmed", confirmations: statusObj.confirmations };
       }
+      if (statusObj) {
+        await db.prepare("UPDATE live_transactions SET status='confirming' WHERE signature=? AND status NOT IN ('confirmed','failed','expired')")
+          .bind(signature).run();
+        return { signature, status: "confirming", confirmations: statusObj.confirmations };
+      }
 
-      return { signature, status: "confirming", confirmations: statusObj.confirmations };
+      if (Number.isSafeInteger(tracked.last_valid_block_height)) {
+        const heightRes = await fetch(rpcUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "getBlockHeight", params: [{ commitment: "confirmed" }] }),
+        });
+        if (heightRes.ok) {
+          const heightData: any = await heightRes.json();
+          const currentHeight = Number(heightData?.result);
+          if (Number.isSafeInteger(currentHeight) && currentHeight > Number(tracked.last_valid_block_height)) {
+            await db.prepare("UPDATE live_transactions SET status='expired',error_message='Blockhash validity window expired before confirmation' WHERE signature=? AND status NOT IN ('confirmed','failed')")
+              .bind(signature).run();
+            return { signature, status: "expired" };
+          }
+        }
+      }
+      return { signature, status: tracked.status === "confirming" ? "confirming" : "submitted" };
     } catch {
-      return { signature, status: "submitted" };
+      return { signature, status: tracked.status === "confirming" ? "confirming" : "submitted" };
     }
   }
 
   /**
    * Get user's live transaction history
    */
-  static async getTransactionHistory(db: D1Database, walletAddress?: string): Promise<LiveTransactionRecord[]> {
-    const query = walletAddress
-      ? db.prepare("SELECT * FROM live_transactions WHERE wallet_address = ? ORDER BY submitted_at DESC LIMIT 50").bind(walletAddress)
-      : db.prepare("SELECT * FROM live_transactions ORDER BY submitted_at DESC LIMIT 50");
+  static async getTransactionHistory(db: D1Database, walletAddress: string): Promise<LiveTransactionRecord[]> {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(walletAddress)) throw new Error("Valid wallet address required");
+    const query = db.prepare("SELECT * FROM live_transactions WHERE wallet_address = ? ORDER BY submitted_at DESC LIMIT 100").bind(walletAddress);
 
     const rows = await query.all<any>();
     return (rows.results || []).map(r => ({
@@ -343,6 +367,8 @@ export class LiveSwapService {
       submittedAt: r.submitted_at,
       confirmedAt: r.confirmed_at,
       routePlan: JSON.parse(r.route_plan_json || "{}"),
+      lastValidBlockHeight: r.last_valid_block_height ?? undefined,
+      priorityFeeLamports: r.priority_fee_lamports ?? undefined,
     }));
   }
 }
