@@ -19,7 +19,7 @@ type LiveTransaction = {
   submittedAt: string; confirmedAt?: string; errorMessage?: string; networkFeeLamports?: number; priorityFeeLamports?: number;
 };
 type GeneratedCard = {
-  cardId: string; tradeType: "PAPER" | "LIVE"; symbol?: string; name?: string; mint?: string;
+  cardId: string; tradeType: "PAPER" | "LIVE"; symbol?: string; name?: string; mint?: string; imageUrl?: string;
   investedUsd: number; realizedPnlUsd: number; unrealizedPnlUsd?: number; totalPnlUsd?: number;
   positionStatus?: "open" | "closed"; currentPriceUsd?: number; currentValueUsd?: number; marketCapUsd?: number;
   roiPct: number; createdAt: string;
