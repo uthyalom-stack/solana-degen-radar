@@ -28,6 +28,7 @@ import { recordDiscoveryEvidence, runMultiSourceDiscovery } from "./discovery/mu
 import { runDirectPoolDiscovery } from "./discovery/pool-discovery.ts";
 import { collectPoolOhlcv } from "./discovery/market-history.ts";
 import { PaperTradingEngine } from "./paper-trading.ts";
+import { digestPaperPnlLedger, normalizePaperPnlLedger, verifyPaperPnlLedger } from "./pnl-verification.ts";
 import { WalletIntelligenceEngine } from "./intelligence/wallet-intel.ts";
 import { buildCreatorDossier, getFundingEdgesForWallet, recordCreatorAttribution, resolveAndRecordCreator, traceWalletFunding } from "./intelligence/creator-resolver.ts";
 import type { CreatorResolution } from "@radar/shared";
@@ -2557,18 +2558,9 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
           if (!buyTrade) throw new ApiError("The paper trade ledger is incomplete; no PnL card was generated", 409);
           mint = pos.mint;
           sourcePositionId = String(pos.id);
-          const ledgerTrades = [buyTrade, ...sellTrades].map((trade: any) => ({
-            id: String(trade.id),
-            side: String(trade.side),
-            executed_at: String(trade.executed_at),
-            simulated_price_usd: Number(trade.simulated_price_usd),
-            quantity: Number(trade.quantity),
-            notional_usd: Number(trade.notional_usd),
-            fees_usd: Number(trade.fees_usd || 0),
-            slippage_bps: Number(trade.slippage_bps || 0),
-          }));
+          const ledgerTrades = normalizePaperPnlLedger([buyTrade, ...sellTrades]);
           sourceTradeIds = ledgerTrades.map(trade => trade.id);
-          sourceLedgerDigest = await computePayloadHash(JSON.stringify({ positionId: sourcePositionId, trades: ledgerTrades }));
+          sourceLedgerDigest = await digestPaperPnlLedger(sourcePositionId, ledgerTrades);
           const positionAfterLedger = await env.DB.prepare(
             "SELECT status,quantity,entry_value_usd,realized_pnl_usd FROM paper_positions WHERE id=?"
           ).bind(sourcePositionId).first<any>();
@@ -2785,27 +2777,21 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
         const ledgerResult = await env.DB.prepare(
           "SELECT id,side,executed_at,simulated_price_usd,quantity,notional_usd,fees_usd,slippage_bps FROM paper_trades WHERE position_id=? ORDER BY executed_at ASC,id ASC"
         ).bind(details.sourcePositionId).all<any>();
-        const ledgerTrades = (ledgerResult.results || []).map((trade: any) => ({
-          id: String(trade.id),
-          side: String(trade.side),
-          executed_at: String(trade.executed_at),
-          simulated_price_usd: Number(trade.simulated_price_usd),
-          quantity: Number(trade.quantity),
-          notional_usd: Number(trade.notional_usd),
-          fees_usd: Number(trade.fees_usd || 0),
-          slippage_bps: Number(trade.slippage_bps || 0),
-        }));
-        const digest = await computePayloadHash(JSON.stringify({ positionId: String(details.sourcePositionId), trades: ledgerTrades }));
-        const idsMatch = JSON.stringify(ledgerTrades.map((trade: any) => trade.id)) === JSON.stringify(details.sourceTradeIds || []);
-        const digestMatches = digest === details.sourceLedgerDigest;
+        const checked = await verifyPaperPnlLedger(
+          String(details.sourcePositionId),
+          ledgerResult.results || [],
+          String(details.sourceLedgerDigest),
+          Array.isArray(details.sourceTradeIds) ? details.sourceTradeIds : [],
+        );
         verification = {
-          status: digestMatches && idsMatch ? "verified" : "mismatch",
+          status: checked.status,
           source: "paper_trade_ledger",
           sourcePositionId: details.sourcePositionId,
-          tradeCount: ledgerTrades.length,
-          ledgerDigest: digest,
+          tradeCount: checked.trades.length,
+          ledgerDigest: checked.digest,
           verifiedAt: now(),
-          ledger: ledgerTrades.map((trade: any) => ({
+          reason: checked.status === "verified" ? undefined : "The saved card digest no longer matches the source trade ledger.",
+          ledger: checked.trades.map(trade => ({
             id: trade.id, side: trade.side, executedAt: trade.executed_at,
             priceUsd: trade.simulated_price_usd, quantity: trade.quantity,
             notionalUsd: trade.notional_usd, feesUsd: trade.fees_usd,
