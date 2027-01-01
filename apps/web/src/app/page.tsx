@@ -1313,7 +1313,7 @@ export default function Home() {
       title: "Execution Terminals",
       items: [
         { id: "paper", label: "Paper Simulation", icon: "🧪" },
-        { id: "live_swap", label: "Phantom Live Swaps", icon: "⚡" },
+        { id: "live_swap", label: "Wallet & Live Swaps", icon: "⚡" },
         { id: "portfolio", label: "Trade Analytics", icon: "💼" },
         { id: "pnl", label: "PnL Cards", icon: "🧾" },
         { id: "performance", label: "Performance & Risk", icon: "🏆" },
