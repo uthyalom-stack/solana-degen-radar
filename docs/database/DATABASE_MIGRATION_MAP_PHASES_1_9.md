@@ -42,7 +42,7 @@ The first two are the dominant confirmed read hotspots. The pool-selection query
 
 High write activity on Dec 31 included approximately 18,794 PumpPortal event insert attempts, 18,496 token upsert attempts, 5,893 canonical evidence insert attempts, 2,783 discovery-evidence insert attempts, 760 point-in-time feature snapshot inserts and 456 token snapshot upserts. D1's `rows_written` metric includes storage/index work and must not be treated as a literal count of distinct application records.
 
-Cloudflare reported a current D1 file size of **178,221,056 bytes (~170 MiB)** and 76 tables in its database metadata. The D1 Studio row-count/table-inventory query was blocked by the exhausted Free daily row-read allowance. Therefore per-table row counts and per-table byte sizes are not yet verified. The file size is a current snapshot, not a measured growth rate.
+Cloudflare reported a current D1 file size of **178,221,056 bytes (~170 MiB)** and 76 tables in its database metadata. The D1 Studio row-count/table-inventory query was blocked by the exhausted Free daily row-read allowance. Therefore per-table row counts and per-table byte sizes are not yet verified. The file size is a current snapshot, not a measured growth rate. The database metadata says it was created on 2026-12-30; if it began nearly empty, 178 MB over roughly 2.35 days would imply a crude run-rate near 76 MB/day (~2.3 GB/30 days). That is only a conditional stress-test estimate: an initial import or unknown starting contents would invalidate it, and no historical file-size series was available.
 
 ## Table-by-table target placement
 
@@ -175,7 +175,7 @@ The per-table row counts, average payload sizes, index overhead and daily databa
 - `token_snapshots` and `pool_ohlcv_candles`: time-series growth; define per-mint/pool retention, hourly/daily aggregation and cold export.
 - `knowledge_chunks.content`: corpus growth is user-driven; keep document metadata and chunks together in Turso to avoid split ingestion transactions.
 
-No storage forecast should be approved until we capture baseline row counts and bytes per table, then measure daily deltas for at least 7 representative days.
+For planning only, stress-test Turso's 5 GB limit against the conditional ~2.3 GB/month proxy; do not treat that proxy as the forecast. No storage forecast should be approved until we capture baseline row counts and bytes per table, then measure daily deltas for at least 7 representative days.
 
 ## Read/write budget and controls
 
