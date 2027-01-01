@@ -24,7 +24,7 @@ type GeneratedCard = {
   positionStatus?: "open" | "closed"; currentPriceUsd?: number; currentValueUsd?: number; marketCapUsd?: number;
   roiPct: number; createdAt: string;
   buyPriceUsd?: number; sellPriceUsd?: number; quantity?: number; durationSeconds?: number;
-  details?: { openedAt?: string; closedAt?: string; feesUsd?: number; durationSeconds?: number; buyPriceUsd?: number; sellPriceUsd?: number; quantity?: number; exitTxSignature?: string | null; positionStatus?: "open" | "closed"; currentPriceUsd?: number; currentValueUsd?: number; marketCapUsd?: number; currentObservedAt?: string; realizedPnlUsd?: number; unrealizedPnlUsd?: number; totalPnlUsd?: number };
+  details?: { openedAt?: string; closedAt?: string; feesUsd?: number; durationSeconds?: number; buyPriceUsd?: number; sellPriceUsd?: number; quantity?: number; exitTxSignature?: string | null; positionStatus?: "open" | "closed"; currentPriceUsd?: number; currentValueUsd?: number; marketCapUsd?: number; currentObservedAt?: string; realizedPnlUsd?: number; unrealizedPnlUsd?: number; totalPnlUsd?: number; imageUrl?: string };
   isPublic?: boolean;
   txSignature?: string; verificationUrl?: string;
 };
@@ -51,6 +51,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data?.error || `Request failed (${response.status})`);
   return data as T;
+}
+
+async function fetchTokenImageDataUrl(url: string): Promise<string> {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:") throw new Error("Only HTTPS token images are supported");
+  const response = await fetch(parsed.toString(), { mode: "cors", credentials: "omit", cache: "force-cache" });
+  if (!response.ok) throw new Error("Token image could not be fetched");
+  const blob = await response.blob();
+  if (!blob.type.startsWith("image/") || blob.size > 1_000_000) throw new Error("Token image is not a supported small image");
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Token image conversion failed"));
+    reader.onerror = () => reject(new Error("Token image conversion failed"));
+    reader.readAsDataURL(blob);
+  });
 }
 
 export default function PnlWorkspace({ walletAddress, sessionId = "default" }: { walletAddress?: string | null; sessionId?: string }) {
@@ -148,6 +163,7 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
         symbol: generated.symbol,
         name: generated.name,
         mint: generated.mint,
+        imageDataUrl: generated.imageUrl ? await fetchTokenImageDataUrl(generated.imageUrl).catch(() => undefined) : undefined,
         investedUsd: generated.investedUsd,
         realizedPnlUsd: generated.realizedPnlUsd,
         unrealizedPnlUsd: generated.unrealizedPnlUsd,
@@ -296,7 +312,10 @@ export default function PnlWorkspace({ walletAddress, sessionId = "default" }: {
 
       {generated && <div className="panel" style={{marginTop:18,maxWidth:820}}>
         <div className="muted tiny">SOLANA DEGEN RADAR · {generated.cardId}</div>
-        <h3 style={{margin:"10px 0 4px"}}>{generated.symbol || "Trade"} result</h3>
+        <div style={{display:"flex",alignItems:"center",gap:12,margin:"10px 0 4px"}}>
+          {generated.imageUrl ? <img src={generated.imageUrl} alt="" width={48} height={48} style={{width:48,height:48,objectFit:"cover",borderRadius:"50%",background:"#1e293b"}} referrerPolicy="no-referrer" onError={event => { event.currentTarget.style.display="none"; }} /> : <div aria-hidden="true" style={{width:48,height:48,borderRadius:"50%",display:"grid",placeItems:"center",background:"#24364c",fontWeight:800}}>{(generated.symbol || "T").slice(0,2)}</div>}
+          <div><h3 style={{margin:"0 0 4px"}}>{generated.symbol || "Trade"} result</h3><div className="muted tiny">{generated.name || generated.mint}</div></div>
+        </div>
         <div className="muted tiny">{generatedPositionStatus === "open" ? "OPEN POSITION · TOTAL PNL" : "CLOSED TRADE · REALIZED PNL"}</div>
         <div style={{fontSize:34,fontWeight:800,letterSpacing:"-1px",color:generatedTotalPnl >= 0 ? "#4ade80" : "#f87171"}}>{generatedTotalPnl >= 0 ? "+" : ""}{money(generatedTotalPnl)}</div>
         <div className="muted small">{generated.roiPct >= 0 ? "+" : ""}{Number(generated.roiPct).toFixed(2)}% ROI · {generated.tradeType} {generatedPositionStatus.toUpperCase()}</div>
