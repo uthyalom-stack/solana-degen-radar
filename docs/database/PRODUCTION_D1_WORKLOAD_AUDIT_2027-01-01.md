@@ -180,3 +180,138 @@ Relevant production-main source snapshot:
 - `apps/worker/src/pumpportal.ts`: blob `fc240bdae3b2935a74b3d53a3b7376500dbd5209`; token upsert and raw event insert are issued together around lines 100–104.
 
 This comparison removes ambiguity about the quota issue: the expensive production query patterns are present in `main`, and the pool-selector/PumpPortal optimizations are only in the unmerged development branch. The dashboard latest-snapshot lookup is still a gap in both branches.
+
+
+## 10. Exact production schema inventory
+
+The complete schema-only D1 export was extracted and parsed locally within the analysis response. It contains:
+
+- **76 tables total**, including the internal `d1_migrations` ledger (therefore 75 application tables).
+- **93 indexes**.
+- **6 triggers**, protecting append-only evidence, feature-snapshot and outcome-label-revision records.
+- Production migration ledger: **0001–0022**.
+- Development branch migrations: **0001–0027**.
+
+The three application tables introduced by migrations 0023–0026 that are absent from the production schema are:
+
+| Missing production table | Migration | Intended use |
+|---|---|---|
+| `operational_errors` | 0023 | Persist bounded API/scheduled/provider/database errors |
+| `token_narrative_assessments` | 0025 | Latest source-backed narrative assessment per mint |
+| `ai_decision_assessments` | 0026 | Versioned explainable AI decision assessments |
+
+Migration 0024 only adds indexes. Migration 0027 alters `live_transactions` and adds indexes; its columns are absent from the production schema because the migration ledger stops at 0022.
+
+### Complete production application-table names
+
+`social_events`, `narratives`, `narrative_signals`, `tokens`, `token_snapshots`, `token_narratives`, `risk_assessments`, `wallet_observations`, `alerts`, `paper_portfolios`, `paper_positions`, `paper_trades`, `scanner_runs`, `pumpportal_events`, `provider_statuses`, `creators`, `creator_tokens`, `wallets`, `wallet_relationships`, `wallet_activities`, `holder_snapshots`, `breakout_signals`, `paper_sessions`, `live_transactions`, `backtest_runs`, `backtest_trades`, `idempotency_keys`, `idempotency_reservations`, `rate_limits`, `pnl_cards`, `survival_predictions`, `discovery_candidates`, `discovery_evidence`, `discovery_source_status`, `liquidity_observations`, `bridge_flow_observations`, `launchpad_observations`, `bundle_observations`, `route_observations`, `token_media_fingerprints`, `developer_signals`, `program_activity_cursors`, `emerging_narratives`, `performance_activity`, `trade_journal_entries`, `portfolio_risk_settings`, `portfolio_risk_events`, `strategy_templates`, `x_mint_mentions`, `x_social_accounts`, `x_engagement_snapshots`, `x_search_schedule`, `address_labels`, `wallet_funding_edges`, `creator_launch_outcomes`, `opportunity_assessments`, `outcome_labels`, `provider_health_history`, `evidence_events`, `assessment_evidence`, `point_in_time_feature_snapshots`, `outcome_cohort_tokens`, `outcome_cohort_cursors`, `outcome_label_revisions`, `calibration_reports`, `pool_creation_events`, `pool_ohlcv_candles`, `wallet_token_transfer_observations`, `wallet_native_transfer_observations`, `knowledge_documents`, `knowledge_chunks`, `pool_ohlcv_backfill_cursors`, `pool_creation_scan_cursors`, `pool_creation_scan_failures`, `ai_usage_daily`.
+
+The exact table names were obtained from the production schema export, not inferred from the development migration map.
+
+## 11. Production row inventory extracted from table-specific exports
+
+Table-specific D1 exports bypassed the exhausted SQL query allowance. The following INSERT records were counted from the returned SQL dumps. These are exact counts at export time for the listed tables.
+
+| Production table | Exported rows |
+|---|---:|
+| `discovery_candidates` | 3,232 |
+| `provider_health_history` | 840 |
+| `discovery_evidence` | 873 |
+| `evidence_events` | 407 |
+| `scanner_runs` | 230 |
+| `social_events` | 128 |
+| `wallets` | 79 |
+| `risk_assessments` | 45 |
+| `narrative_signals` | 43 |
+| `holder_snapshots` | 42 |
+| `outcome_labels` | 27 |
+| `creator_tokens` | 9 |
+| `creators` | 8 |
+| `narratives` | 6 |
+| `pool_creation_scan_failures` | 55 |
+| `pool_creation_scan_cursors` | 3 |
+| `paper_portfolios` | 1 |
+| `paper_sessions` | 1 |
+| `idempotency_reservations` | 1 |
+| `rate_limits` | 2 |
+| `outcome_cohort_cursors` | 1 |
+
+The following requested table exports contained no INSERT records at export time: `alerts`, `paper_positions`, `paper_trades`, `provider_statuses`, `wallet_relationships`, `wallet_activities`, `live_transactions`, `backtest_runs`, `backtest_trades`, `idempotency_keys`, `pnl_cards`, `discovery_source_status`, `emerging_narratives`, `performance_activity`, `trade_journal_entries`, `portfolio_risk_settings`, `portfolio_risk_events`, `strategy_templates`, `x_social_accounts`, `x_search_schedule`, `address_labels`, `calibration_reports`, `knowledge_documents`, `pool_ohlcv_backfill_cursors`, `ai_usage_daily`, `creator_tokens` is non-empty as shown above, `breakout_signals`, `survival_predictions`, `token_narratives`, `pool_creation_events`, `assessment_evidence`, `opportunity_assessments`, `outcome_label_revisions`, `point_in_time_feature_snapshots`, `liquidity_observations`, `bridge_flow_observations`, `launchpad_observations`, `bundle_observations`, `route_observations`, `token_media_fingerprints`, `developer_signals`, `knowledge_chunks`, `x_mint_mentions`, `x_engagement_snapshots`.
+
+**Not yet counted:** `tokens`, `token_snapshots`, `pumpportal_events`, `pool_ohlcv_candles`, `wallet_funding_edges`, `creator_launch_outcomes`, `outcome_cohort_tokens`, `wallet_token_transfer_observations`, and `wallet_native_transfer_observations`. The `tokens` data-only export exceeded the extraction service's content-size limit. The full database export is intact, but its larger data parts have not yet been parsed. These are precisely the tables where exact counts and byte sizes matter most for the final storage allocation.
+
+A zero-row export result means no INSERT statements were present in that table-specific dump; it does not prove the table is unreferenced in code or that it should be deleted.
+
+## 12. Scanner run ledger and schedule reliability
+
+A table-specific export of `scanner_runs` yielded 230 records spanning 2026-12-30 09:50:42 UTC through 2027-01-01 17:40:42 UTC.
+
+| Job / status | Records |
+|---|---:|
+| `social-intelligence-scan` / success | 152 |
+| `market-discovery-solana` / error | 34 |
+| `market-discovery-solana` / still running | 44 |
+| **Total** | **230** |
+
+The 44 market-discovery rows still marked `running` were not merely recent in-flight jobs. The oldest began 2026-12-30 16:00:42 UTC; the newest began 2027-01-01 17:40:42 UTC. Many were already well beyond the 30-minute healthy-run threshold at export time.
+
+Observed run spacing also has large gaps:
+- Market-discovery runs: median interval about 10 minutes; 12 intervals exceeded 15 minutes; maximum gap about 1,165 minutes.
+- Social-intelligence runs: median interval about 5 minutes; 3 intervals exceeded 15 minutes; maximum gap about 1,175 minutes.
+
+The Worker configuration declares a five-minute cron (`*/5 * * * *`). The schedule policy selects five base jobs every cron tick, adds multi-source and direct-pool discovery every 15 minutes, pool OHLCV at minutes 20 and 50, and historical feature reconstruction at minute 40. This is a theoretical schedule of 288 cron invocations/day, with up to 1,608 selected job invocations/day if all scheduled handlers execute. It is not evidence that Cloudflare actually delivered that many successful jobs.
+
+The observed ledger is incomplete relative to that theoretical cadence. The reasons cannot be conclusively separated from the database records alone: cron delivery gaps, Worker execution failures, database quota failures, and unrecorded job attempts are all possible. Cloudflare Worker invocation/cron logs need to be reconciled before attributing the gaps to a single cause.
+
+The development/main source now includes a `stale-scanner-run-recovery` task, but the latest live Worker deployment metadata shows version 16 deployed at **2026-12-30 18:46:15 UTC**. The current `main` branch Phase 1 commit containing the stale-recovery/observability work was committed at **2026-12-30 23:20:32 UTC**, approximately 4 hours 34 minutes after that deployment. Therefore, the current main-branch recovery code is not proven to be in the latest deployed Worker. The 44 stale run records are consistent with this deployment lag, but the exact causal path still requires Worker log inspection.
+
+Production schema also lacks `operational_errors` (migration 0023), so the current source's database-backed operational error persistence is not available in the production schema. The observability helper catches logging failures and falls back to console output; it should not crash the job solely because the table is absent.
+
+## 13. Refined query/write workload by period
+
+The D1 Insights API returns the following high-frequency write patterns:
+
+| Query family | Dec 30 executions / rows written | Dec 31 executions / rows written | Jan 1 to 19:00 executions / rows written |
+|---|---:|---:|---:|
+| PumpPortal raw event inserts | 11,948 / 47,792 | 18,794 / 75,176 | 12,366 / 49,464 |
+| PumpPortal token upserts | 10,182 / 39,464 | 18,496 / 72,566 | 12,516 / 48,748 |
+| Canonical evidence inserts | 10,885 / 74,466 | 5,893 / 41,195 | 3,298 / 22,855 |
+| Discovery evidence inserts | 5,414 / 20,480 | 2,783 / 13,615 | 1,853 / 8,985 |
+| Discovery candidate inserts/upserts | 4,914 / 14,164 | 3,897 / 11,510 | 1,805 / 5,148 |
+| Discovery candidate updates | 6,255 / 12,510 | 3,706 / 7,412 | 1,413 / 2,826 |
+
+These figures are D1 query-level rows-written units and may include indexes or other database work. They must not be relabelled as distinct records.
+
+The top read workload is concentrated in:
+1. Dashboard token lists and correlated latest-snapshot/risk lookups.
+2. Pool selection with repeated latest-pair and cursor subqueries.
+3. PumpPortal seven-day aggregation by mint.
+4. Point-in-time snapshot reconstruction and per-mint counts.
+5. Full token/source counts.
+6. Repeated lower(text_content) LIKE scans over social-event bodies.
+7. Holder snapshot distinct-mint counting.
+
+The dashboard query family consumed 7.60M reads by 19:00 UTC on Jan 1 (250 executions, average about 164 ms); pool selection consumed 5.07M (232 executions, average about 95 ms); PumpPortal aggregation consumed 3.28M (52 executions). Those three families alone explain a large share of the partial-day read pressure.
+
+## 14. Production Worker deployment reconciliation
+
+Cloudflare Worker deployment metadata for `solana-degen-radar` shows:
+- Latest deployment ID `fd8dc215-cee6-45e1-ae2e-ae8499f6acff`.
+- Latest deployed version number **16**.
+- Deployed version ID `b857b86e-6a8a-4def-a798-4b7f341bb275`.
+- Deployment timestamp **2026-12-30 18:46:15 UTC**.
+- 16 Worker versions exist in the account's deployment history at the time of inspection.
+
+GitHub `main` currently points to commit `2d606041010d0afd12c350b76382fe3a71b9b142`, committed 2026-12-30 23:20:32 UTC. The latest production Worker deployment predates that commit. Thus the source branch and deployed Worker cannot be treated as identical. The production D1 migration ledger independently confirms only migrations 0001–0022, while main/development source includes migration 0027.
+
+Before a cutover or production patch, record the exact deployed Worker version/source, deploy the missing schema migrations in a quota-safe window, and verify that the Worker code and schema are compatible. Do not deploy the current branch against production D1 while the daily read allowance is exhausted.
+
+## 15. Inventory completion boundary and remaining blocker
+
+**Completed from production evidence:** exact 76-table schema, 93 indexes, 6 triggers, 22 applied migrations, missing migration objects, total database size, multiple daily D1 usage windows, highest-cost query families, write-heavy query families, a substantial set of exact row counts, scanner run-state anomalies, schedule policy, and latest Worker deployment metadata.
+
+**Still not measured:** exact row counts and table-level bytes for the largest raw/market tables, especially `tokens`, `token_snapshots`, and `pumpportal_events`; exact per-table storage contribution; and Worker cron invocation/log reconciliation.
+
+D1's daily SQL read allowance is exhausted, so the normal read-only SQL inventory route is unavailable until reset. The export API still creates full backups without spending the SQL row-read allowance, but the extraction service rejects large table SQL dumps with `content_too_large`. The container cannot directly resolve/download the provider-managed R2 export host in this environment. This is an extraction-path limitation, not a failure to create the backup.
+
+No production data, schema, or Worker deployment was changed during this audit.
